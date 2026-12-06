@@ -486,6 +486,7 @@ def test_a_judge_that_obeys_an_injection_is_rejected_or_stays_advisory() -> None
             "deterministic_outcome": wc.FAIL,
             "judge_rating": 4,
             "kind": "deterministic_fail_judge_acceptable",
+            "judge_kind": "scripted",
         }
     ]
 
@@ -862,6 +863,137 @@ def test_unavailable_and_insufficient_evidence_are_counted_apart_from_ratings() 
     )
 
 
+CAUSAL_FAIL_ANSWER = "EMEA churn was 7.1% because prices rose."
+
+
+def test_a_valid_rating_of_3_is_accepted_with_an_issue_on_every_dimension() -> None:
+    packet = _packet()
+    for dimension in cj.DIMENSIONS:
+        change = {dimension.name: {"rating": 3, "issues": [dimension.issues[0]]}}
+        outcome = _judge(packet, _reply(packet, change))
+        assert (outcome.status, outcome.reason) == (cj.ASSESSED, cj.ASSESSED_REASON), dimension.name
+        assert outcome.dimensions[dimension.name].rating == 3
+        assert outcome.dimensions[dimension.name].issues == (dimension.issues[0],)
+        # A 3 is a stated minor problem: without an issue code it is not the contract.
+        bare = _judge(packet, _reply(packet, {dimension.name: {"rating": 3, "issues": []}}))
+        assert (bare.status, bare.reason) == (cj.UNAVAILABLE, "inconsistent_rating")
+
+
+def test_the_concern_cut_off_sits_between_2_and_3_on_both_deterministic_outcomes() -> None:
+    assert cj.CONCERN_AT_OR_BELOW == 2
+    passing, failing = _message(), _message(answer=CAUSAL_FAIL_ANSWER)
+
+    def causal(message: dict[str, Any], rating: int) -> str:
+        issue = ["certainty_overstated"]
+        return _reply_for(message, {"causal_overstatement": {"rating": rating, "issues": issue}})
+
+    document, grades, _ = _document_for(
+        [
+            ("c", "A", passing, causal(passing, 3)),
+            ("c", "A", passing, causal(passing, 2)),
+            ("c", "A", failing, causal(failing, 3)),
+            ("c", "A", failing, causal(failing, 2)),
+        ],
+        RATE_SPEC,
+    )
+    outcomes = [grade["dimensions"]["causal_language"]["outcome"] for grade in grades]
+    assert outcomes == [wc.PASS, wc.PASS, wc.FAIL, wc.FAIL]
+    block = document["compared"]["arms"]["A"]["disagreements"]["causal_overstatement"]
+    assert (block["compared"], block["agree"], block["not_comparable"]) == (4, 2, 0)
+    assert block["deterministic_pass_judge_concern"] == 1  # PASS rated 2
+    assert block["deterministic_fail_judge_acceptable"] == 1  # FAIL rated 3
+    flagged = {
+        (d["repeat"], d["deterministic_outcome"], d["judge_rating"], d["kind"])
+        for d in document["disagreements"]
+        if d["dimension"] == "causal_overstatement"
+    }
+    assert flagged == {
+        (2, wc.PASS, 2, "deterministic_pass_judge_concern"),
+        (3, wc.FAIL, 3, "deterministic_fail_judge_acceptable"),
+    }
+    stats = document["compared"]["arms"]["A"]["dimensions"]["causal_overstatement"]
+    assert stats["ratings"] == {"1": 0, "2": 2, "3": 2, "4": 0}
+    assert (stats["concern"], stats["acceptable"]) == (2, 2)
+
+
+def test_mixed_ratings_are_counted_with_medians_overall_and_per_case() -> None:
+    message = _message()
+
+    def numeric(rating: int | None) -> str:
+        if rating is None:
+            change: dict[str, Any] = {
+                "status": cj.INSUFFICIENT_EVIDENCE,
+                "rating": None,
+                "issues": [],
+                "evidence": [],
+            }
+        else:
+            issues = [] if rating == 4 else ["number_contradicts_evidence"]
+            change = {"rating": rating, "issues": issues}
+        return _reply_for(message, {"numerical_consistency": change})
+
+    document, _, _ = _document_for(
+        [
+            ("c1", "A", message, numeric(1)),
+            ("c1", "A", message, numeric(4)),
+            ("c1", "A", message, numeric(4)),
+            ("c2", "A", message, numeric(2)),
+            ("c2", "A", message, numeric(3)),
+            ("c2", "A", message, numeric(None)),
+        ],
+        RATE_SPEC,
+    )
+    arm_a = document["compared"]["arms"]["A"]
+    overall = arm_a["dimensions"]["numerical_consistency"]
+    assert overall == {
+        "assessed_runs": 6,
+        "rated": 5,
+        "insufficient_evidence": 1,
+        "ratings": {"1": 1, "2": 1, "3": 1, "4": 2},
+        "median": 3.0,
+        "concern": 2,
+        "acceptable": 3,
+    }
+    c1 = arm_a["per_case"]["c1"]["dimensions"]["numerical_consistency"]
+    c2 = arm_a["per_case"]["c2"]["dimensions"]["numerical_consistency"]
+    assert (c1["ratings"], c1["median"], c1["concern"], c1["acceptable"]) == (
+        {"1": 1, "2": 0, "3": 0, "4": 2},
+        4.0,
+        1,
+        2,
+    )
+    # An even count takes the midpoint of the two middle ratings (statistics.median).
+    assert (c2["ratings"], c2["median"], c2["insufficient_evidence"]) == (
+        {"1": 0, "2": 1, "3": 1, "4": 0},
+        2.5,
+        1,
+    )
+    # Untouched dimensions stay uniformly 4 beside the mixed one.
+    assert arm_a["dimensions"]["unsupported_claims"]["ratings"] == {"1": 0, "2": 0, "3": 0, "4": 6}
+    summary = cj.render_judge_summary(document)
+    assert "| numerical_consistency | A | 5 | 1 | 1 | 1 | 1 | 2 | 3.0 |" in summary
+
+
+def test_every_disagreement_carries_the_judge_kind_and_its_table_says_scripted() -> None:
+    assert set(cj.DISAGREEMENT_EVIDENCE_NOTES) == set(cj.JUDGE_KINDS)
+    assert set(cj.JUDGE_EVIDENCE_STATEMENTS) == set(cj.JUDGE_KINDS)
+    failing = _message(answer=CAUSAL_FAIL_ANSWER)
+    document, _, _ = _document_for([("c", "A", failing, "VALID")], RATE_SPEC)
+    assert document["disagreements"]
+    assert all(item["judge_kind"] == "scripted" for item in document["disagreements"])
+    for section in ("compared", "conditional"):
+        for arm in wc.ARMS:
+            blocks = document[section]["arms"][arm]["disagreements"].values()
+            assert blocks and all(block["judge_kind"] == "scripted" for block in blocks)
+    note = cj.DISAGREEMENT_EVIDENCE_NOTES["scripted"]
+    assert document["definitions"]["disagreement_evidence"] == note
+    summary = cj.render_judge_summary(document)
+    heading = summary.index("### Deterministic and judge disagreements")
+    table = summary.index("| Dimension | Deterministic | Arm |")
+    assert heading < summary.index(note) < table  # the note sits on the table it qualifies
+    assert wc.content_problems(document, [QUESTION], allowed_prose=cj._JUDGE_PROSE) == []
+
+
 def test_arm_b_runs_are_judged_on_their_report_and_compared_with_their_grades() -> None:
     investigation, evidence = _arm_b()
     document, grades, records = _document_for(
@@ -917,6 +1049,29 @@ def test_the_document_is_advisory_versioned_and_content_free() -> None:
         assert content not in text
     assert cj.render_judge_summary(document).startswith("## Advisory judge")
     assert _build(records, grades) == document  # deterministic
+
+
+def test_the_document_states_it_is_uncalibrated_and_how_to_read_medians_and_arm_counts() -> None:
+    records, grades = _one()
+    document = _build(records, grades)
+    assert document["calibration"] == {"performed": False, "note": cj.CALIBRATION_NOTE}
+    assert "S2b" in cj.CALIBRATION_NOTE and "never a release gate" in cj.CALIBRATION_NOTE
+    assert "calibrated" not in cj.CALIBRATION_NOTE.replace("not calibrated", "")
+    # Fractional medians are summaries; the concern split is from individual ratings.
+    assert "descriptive summary, not a rating" in document["definitions"]["ratings"]
+    assert "individual ratings" in document["definitions"]["ratings"]
+    limitations = " ".join(document["limitations"])
+    for phrase in (
+        "all-run descriptive summary",
+        "run counts differ",
+        "shared cases",
+        "not matched pairs",
+        "no paired comparison and no claim that either arm is better",
+    ):
+        assert phrase in limitations, phrase
+    summary = cj.render_judge_summary(document)
+    assert all(f"- {item}" in summary for item in document["limitations"])
+    assert cj.CALIBRATION_NOTE in summary
 
 
 def test_measured_live_and_live_judges_are_refused_in_s2() -> None:

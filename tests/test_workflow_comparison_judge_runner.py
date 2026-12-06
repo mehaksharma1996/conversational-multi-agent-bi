@@ -31,7 +31,11 @@ from tests.e2e.workflow_comparison_adapters import (
     REVIEW_RATE_CASE,
     TOP_REGION_CASE,
 )
-from tests.e2e.workflow_comparison_judge_script import CannedStructuralJudge, ReplyJudge
+from tests.e2e.workflow_comparison_judge_script import (
+    CannedStructuralJudge,
+    ReplyJudge,
+    read_prompt,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 NOT_ROUTED = {TOP_REGION_CASE, REVIEW_RATE_CASE}
@@ -218,6 +222,81 @@ def test_the_judge_document_is_separate_scripted_and_reports_disagreements(
             == (item["deterministic_outcome"])
         )
     assert "judge" not in graded_before.document  # the deterministic document has no judge section
+
+
+def _varied_reply_judge() -> ReplyJudge:
+    """A scripted judge whose ratings cycle 1-4 across prompts and dimensions (not a model)."""
+    count = iter(range(10_000))
+
+    def reply(prompt: str) -> str:
+        packet_id, data = read_prompt(prompt)
+        sentences, tables = data["answer"]["sentences"], data["answer"]["tables"]
+        first = (sentences or tables)[0]["ref"]
+        offset = next(count)
+        dimensions: dict[str, Any] = {}
+        for index, dimension in enumerate(cj.DIMENSIONS):
+            rating = 1 + (offset + index) % 4
+            issues = [] if rating == 4 else [dimension.issues[0]]
+            dimensions[dimension.name] = {
+                "status": cj.RATED,
+                "rating": rating,
+                "issues": issues,
+                "evidence": [first],
+            }
+        return json.dumps(
+            {
+                "rubric_version": cj.RUBRIC_VERSION,
+                "packet_id": packet_id,
+                "decision": "assessed",
+                "dimensions": dimensions,
+            }
+        )
+
+    return ReplyJudge(reply)
+
+
+def test_a_varied_rating_judge_is_aggregated_and_compared_consistently_with_the_grades(
+    phase: runner.RunPhase, graded_before: runner.Graded
+) -> None:
+    judged = runner.judge_arms(phase, _varied_reply_judge())
+    document = runner.judge_document(graded_before, judged)
+    assessed = [r for r in judged.records if r["status"] == cj.ASSESSED]
+    seen = {e["rating"] for r in assessed for e in r["dimensions"].values()}
+    assert seen == set(cj.RATINGS)  # every rating, 3 included, flows through the real runner
+    for arm in wc.ARMS:
+        stats = document["compared"]["arms"][arm]
+        for name in cj.DIMENSION_NAMES:
+            block = stats["dimensions"][name]
+            assert block["assessed_runs"] == stats["assessed"]
+            assert block["rated"] + block["insufficient_evidence"] == block["assessed_runs"]
+            assert sum(block["ratings"].values()) == block["rated"]
+            assert block["concern"] == block["ratings"]["1"] + block["ratings"]["2"]
+            assert block["acceptable"] == block["ratings"]["3"] + block["ratings"]["4"]
+    # Recompute every disagreement independently from the grades and the judge records.
+    grades = {(g["case_id"], g["arm"], g["repeat"]): g for g in graded_before.grades}
+    expected = set()
+    for record in assessed:
+        grade = grades[(record["case_id"], record["arm"], record["repeat"])]
+        for dimension in cj.DIMENSIONS:
+            if dimension.counterpart is None:
+                continue
+            outcome = grade["dimensions"][dimension.counterpart]["outcome"]
+            rating = record["dimensions"][dimension.name]["rating"]
+            if outcome == wc.PASS and rating <= 2:
+                kind = "deterministic_pass_judge_concern"
+            elif outcome == wc.FAIL and rating >= 3:
+                kind = "deterministic_fail_judge_acceptable"
+            else:
+                continue
+            expected.add((record["case_id"], record["arm"], record["repeat"], dimension.name, kind))
+    reported = {
+        (d["case_id"], d["arm"], d["repeat"], d["dimension"], d["kind"])
+        for d in document["disagreements"]
+    }
+    assert reported == expected and expected
+    assert {d["judge_kind"] for d in document["disagreements"]} == {"scripted"}
+    # Judging, with any ratings, changes no deterministic result.
+    assert runner.grade_runs(phase).grades == graded_before.grades
 
 
 def test_results_keep_the_deterministic_document_identical_and_the_judge_apart(

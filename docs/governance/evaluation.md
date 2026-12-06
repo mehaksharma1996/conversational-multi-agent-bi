@@ -85,10 +85,24 @@ JSON value between digest-bearing markers. A reply that is not exactly the contr
 field, an unsupported rating, an unknown issue code or reference), a refusal, or a timeout is *unavailable*, never a
 pass; a run with nothing shown (not routed, no response) is *not applicable*, never a zero. Results go to their own
 document (`evals/results/workflow-comparison-judge.json`) beside the unchanged deterministic one, with disagreements
-reported and never resolved. S2 has scripted judges only (`--judge scripted` on
-`tests.e2e.workflow_comparison_runner`); a live judge is refused until S3 is approved. Rubric 2.0.0 is not calibrated:
-that needs human labels for its seven dimensions and a live judge. A different provider or model name is not recorded as
-independence.
+reported and never resolved; every disagreement entry and block carries the judge kind, and the disagreement table repeats
+that a scripted judge's disagreements are test artefacts. S2 has scripted judges only (`--judge scripted` on
+`tests.e2e.workflow_comparison_runner`); a live judge is refused until S3 is approved. A different provider or model
+name is not recorded as independence.
+
+Rubric 2.0.0 is **uncalibrated**. Calibration (human labels for its seven dimensions, reviewer agreement, live judge
+agreement, and length and format bias) is the separate slice S2b in the
+[EVAL-2 brief](../agents/briefs/147-eval2-live-comparison.md), split from S2 on 2026-11-29 as a sequencing change. Until
+S2b passes, judge outputs are never a release gate or validated comparative evidence, and nothing may call the judge
+calibrated or empirically validated.
+
+How to read the judge figures. Ratings are ordinal; a median over an even number of ratings can fall between two of
+them (for example 2.5): it is a descriptive summary, not a rating, and the concern (2 or lower) and acceptable counts
+always come from individual ratings. The "all compared cases" view is an all-run descriptive summary per arm, and the
+arms' counts differ because arm B is not routed on some cases. The conditional view keeps only shared cases (those arm B
+was routed on in every repeat); it is selected by the routing gate, is not representative, and its assessed counts can
+still differ. Runs with the same repeat number are separate runs, not matched pairs: the document makes no paired
+comparison and no claim that either arm is better. Its limitations repeat this.
 
 ## Retrieval metrics
 

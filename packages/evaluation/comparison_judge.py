@@ -912,7 +912,9 @@ JUDGE_EVIDENCE_STATEMENTS: Final = {
 RATING_DEFINITION: Final = (
     "Each dimension is rated 1 (severe problem) to 4 (no problem found) against the evidence "
     "shown, or marked insufficient_evidence when the shown evidence cannot decide it. Ratings are "
-    "ordinal: the report gives counts and medians, never means."
+    "ordinal: the report gives counts and medians, never means. A median over an even number of "
+    "ratings can fall between two of them (for example 2.5): it is a descriptive summary, not a "
+    "rating. Concern and acceptable counts always come from individual ratings."
 )
 DENOMINATOR_DEFINITION: Final = (
     "A run is not_applicable when nothing was shown to judge (not routed, no response, or no "
@@ -926,6 +928,15 @@ DISAGREEMENT_DEFINITION: Final = (
     "Only runs with a deterministic PASS or FAIL and a judge rating are compared. Disagreements "
     "are reported for review and never change the deterministic outcome."
 )
+# Repeated beside every disagreement table and carried (as ``judge_kind``) on every disagreement
+# block and entry, so a disagreement lifted out of the document still names its judge's kind.
+DISAGREEMENT_EVIDENCE_NOTES: Final = {
+    "scripted": (
+        "Scripted judge: these disagreements are artefacts of replies authored for testing, not a "
+        "model's reading of the answer. They are not findings about answer quality or about the "
+        "deterministic grader."
+    ),
+}
 SHOWN_DEFINITION: Final = (
     "The judge sees the question and what the product showed: answer prose, answer tables, the "
     "sources shown with the answer, and arm B's displayed report facts. It never sees SQL, "
@@ -941,9 +952,18 @@ INDEPENDENCE_NOTES: Final = {
 }
 CALIBRATION_NOTE: Final = (
     "Rubric 2.0.0 is not calibrated. Calibration needs human labels for its seven dimensions and "
-    "a live judge, neither of which exists in S2; rubric 1.0.0's labelled set does not cover them."
+    "a live judge, neither of which exists in S2; rubric 1.0.0's labelled set does not cover them. "
+    "Calibration is the separate slice S2b; until it passes, judge results are never a release "
+    "gate or validated comparative evidence."
 )
 LIMITATIONS: Final = (
+    "The all compared cases view is an all-run descriptive summary per arm. The arms' run counts "
+    "differ because arm B is not routed on some cases, so it is not a like-for-like comparison.",
+    "The conditional view keeps only shared cases, those arm B was routed on in every repeat. It "
+    "is selected by the routing gate, is not representative, and its assessed counts can still "
+    "differ.",
+    "Runs with the same repeat number are separate runs, not matched pairs. The document makes no "
+    "paired comparison and no claim that either arm is better.",
     "Arm A shows source text with its sources; arm B's evidence inspector shows source locations "
     "only, so citation support for arm B is often insufficient_evidence and is not comparable "
     "across arms.",
@@ -958,6 +978,7 @@ _JUDGE_PROSE: Final = frozenset(
         RATING_DEFINITION,
         DENOMINATOR_DEFINITION,
         DISAGREEMENT_DEFINITION,
+        *DISAGREEMENT_EVIDENCE_NOTES.values(),
         SHOWN_DEFINITION,
         *INDEPENDENCE_NOTES.values(),
         CALIBRATION_NOTE,
@@ -1015,11 +1036,12 @@ def _comparison(grade: Mapping[str, Any], record: Mapping[str, Any], name: str) 
 
 
 def _disagreement_block(
-    pairs: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]], name: str
+    pairs: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]], name: str, judge_kind: str
 ) -> dict[str, Any]:
     results = [_comparison(grade, record, name) for grade, record in pairs]
     compared = [result for result in results if result is not None]
     return {
+        "judge_kind": judge_kind,
         "deterministic_counterpart": _BY_NAME[name].counterpart,
         "runs": len(results),
         "compared": len(compared),
@@ -1083,7 +1105,7 @@ def build_judge_document(
                 **_status_block(mine),
                 "dimensions": {name: _rating_block(mine, name) for name in DIMENSION_NAMES},
                 "disagreements": {
-                    name: _disagreement_block(pairs, name)
+                    name: _disagreement_block(pairs, name, identity.kind)
                     for name in DIMENSION_NAMES
                     if _BY_NAME[name].counterpart is not None
                 },
@@ -1112,6 +1134,7 @@ def build_judge_document(
             ],
             "judge_rating": record["dimensions"][name]["rating"],
             "kind": result,
+            "judge_kind": identity.kind,
         }
         for record in sorted(records, key=_key)
         for name in DIMENSION_NAMES
@@ -1152,6 +1175,7 @@ def build_judge_document(
             "ratings": RATING_DEFINITION,
             "denominators": DENOMINATOR_DEFINITION,
             "disagreement": DISAGREEMENT_DEFINITION,
+            "disagreement_evidence": DISAGREEMENT_EVIDENCE_NOTES[identity.kind],
             "shown": SHOWN_DEFINITION,
         },
         "compared": section(),
@@ -1247,6 +1271,9 @@ def render_judge_summary(document: Mapping[str, Any]) -> str:
         "### Deterministic and judge disagreements",
         "",
         f"_{document['definitions']['disagreement']}_",
+        "",
+        f"**Judge evidence: {document['judge_evidence']['kind']}.** "
+        f"{document['definitions']['disagreement_evidence']}",
         "",
         "| Dimension | Deterministic | Arm | Compared | Agree | Det. PASS, judge concern "
         "| Det. FAIL, judge acceptable | Not comparable |",

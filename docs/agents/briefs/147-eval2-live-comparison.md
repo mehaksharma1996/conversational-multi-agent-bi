@@ -7,6 +7,15 @@ Tier: strongest. Check mode: `--full` once code changes (it touches the API test
 and labelled). No harness code yet. The live run (S4) is blocked on PROD-1 S6 (#198) and a separate
 spend approval; external spend is $0.
 
+**Scope amendment (approved 2026-11-29): S2 is split into S2 and S2b.** This is a sequencing
+change, not the removal of calibration. S2 delivers the judge infrastructure; S2b delivers its
+empirical calibration. Calibration needs human labels and a live judge, which cannot be produced
+offline or without spend, while the infrastructure can be built and regression-tested offline now
+and is what S2b, S3, and S4 run on. Until S2b passes, rubric 2.0.0 is **uncalibrated**: no
+document, report, or PR may call it calibrated or empirically validated, and its outputs are never
+a release gate or validated comparative evidence. S2b is mandatory before any measured judge-based
+comparative claim and before #147 closes; #147 stays open.
+
 ## Outcome
 
 A reproducible comparison of the existing bounded workflow (arm A) and the multi-agent investigation
@@ -75,9 +84,43 @@ against scripted adapters, so every grader and report path is tested before any 
 | Slice | Content | Acceptance |
 |---|---|---|
 | S1 | Comparison runner over the real API for both arms with **scripted** adapters; graders above; report document and Markdown summary; oracle read only after each run | Deterministic report from scripted arms; oracle-isolation test; no live client constructible |
-| S2 | Judge comparison mode (rubric version bump; calibration recorded) | Calibration on the labelled set reported; judge cannot fail anything |
-| S3 | Live mode guards: explicit flags, key from the environment only, refusal under CI, call, token, and USD caps from the reviewed price entry, abort on uncertain outcomes (as in `prod1_live_smoke`) | Every refusal tested offline; plan printed with worst-case spend |
-| S4 | The measured run (separate spend approval) and committed results | Results labelled measured live, with n, intervals, model identities, date, commit, and limitations |
+| S2 | Judge comparison mode, infrastructure only (amended 2026-11-29): rubric version bump, judge input and output contracts, runner integration, aggregation, disagreement reporting, evidence labelling, deterministic regression coverage | Judge cannot fail anything; S1 deterministic grades unchanged; malformed, refused, and timed-out replies unavailable, never a pass; every judge result and disagreement labelled with its evidence kind; judge documented and reported as uncalibrated |
+| S2b | Pilot calibration (proposed design below; reviewed before execution): human-labelled set, reviewer agreement, live judge agreement, length and format bias | Calibration on the labelled set reported (the original S2 criterion, moved here); reviewer agreement reported; live judge agreement and bias probes reported with their sample-size limits |
+| S3 | Live mode guards: explicit flags, key from the environment only, refusal under CI, call, token, and USD caps from the reviewed price entry, abort on uncertain outcomes (as in `prod1_live_smoke`); a judge input envelope (below) | Every refusal tested offline; plan printed with worst-case spend; every envelope limit refused offline |
+| S4 | The measured run (separate spend approval) and committed results | Results labelled measured live, with n, intervals, model identities, date, commit, and limitations; judge-based comparative claims only if S2b passed |
+
+**Dependencies.** S2b's human labelling and reviewer agreement are offline and can run once S2
+merges, but adding the labelled set under `evals/` needs its own approval. S2b's live judge
+agreement and bias probes need S3's guards and envelope, a reviewed live judge path (EVAL-2 never
+builds its own OpenAI client, D6; if the judge uses the PROD-1 adapter it also waits on PROD-1 S6,
+#198), and a spend approval. S4's arm B needs PROD-1 S6 and its own spend approval. Measured judge
+comparisons in S4 need S2b.
+
+**S3 judge input envelope (mandatory).** S2 bounds rows, cells, prose, and sources per packet but
+not the number of answer or evidence tables, and a reference can only name tables 1-99 (`T#`/`E#`
+with at most two digits), so a larger packet could not be cited validly. Before any live judge
+submission S3 must enforce a table-count limit, check that every part of the packet is
+representable by a valid reference, cap the serialized packet and prompt size, and cap tokens per
+request. An input over any limit is refused with an explicit reason and never silently truncated
+to fit (S2's existing row and text bounds stay as they are).
+
+**S2b proposed pilot design (subject to review before execution; no labels exist yet).**
+
+- 24 labelled items at first: 12 synthetic and 12 derived from scripted runs, in the judge packet
+  shape, covering all seven dimensions and ratings 1-4 plus `insufficient_evidence`.
+- Two independent human reviewers who did not write the items, blind to each other's labels, the
+  judge's outputs, the arm, and the author's intended defect. Labels use the reply schema and pass
+  the strict parser.
+- Metrics per dimension: exact agreement; weighted Cohen's kappa on items both reviewers rated
+  (`insufficient_evidence` mismatches counted separately); concern (2 or lower) versus acceptable
+  agreement reported separately.
+- Length and format perturbation probes (the same content terser, longer, and in the other arm's
+  format) for the live judge.
+- Each reviewer's raw labels kept unchanged; adjudication recorded separately from them.
+- Sample-size limits stated with every figure (24 items give wide uncertainty); no significance
+  claims.
+- No fabricated, model-generated, or inferred human labels; rubric 1.0.0 labels are not converted.
+
 
 ## Do not
 
@@ -85,4 +128,6 @@ against scripted adapters, so every grader and report path is tested before any 
   reported with successes.
 - Run anything live before PROD-1 S6 passes and the spend is approved.
 - Make it a CI gate, or describe scripted results as live.
+- Use uncalibrated judge outputs as a release gate or as validated comparative evidence, or call
+  rubric 2.0.0 calibrated before S2b passes.
 - Pass oracle content to either arm.
