@@ -17,15 +17,22 @@
 
 FROM python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258 AS python-base
 
-# The pinned upstream image predates Debian's CVE-2026-84782 (OpenSSL) and
-# CVE-2026-109518 (APT, DLA-4880-1) fixes. Keep these security updates reproducible
-# until a reviewed base digest includes these revisions.
+# The pinned upstream image predates Debian's CVE-2026-84782 (OpenSSL),
+# CVE-2026-109518 (APT, DLA-4880-1), CVE-2025-6020 (PAM, DLA-4941-1),
+# CVE-2026-124851 (zstd, DLA-4946-1), and CVE-2026-85091 (zlib, DLA-4951-1) fixes. Keep
+# these security updates reproducible until a reviewed base digest includes these revisions.
 RUN apt-get update \
     && apt-get install --no-install-recommends --yes \
         apt=2.6.2 \
         libapt-pkg6.0=2.6.2 \
+        libpam-modules=1.5.2-6+deb12u3 \
+        libpam-modules-bin=1.5.2-6+deb12u3 \
+        libpam-runtime=1.5.2-6+deb12u3 \
+        libpam0g=1.5.2-6+deb12u3 \
         libssl3=3.0.22-1~deb12u2 \
+        libzstd1=1.5.4+dfsg2-5+deb12u1 \
         openssl=3.0.22-1~deb12u2 \
+        zlib1g=1:1.2.13.dfsg-1+deb12u1 \
     && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------------

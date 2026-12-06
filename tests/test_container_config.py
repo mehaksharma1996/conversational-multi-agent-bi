@@ -232,6 +232,11 @@ def test_python_images_pin_the_patched_debian_packages(dockerfile: str) -> None:
     assert "dist-upgrade" not in dockerfile
     assert "libssl3=3.0.22-1~deb12u2" in dockerfile
     assert "openssl=3.0.22-1~deb12u2" in dockerfile
+    # CVE-2025-6020 (DLA-4941-1), CVE-2026-124851 (DLA-4946-1), CVE-2026-85091 (DLA-4951-1).
+    for package in ("libpam-modules", "libpam-modules-bin", "libpam-runtime", "libpam0g"):
+        assert f"{package}=1.5.2-6+deb12u3" in dockerfile
+    assert "libzstd1=1.5.4+dfsg2-5+deb12u1" in dockerfile
+    assert "zlib1g=1:1.2.13.dfsg-1+deb12u1" in dockerfile
     assert "apt-get install --no-install-recommends --yes" in dockerfile
     assert "rm -rf /var/lib/apt/lists/*" in dockerfile
 
