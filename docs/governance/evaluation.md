@@ -96,6 +96,13 @@ agreement, and length and format bias) is the separate slice S2b in the
 S2b passes, judge outputs are never a release gate or validated comparative evidence, and nothing may call the judge
 calibrated or empirically validated.
 
+On 2026-12-06 the owner approved the S2b pilot **design** (annotation kit `s2b-pilot-2026-12-06.2`, 24 Claude-authored
+or edited items in 16 question clusters, two human reviewers) as a limited exploratory pilot with its limitations
+accepted. Design approval is not calibration. No human label exists, and rubric 2.0.0 stays uncalibrated. Reviewer
+agreement will be reported with intervals, denominators, and undefined metrics shown as undefined, without qualitative
+kappa bands, pass/fail thresholds, or generalisable claims. Initial annotations stay unchanged, and adjudicated labels
+are kept in a separate record. The brief records the details.
+
 How to read the judge figures. Ratings are ordinal; a median over an even number of ratings can fall between two of
 them (for example 2.5): it is a descriptive summary, not a rating, and the concern (2 or lower) and acceptable counts
 always come from individual ratings. The "all compared cases" view is an all-run descriptive summary per arm, and the

@@ -121,6 +121,31 @@ to fit (S2's existing row and text bounds stay as they are).
   claims.
 - No fabricated, model-generated, or inferred human labels; rubric 1.0.0 labels are not converted.
 
+**S2b pilot design approval (2026-12-06). Design approved; calibration not performed.** The owner
+approved annotation kit revision `s2b-pilot-2026-12-06.2` (rubric 2.0.0, fingerprint
+`cc4d6faa682afefe`) as a **limited exploratory pilot**. This approves the design only: no human
+label exists, reviewers are confirmed separately, and the S2b acceptance criteria above remain
+unmet. The kit, its two reviewer packages, and its pre-registered analysis plan stay in git-ignored
+`work/`. Plan amendment A1 (same date, before any label) recorded the approval and withdrew the
+proposed kappa interpretation bands; the original plan is kept unchanged beside it.
+
+- **Accepted limitations**, repeated with every figure: 24 items in 16 question clusters (6
+  scripted-run packets, 6 one-sentence edits of them, 12 synthetic); all synthetic items and edits
+  written by Claude; statistical dependence between related packets; partial arm identifiability;
+  one reviewer possibly only partly blind; thin coverage of subquestion completeness, rating 3, and
+  `insufficient_evidence`.
+- **Not widened** under this revision.
+- **Reporting**: per dimension, exact agreement, linear-weighted Cohen's kappa, concern-threshold
+  (2 or lower) agreement and kappa, and `insufficient_evidence` mismatches, each with a 95% cluster
+  bootstrap interval and its denominators (items, clusters, both-rated items). Undefined metrics
+  are reported as undefined, never as 0 or 1. No qualitative kappa bands, no pass/fail threshold,
+  and no population-level or generalisable claim. Pooled figures are descriptive only, and related
+  items are not treated as independent observations.
+- **Custody**: initial independent annotations are preserved unchanged; adjudicated labels are a
+  separate record. Committing any labelled set under `evals/` needs its own approval.
+- **What "S2b passes" means**: its acceptance column is met, that is, the figures are reported,
+  and the owner records a decision with them. No agreement figure decides it automatically.
+
 
 ## Do not
 
