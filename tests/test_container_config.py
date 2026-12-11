@@ -232,6 +232,26 @@ def test_python_images_pin_the_patched_debian_packages(dockerfile: str) -> None:
     assert "dist-upgrade" not in dockerfile
     assert "libssl3=3.0.22-1~deb12u2" in dockerfile
     assert "openssl=3.0.22-1~deb12u2" in dockerfile
+    # CVE-2025-6020 (DLA-4941-1), CVE-2026-124851 (DLA-4946-1), CVE-2026-85091 (DLA-4951-1).
+    for package in ("libpam-modules", "libpam-modules-bin", "libpam-runtime", "libpam0g"):
+        assert f"{package}=1.5.2-6+deb12u3" in dockerfile
+    assert "libzstd1=1.5.4+dfsg2-5+deb12u1" in dockerfile
+    assert "zlib1g=1:1.2.13.dfsg-1+deb12u1" in dockerfile
+    # CVE-2026-53613 (util-linux): every installed binary package of the source, one version.
+    assert "bsdutils=1:2.38.1-5+deb12u4" in dockerfile
+    for package in (
+        "libblkid1",
+        "libmount1",
+        "libsmartcols1",
+        "libuuid1",
+        "mount",
+        "util-linux",
+        "util-linux-extra",
+    ):
+        assert f"{package}=2.38.1-5+deb12u4" in dockerfile
+    # CVE-2026-136270 (glibc): libc6 and libc-bin move together.
+    for package in ("libc6", "libc-bin"):
+        assert f"{package}=2.36-9+deb12u15" in dockerfile
     assert "apt-get install --no-install-recommends --yes" in dockerfile
     assert "rm -rf /var/lib/apt/lists/*" in dockerfile
 
@@ -266,9 +286,27 @@ def test_the_streamlit_image_installs_only_its_isolated_lock() -> None:
 def test_web_image_uses_reproducible_installs_and_an_unprivileged_server() -> None:
     assert "npm ci" in DOCKERFILE_WEB and "npm install" not in DOCKERFILE_WEB
     assert "nginx-unprivileged" in DOCKERFILE_WEB
-    for line in _instructions(DOCKERFILE_WEB, "USER"):
-        assert line.split()[1].lower() not in {"root", "0"}, "never switch back to root"
+    # Root is allowed for exactly one step, the pinned apk upgrade, and the image then returns
+    # to the base image's unprivileged nginx user, which is the user it runs as.
+    runtime = DOCKERFILE_WEB.split(" AS runtime", 1)[1]
+    assert _instructions(runtime, "USER") == ["USER root", "USER 101"]
+    elevated = runtime.split("USER root", 1)[1].split("USER 101", 1)[0].replace("\\\n", " ")
+    elevated_steps = [" ".join(line.split()) for line in elevated.splitlines()]
+    elevated_steps = [step for step in elevated_steps if step and not step.startswith("#")]
+    assert len(elevated_steps) == 1
+    assert elevated_steps[0].startswith("RUN apk add --no-cache ")
+    assert _instructions(runtime, "RUN") == elevated_steps  # nothing else runs in the runtime
     assert "EXPOSE 8080" in DOCKERFILE_WEB
+
+
+def test_web_image_upgrades_every_busybox_package_to_the_patched_release() -> None:
+    # CVE-2026-140044: busybox, busybox-binsh and ssl_client are built from one source package,
+    # so they move together in a single exact-pinned apk transaction.
+    install = _instructions(DOCKERFILE_WEB, "RUN apk")
+    assert install == [
+        "RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32"
+    ]
+    assert "apk upgrade" not in DOCKERFILE_WEB
 
 
 def test_toolchain_versions_match_the_repository_declarations() -> None:
