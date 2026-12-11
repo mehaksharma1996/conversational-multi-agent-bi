@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from threading import Lock, RLock
 from typing import Any
@@ -25,6 +26,73 @@ def _store_lock(persist_dir: Path, collection_name: str) -> RLock:
     key = (str(persist_dir.resolve()), collection_name)
     with _STORE_LOCKS_GUARD:
         return _STORE_LOCKS.setdefault(key, RLock())
+
+
+_EMBEDDED_CHROMA_API = "chromadb.api.rust.RustBindingsAPI"
+
+
+class ChromaConfigurationError(RuntimeError):
+    """The embedded Chroma client could not be confirmed as local-only."""
+
+
+@cache
+def _local_only_settings_class() -> type[Any]:
+    """Return one settings class per process: Chroma compares settings of clients that share a
+    persist directory, and pydantic models of different classes never compare equal."""
+    from chromadb.config import Settings as ChromaSettings
+    from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+
+    class LocalOnlyChromaSettings(ChromaSettings):
+        @classmethod
+        def settings_customise_sources(
+            cls,
+            settings_cls: type[BaseSettings],
+            init_settings: PydanticBaseSettingsSource,
+            env_settings: PydanticBaseSettingsSource,
+            dotenv_settings: PydanticBaseSettingsSource,
+            file_secret_settings: PydanticBaseSettingsSource,
+        ) -> tuple[PydanticBaseSettingsSource, ...]:
+            return (init_settings,)
+
+    return LocalOnlyChromaSettings
+
+
+def _local_only_chroma_settings() -> Any:
+    """Build Chroma settings from constructor arguments only.
+
+    ``chromadb.config.Settings`` is a pydantic-settings model that also reads process environment
+    variables, a ``.env`` file, and secrets files. Those sources can select the HTTP client
+    (``CHROMA_API_IMPL``, ``CHROMA_SERVER_HOST``), add an OpenTelemetry collector
+    (``CHROMA_OTEL_COLLECTION_ENDPOINT``), or replace components by import path. The HTTP client
+    would also parse every server response with orjson (#243). The subclass keeps only
+    constructor arguments, so no outside source can change any Chroma setting.
+    """
+    return _local_only_settings_class()(
+        chroma_api_impl=_EMBEDDED_CHROMA_API,
+        anonymized_telemetry=False,
+        allow_reset=False,
+    )
+
+
+def _require_local_only_client(client: Any) -> None:
+    """Fail closed unless the constructed client is the embedded, persistent, offline one."""
+    settings = client.get_settings()
+    problems = [
+        name
+        for name, ok in (
+            ("chroma_api_impl", settings.chroma_api_impl == _EMBEDDED_CHROMA_API),
+            ("is_persistent", settings.is_persistent is True),
+            ("chroma_server_host", not settings.chroma_server_host),
+            ("chroma_otel_collection_endpoint", not settings.chroma_otel_collection_endpoint),
+            ("anonymized_telemetry", settings.anonymized_telemetry is False),
+        )
+        if not ok
+    ]
+    if problems:
+        raise ChromaConfigurationError(
+            "The document store must be the embedded local Chroma client; unexpected settings: "
+            + ", ".join(problems)
+        )
 
 
 @dataclass(frozen=True)
@@ -54,15 +122,15 @@ class ChromaDocumentStore:
             # ChromaDB 1.5.9 constructs a global Settings object during its initial import and
             # may inspect a working-directory .env before repository code can configure it.
             # Runtime entry points therefore import this module only after explicit configuration;
-            # S0a offline processes import it from an isolated working directory. Passing
-            # _env_file=None prevents the separate client Settings object from reading dotenv.
+            # S0a offline processes import it from an isolated working directory. The client's
+            # own settings read no environment, dotenv, or secrets source at all (see
+            # _local_only_chroma_settings), and the constructed client is verified as local.
             import chromadb
-            from chromadb.config import Settings as ChromaSettings
 
-            chroma_settings = ChromaSettings(_env_file=None)
             self._client: Any = chromadb.PersistentClient(
-                path=str(self.persist_dir), settings=chroma_settings
+                path=str(self.persist_dir), settings=_local_only_chroma_settings()
             )
+            _require_local_only_client(self._client)
             self._collection: Any = self._client.get_or_create_collection(
                 name=self.collection_name,
                 metadata={"hnsw:space": "cosine"},
