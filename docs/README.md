@@ -77,6 +77,7 @@ an earlier state of the code: [modernization baseline](architecture/modernizatio
 | [Audit and observability](governance/audit-and-observability.md) | Audit events and telemetry allowlists |
 | [Data classification](governance/data-classification.md) | What data is handled and how |
 | [Responsible AI notes](governance/responsible-ai.md) | Limits and responsible-use notes |
+| [Repository protection](governance/repository-protection.md) | The `main` ruleset, admin bypass policy, and drift check |
 | [Threat model](security/threat-model.md) | Threats and mitigations |
 | [Image scanning](security/image-scanning.md) | Image scanning, SBOMs, and base-image updates |
 | [License policy](security/license-policy.md) | Dependency license policy |
