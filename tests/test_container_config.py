@@ -237,6 +237,21 @@ def test_python_images_pin_the_patched_debian_packages(dockerfile: str) -> None:
         assert f"{package}=1.5.2-6+deb12u3" in dockerfile
     assert "libzstd1=1.5.4+dfsg2-5+deb12u1" in dockerfile
     assert "zlib1g=1:1.2.13.dfsg-1+deb12u1" in dockerfile
+    # CVE-2026-53613 (util-linux): every installed binary package of the source, one version.
+    assert "bsdutils=1:2.38.1-5+deb12u4" in dockerfile
+    for package in (
+        "libblkid1",
+        "libmount1",
+        "libsmartcols1",
+        "libuuid1",
+        "mount",
+        "util-linux",
+        "util-linux-extra",
+    ):
+        assert f"{package}=2.38.1-5+deb12u4" in dockerfile
+    # CVE-2026-136270 (glibc): libc6 and libc-bin move together.
+    for package in ("libc6", "libc-bin"):
+        assert f"{package}=2.36-9+deb12u15" in dockerfile
     assert "apt-get install --no-install-recommends --yes" in dockerfile
     assert "rm -rf /var/lib/apt/lists/*" in dockerfile
 
