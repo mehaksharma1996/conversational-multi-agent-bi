@@ -42,7 +42,7 @@ python -m streamlit run app.py --server.address=127.0.0.1
 Run its UI tests from that environment (in the production environment they are skipped):
 
 ```powershell
-python -m scripts.run_pytest --target tests/test_app.py --target tests/test_chat_panel.py --target tests/test_upload_panel.py
+python -m scripts.run_pytest --target tests/test_app.py --target tests/test_chat_panel.py --target tests/test_upload_panel.py --target tests/test_streamlit_chart_serialization.py
 ```
 
 ## Run (container)

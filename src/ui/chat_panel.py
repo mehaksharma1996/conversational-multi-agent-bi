@@ -26,6 +26,7 @@ from src.memory.session_keys import (
 from src.memory.session_memory import remember_question
 from src.orchestration.langgraph_orchestrator import QuestionOrchestrator
 from src.storage.query_executor import QueryTimeoutError, UnsafeQueryError
+from src.ui.plotly_charts import render_plotly_chart
 from src.utils.spreadsheet_safety import sanitize_dataframe_for_export
 
 LOGGER = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ def render_chat_panel(settings: Settings) -> None:
                 st.dataframe(dataframe, use_container_width=True)
                 figure = _build_result_chart(dataframe)
                 if figure is not None:
-                    st.plotly_chart(figure, use_container_width=True)
+                    render_plotly_chart(figure)
                 _render_result_downloads(dataframe, message_index=message_index)
             if message.get("sources"):
                 with st.expander("Retrieved document sources", expanded=False):
