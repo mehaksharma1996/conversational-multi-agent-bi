@@ -65,6 +65,13 @@ resolution, bound size and time, and ship with SSRF tests before it merges.
 | Compromised base image or build tool | Base images pinned by digest and updated by reviewed pull requests; images scanned and SBOMs published ([image-scanning.md](image-scanning.md)); the scan action is SHA-pinned | Unfixed vulnerabilities do not gate; other first-party Actions use version tags |
 | Secrets in the repository or image | gitleaks in CI; `.dockerignore`; compose never writes secrets; a test forbids secret-like build args | Secrets in a developer's environment are out of scope |
 
+**Open dependency advisory (interim hardening only).** The transitive `orjson` 3.12.0 is affected by
+PYSEC-2026-4403 to PYSEC-2026-4406, with no patched release yet. The API serializes charts with
+Plotly's standard-library `json` engine, so uploaded labels and values no longer reach `orjson.dumps`
+on that path (`tests/test_chart_json_engine.py`). Kaleido still calls `orjson.dumps` when a PDF report
+renders chart images. The installed package stays vulnerable and `pip-audit` stays red until a
+patched `orjson` is locked; no exception is taken.
+
 ## 6. Provider failure and misbehaviour
 
 | Threat | Controls | Residual risk |
