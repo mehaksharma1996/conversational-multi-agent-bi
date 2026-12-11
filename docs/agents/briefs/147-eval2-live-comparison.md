@@ -107,7 +107,13 @@ comparisons in S4 need S2b.
 - credentials only from `OPENAI_API_KEY` or `GEMINI_API_KEY`, read last;
 - a worst-case plan from the PROD-1 `estimate_cost` at the highest price of every eligible
   provider, including fallbacks; anything short of an enforced upper bound is refused;
-- hard USD and call caps;
+- absolute hard caps of USD 10.00 and 250 model calls (owner-set 2026-12-10, provisional). They
+  are ceilings, not default budgets or a spending authorization: each run needs its own approved
+  budget at or below them, and no option or environment variable raises them. The planned design
+  (4 cases x 5 repeats) has a worst case of at least 680 model calls before arm A (arm B 32 per
+  run, judge 1 per arm-run), so preflight refuses it (`plan_exceeds_call_cap`, or
+  `plan_exceeds_ceiling` first if its worst-case cost is over the budget); any increase needs a
+  quantified justification and approval;
 - a reserve-then-settle spend guard that aborts, never continues, on missing usage, over-reservation,
   extra attempts, a different serving model, or any provider error;
 - the judge input envelope below;
@@ -121,7 +127,7 @@ S4 still needs:
 - a reviewed live judge path (never an EVAL-2 client, D6);
 - PROD-1 S6 and a reviewed price bundle;
 - a reviewed arm A per-question bound and price (its plan component refuses today);
-- owner review of the provisional hard caps and envelope limits;
+- owner review of the provisional envelope limits;
 - S2b, for judge claims;
 - a spend approval.
 

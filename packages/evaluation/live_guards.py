@@ -21,8 +21,9 @@ contracts (``packages.investigation.budget``):
   short of an ``enforced_upper_bound`` (unknown price, uncapped output, input not bounded before
   the call, unmetered retries) refuses the run, so a hidden retry or fallback cannot escape the
   budget. Unreviewed prices refuse a live run.
-- **Caps.** Operator USD and call ceilings, each within a hard code-level cap, must cover the
-  worst-case plan before anything starts.
+- **Caps.** A run's own approved USD and call budgets must be valid values within the absolute
+  hard caps (USD 10.00, 250 model calls) and must cover the worst-case plan before anything
+  starts. The hard caps are code constants: no option or environment variable changes them.
 - **Reserve, then settle.** :class:`SpendGuard` reserves every call's worst case before it is
   made and settles it only on a provider-confirmed outcome with reported usage. Missing usage,
   usage above the reservation, an extra attempt, a different serving model, or any error keeps the
@@ -31,7 +32,8 @@ contracts (``packages.investigation.budget``):
   a table, reference, byte, or token limit.
 - **Content-free telemetry.** :class:`LiveEventLog` keeps closed codes and counts only.
 
-Hard caps and envelope limits are provisional engineering values for owner review before S4.
+The hard caps were set by the owner on 2026-12-10 as provisional ceilings; envelope limits are
+provisional engineering values for owner review before S4.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, Decimal
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, NoReturn, Protocol
 
 from packages.evaluation import comparison_judge as cj
 from packages.investigation.budget import (
@@ -55,10 +57,14 @@ from packages.investigation.budget import (
 
 GUARDS_VERSION: Final = "eval2-live-guards-v1"
 
-# --- hard caps (provisional; owner review before S4) ---------------------------------------------
+# --- hard caps ------------------------------------------------------------------------------------
+# Absolute implementation ceilings set by the owner on 2026-12-10 (provisional until S4). They are
+# upper bounds, not default budgets and not a spending authorization: every run needs its own,
+# separately approved budget at or below them. Nothing reads them from the command line or the
+# environment. Raising either needs a quantified justification and owner approval.
 
-HARD_MAX_USD: Final = Decimal("25.00")
-HARD_MAX_MODEL_CALLS: Final = 1_000
+HARD_MAX_USD: Final = Decimal("10.00")
+HARD_MAX_MODEL_CALLS: Final = 250
 MILLION: Final = Decimal(1_000_000)
 
 # --- judge input envelope (provisional; owner review before S4) ----------------------------------
@@ -100,6 +106,7 @@ REFUSAL_CODES: Final = frozenset(
         "price_review_missing",
         "max_usd_out_of_range",
         "max_calls_out_of_range",
+        "token_budget_out_of_range",
         "no_components",
         "no_eligible_provider",
         "cost_bound_not_enforced",
@@ -118,6 +125,7 @@ REFUSAL_CODES: Final = frozenset(
         "uncertain_outcome",
         "usage_unreported",
         "reservation_exceeded",
+        "reservation_invalid",
         "hidden_retry",
         "identity_mismatch",
         # judge envelope
@@ -411,6 +419,20 @@ class LiveAuthorization:
 _PREFLIGHT_TOKEN: Final = object()
 
 
+def valid_budget_usd(value: object) -> bool:
+    """A finite ``Decimal`` above zero and at or below :data:`HARD_MAX_USD`; nothing else."""
+    return isinstance(value, Decimal) and value.is_finite() and Decimal(0) < value <= HARD_MAX_USD
+
+
+def valid_budget_calls(value: object) -> bool:
+    """A true ``int`` (never ``bool``) from 1 to :data:`HARD_MAX_MODEL_CALLS`."""
+    return type(value) is int and 1 <= value <= HARD_MAX_MODEL_CALLS
+
+
+def _positive_int(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
 def _ci(environ: Mapping[str, str]) -> bool:
     return any((environ.get(name) or "").strip() for name in CI_VARIABLES)
 
@@ -458,24 +480,25 @@ def _preflight(
         raise LiveRefused("price_missing")
     if spend_plan.price_reviewed is not True:
         raise LiveRefused("price_review_missing")
-    if request.max_usd is None or not Decimal(0) < request.max_usd <= HARD_MAX_USD:
+    max_usd, max_calls = request.max_usd, request.max_model_calls
+    if max_usd is None or not valid_budget_usd(max_usd):
         raise LiveRefused("max_usd_out_of_range")
-    if request.max_model_calls is None or not 1 <= request.max_model_calls <= HARD_MAX_MODEL_CALLS:
+    if max_calls is None or not valid_budget_calls(max_calls):
         raise LiveRefused("max_calls_out_of_range")
     if spend_plan.refusal is not None:
         raise LiveRefused(spend_plan.refusal)
     usd, calls = spend_plan.usd, spend_plan.model_calls
-    if usd is None or usd > request.max_usd:
+    if usd is None or usd > max_usd:
         raise LiveRefused("plan_exceeds_ceiling")
-    if calls is None or calls > request.max_model_calls:
+    if calls is None or calls > max_calls:
         raise LiveRefused("plan_exceeds_call_cap")
     credentials = tuple(
         read_credential(environ, provider)
         for provider in sorted({c.credential for c in components})
     )
     return LiveAuthorization(
-        request.max_usd,
-        request.max_model_calls,
+        max_usd,
+        max_calls,
         spend_plan.digest(),
         credentials,
         _PREFLIGHT_TOKEN,
@@ -526,11 +549,24 @@ class SpendGuard:
     output_tokens: int = 0
     aborted: str | None = None
 
+    def __post_init__(self) -> None:
+        """A guard is never built around the hard caps, whoever constructs it."""
+        if not valid_budget_usd(self.ceiling_usd):
+            raise LiveRefused("max_usd_out_of_range")
+        if not valid_budget_calls(self.max_model_calls):
+            raise LiveRefused("max_calls_out_of_range")
+        if not (_positive_int(self.max_input_tokens) and _positive_int(self.max_output_tokens)):
+            raise LiveRefused("token_budget_out_of_range")
+
     def reserve(
         self, component: str, usd: Decimal, input_tokens: int, output_tokens: int
     ) -> Reservation:
         if self.aborted is not None:
             raise LiveRefused("run_aborted")
+        if not (isinstance(usd, Decimal) and usd.is_finite() and usd >= 0) or not all(
+            type(n) is int and n >= 0 for n in (input_tokens, output_tokens)
+        ):
+            self.abort("reservation_invalid")
         if self.calls + 1 > self.max_model_calls:
             raise LiveRefused("call_cap_reached")
         if self.committed_usd + usd > self.ceiling_usd:
@@ -557,10 +593,7 @@ class SpendGuard:
 
     def settle(self, reservation: Reservation, actual_usd: Decimal | None) -> None:
         """Replace a reservation by its measured cost; ``None`` (no usage) keeps it and aborts."""
-        if actual_usd is None:
-            self.abort("usage_unreported")
-        assert actual_usd is not None
-        if not actual_usd.is_finite() or actual_usd < 0:
+        if not isinstance(actual_usd, Decimal) or not actual_usd.is_finite() or actual_usd < 0:
             self.abort("usage_unreported")
         self.committed_usd += actual_usd - reservation.usd
         if actual_usd > reservation.usd:
@@ -574,7 +607,7 @@ class SpendGuard:
             )
         )
 
-    def abort(self, code: str) -> None:
+    def abort(self, code: str) -> NoReturn:
         if self.aborted is None:
             self.aborted = code
             self.log.add(

@@ -91,7 +91,7 @@ class RecordingEnviron(Mapping[str, str]):
 
 
 GOOD_REQUEST = lg.LiveRequest(
-    confirm_live=True, confirm_spend=True, max_usd=Decimal("20"), max_model_calls=100
+    confirm_live=True, confirm_spend=True, max_usd=Decimal("10"), max_model_calls=100
 )
 
 
@@ -207,14 +207,14 @@ def test_every_guard_passing_still_refuses_to_execute() -> None:
         ({"request": lg.LiveRequest(True, True, None, 100)}, "max_usd_out_of_range"),
         ({"request": lg.LiveRequest(True, True, Decimal(0), 100)}, "max_usd_out_of_range"),
         ({"request": lg.LiveRequest(True, True, lg.HARD_MAX_USD + 1, 100)}, "max_usd_out_of_range"),
-        ({"request": lg.LiveRequest(True, True, Decimal(20), None)}, "max_calls_out_of_range"),
-        ({"request": lg.LiveRequest(True, True, Decimal(20), 0)}, "max_calls_out_of_range"),
+        ({"request": lg.LiveRequest(True, True, Decimal(10), None)}, "max_calls_out_of_range"),
+        ({"request": lg.LiveRequest(True, True, Decimal(10), 0)}, "max_calls_out_of_range"),
         (
-            {"request": lg.LiveRequest(True, True, Decimal(20), lg.HARD_MAX_MODEL_CALLS + 1)},
+            {"request": lg.LiveRequest(True, True, Decimal(10), lg.HARD_MAX_MODEL_CALLS + 1)},
             "max_calls_out_of_range",
         ),
         ({"request": lg.LiveRequest(True, True, Decimal("0.01"), 100)}, "plan_exceeds_ceiling"),
-        ({"request": lg.LiveRequest(True, True, Decimal(20), 5)}, "plan_exceeds_call_cap"),
+        ({"request": lg.LiveRequest(True, True, Decimal(10), 5)}, "plan_exceeds_call_cap"),
         ({"environ": {}}, "key_missing"),
         ({"environ": {"OPENAI_API_KEY": "   "}}, "key_missing"),
         ({"environ": {"OPENAI_KEY": SECRET}}, "key_missing"),
@@ -554,7 +554,7 @@ def test_the_cli_refuses_unreviewed_prices_and_never_runs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     argv = ["--price-table", _price_file(tmp_path), "--confirm-live", "--confirm-spend"]
-    argv += ["--max-usd", "20", "--max-calls", "500"]
+    argv += ["--max-usd", "10", "--max-calls", "250"]
     environ = RecordingEnviron({"OPENAI_API_KEY": SECRET})
 
     assert live_cli.main(argv, environ=environ, live_admission_released=True) == 2
@@ -576,6 +576,166 @@ def test_production_holds_no_reviewed_price() -> None:
     assert live_cli.reviewed_pricing() is None
 
 
+# --- hard caps: absolute ceilings, never defaults ------------------------------------------------
+
+
+def test_the_hard_caps_are_the_owner_set_ceilings() -> None:
+    assert lg.HARD_MAX_USD == Decimal("10.00")
+    assert lg.HARD_MAX_MODEL_CALLS == 250
+
+
+def test_budgets_exactly_at_the_hard_caps_are_accepted() -> None:
+    request = lg.LiveRequest(True, True, lg.HARD_MAX_USD, lg.HARD_MAX_MODEL_CALLS)
+    assert _refusal(request=request) is None
+
+
+def test_a_request_carries_no_default_budget() -> None:
+    assert lg.LiveRequest().max_usd is None and lg.LiveRequest().max_model_calls is None
+    assert _refusal(request=lg.LiveRequest(True, True)) == "max_usd_out_of_range"
+
+
+@pytest.mark.parametrize(
+    "max_usd",
+    [
+        None,
+        Decimal(0),
+        Decimal("-1"),
+        Decimal("10.01"),
+        Decimal("NaN"),
+        Decimal("sNaN"),
+        Decimal("Infinity"),
+        5.0,
+        5,
+        "5",
+        True,
+    ],
+)
+def test_missing_or_invalid_usd_budgets_fail_closed(max_usd: Any) -> None:
+    request = lg.LiveRequest(True, True, max_usd, 100)
+    assert _refusal(request=request) == "max_usd_out_of_range"
+
+
+@pytest.mark.parametrize("max_calls", [None, 0, -1, 251, True, 5.0, "5"])
+def test_missing_or_invalid_call_budgets_fail_closed(max_calls: Any) -> None:
+    request = lg.LiveRequest(True, True, Decimal(10), max_calls)
+    assert _refusal(request=request) == "max_calls_out_of_range"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"ceiling_usd": lg.HARD_MAX_USD + Decimal("0.01")}, "max_usd_out_of_range"),
+        ({"ceiling_usd": Decimal("NaN")}, "max_usd_out_of_range"),
+        ({"ceiling_usd": 1.0}, "max_usd_out_of_range"),
+        ({"max_model_calls": lg.HARD_MAX_MODEL_CALLS + 1}, "max_calls_out_of_range"),
+        ({"max_model_calls": True}, "max_calls_out_of_range"),
+        ({"max_input_tokens": 0}, "token_budget_out_of_range"),
+        ({"max_output_tokens": -1}, "token_budget_out_of_range"),
+    ],
+)
+def test_a_spend_guard_cannot_be_built_beyond_the_hard_caps(
+    overrides: dict[str, Any], code: str
+) -> None:
+    with pytest.raises(lg.LiveRefused) as refused:
+        _guard(**overrides)
+    assert refused.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("usd", "tokens"),
+    [
+        (Decimal("-0.01"), (10, 10)),
+        (Decimal("NaN"), (10, 10)),
+        (0.1, (10, 10)),
+        (Decimal("0.01"), (-1, 10)),
+        (Decimal("0.01"), (10, True)),
+    ],
+)
+def test_an_invalid_reservation_aborts_the_run(usd: Any, tokens: tuple[Any, Any]) -> None:
+    guard = _guard()
+    with pytest.raises(lg.LiveRunAborted, match="reservation_invalid"):
+        guard.reserve("judge", usd, *tokens)
+    assert guard.calls == 0 and guard.committed_usd == 0
+    with pytest.raises(lg.LiveRefused, match="run_aborted"):
+        guard.reserve("judge", Decimal("0.01"), 10, 10)
+
+
+def test_usage_that_is_not_a_decimal_keeps_the_reservation_and_aborts() -> None:
+    guard = _guard()
+    reservation = guard.reserve("judge", Decimal("0.10"), 10, 10)
+    usage: Any = 0.05
+    with pytest.raises(lg.LiveRunAborted, match="usage_unreported"):
+        guard.settle(reservation, usage)
+    assert guard.committed_usd == Decimal("0.10")
+
+
+def test_no_option_or_environment_variable_reaches_the_hard_caps() -> None:
+    options = {action.dest for action in live_cli._parser()._actions} - {"help"}
+    assert options == {
+        "repeats",
+        "price_table",
+        "confirm_live",
+        "confirm_spend",
+        "max_usd",
+        "max_calls",
+    }
+
+    tree = ast.parse(Path(lg.__file__).read_text(encoding="utf-8"))
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    imported |= {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    stores = [
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name)
+        and isinstance(node.ctx, ast.Store)
+        and node.id.startswith("HARD_MAX")
+    ]
+    assert "os" not in imported and not attributes & {"getenv", "putenv"}
+    assert sorted(stores) == ["HARD_MAX_MODEL_CALLS", "HARD_MAX_USD"]
+
+    lookalikes = {
+        "OPENAI_API_KEY": SECRET,
+        "HARD_MAX_USD": "1000",
+        "HARD_MAX_MODEL_CALLS": "100000",
+        "EVAL2_MAX_USD": "1000",
+    }
+    request = lg.LiveRequest(True, True, lg.HARD_MAX_USD + Decimal("0.01"), 100)
+    assert _refusal(request=request, environ=lookalikes) == "max_usd_out_of_range"
+    request = lg.LiveRequest(True, True, Decimal(10), lg.HARD_MAX_MODEL_CALLS + 1)
+    assert _refusal(request=request, environ=lookalikes) == "max_calls_out_of_range"
+
+
+def test_the_planned_design_exceeds_the_call_cap_and_is_refused() -> None:
+    from tests.e2e.workflow_comparison_adapters import COMPARED_CASES
+
+    table = _table()
+    planned = live_cli.components(len(COMPARED_CASES) * 5, table)[1:]  # arm A refuses on its own
+    arm_b, judge = planned
+    assert arm_b.limits is not None and judge.limits is not None
+    worst = arm_b.limits.model_calls * arm_b.runs + judge.limits.model_calls * judge.runs
+    assert (arm_b.limits.model_calls, judge.limits.model_calls) == (32, 1)
+    assert worst == 680 > lg.HARD_MAX_MODEL_CALLS
+
+    spend_plan = lg.plan(planned, table, price_reviewed=True)
+    assert spend_plan.model_calls == worst
+    request = lg.LiveRequest(True, True, lg.HARD_MAX_USD, lg.HARD_MAX_MODEL_CALLS)
+    with pytest.raises(lg.LiveRefused) as refused:
+        lg.preflight(
+            request,
+            spend_plan,
+            planned,
+            {"OPENAI_API_KEY": SECRET},
+            live_admission_released=True,
+        )
+    assert refused.value.code in {"plan_exceeds_ceiling", "plan_exceeds_call_cap"}
+
+
 # --- negative controls: a weakened guard must be detected -----------------------------------------
 
 
@@ -589,8 +749,10 @@ def test_negative_control_without_the_ci_check(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_negative_control_with_an_inflated_hard_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    over = lg.HARD_MAX_USD + Decimal("0.01")  # fixed before the cap is weakened
+
     def detected() -> bool:
-        request = lg.LiveRequest(True, True, Decimal("26"), 100)
+        request = lg.LiveRequest(True, True, over, 100)
         return _refusal(request=request) == "max_usd_out_of_range"
 
     assert detected()
@@ -660,4 +822,14 @@ def test_negative_control_if_usage_were_trusted_without_a_report(
         self.committed_usd += (actual or Decimal(0)) - reservation.usd
 
     monkeypatch.setattr(lg.SpendGuard, "settle", trusting)
+    assert not detected()
+
+
+def test_negative_control_with_value_only_budget_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    def detected() -> bool:
+        request = lg.LiveRequest(True, True, Decimal(10), True)
+        return _refusal(request=request) == "max_calls_out_of_range"
+
+    assert detected()
+    monkeypatch.setattr(lg, "valid_budget_calls", lambda value: 1 <= value <= 250)
     assert not detected()
