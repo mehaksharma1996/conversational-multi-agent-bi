@@ -37,7 +37,8 @@ are marked **[R]**.
     1. Check eligibility (section 2).
     2. Resolve the signature, the temporal resolution and the key.
     3. Look up within the partition.
-    4. Record the epoch, consent digest, dataset id and `mapping_version` as the *captured state*.
+    4. Record the epoch, workspace generation (creation timestamp), consent digest, dataset id and
+       `mapping_version` as the *captured state*.
 
     On a miss, `generate_sql` runs. On a hit, the statement becomes `sql_candidate`, marked `reused`, and the
     graph goes to `validate_sql`.
@@ -70,8 +71,19 @@ are marked **[R]**.
 | Invalidation after R3 but before persistence | R4 | Abort as in the dataset-change row; nothing is persisted |
 | Fallback would use stale request context | Prevented by design | Fallback to generation happens only after a successful R2-equivalent check. Any state change aborts the request instead |
 
-The new 409 code is an additive OpenAPI change. It can only occur while reuse is enabled. With reuse off,
-behaviour is byte-identical to today.
+The new 409 code is an additive OpenAPI change. It can only occur while reuse is enabled.
+
+### 1.2 Compatibility with reuse off (requirement)
+
+This is intended behaviour, not implemented or measured behaviour. With reuse off, no eligibility check,
+embedding, lookup, store allocation or insertion runs. The model-call sequence, prompts and generated SQL are
+unchanged, and `resource_changed_during_request` is never returned. Response bodies, persisted messages, audit
+events and telemetry match the pre-PERF-1 behaviour, except for the documented additive provenance fields, which
+take fixed values (`reused: false`, outcome `disabled`).
+
+S2 must verify this with regression tests that compare reuse-off output to characterisation fixtures recorded
+before the change. The offline evaluation baseline must stay unchanged. Until then, nothing is claimed to be
+byte-identical.
 
 ## 2. Eligibility
 
@@ -232,10 +244,10 @@ the store lock, on:
 - mapping confirmation;
 - document changes;
 - an index rebuild;
-- consent changes;
-- workspace reset.
+- consent changes.
 
-The epoch record is removed when the workspace is deleted or expires.
+The epoch record is removed when the workspace is deleted or expires. No workspace reset operation exists today. If
+one is added, it must bump the epoch and purge, and this list must be updated.
 
 ### 5.2 Tombstones
 
@@ -248,7 +260,20 @@ The epoch record is removed when the workspace is deleted or expires.
 - **After expiry.** Insertion (R5) also requires a successful live repository lookup of the workspace. A stale
   in-flight request therefore cannot recreate entries for a deleted workspace even after its tombstone ages out.
 
-### 5.3 Races
+### 5.3 Workspace lifecycle assumption
+
+- **Assumption.** Workspace ids (`ws_` plus `uuid4` hex, from `_resource_id`) are never reassigned. Deletion and
+  expiry remove the record. Idempotent creation returns only a live workspace and never revives an expired or
+  deleted id.
+- **Not relied on alone.** Lifecycle correctness does not rest on how unlikely a UUID collision is. The captured
+  state (step 10.4) and the compatibility key include the workspace generation, its creation timestamp. A request
+  that started against one generation therefore cannot hit or insert into another generation with the same id.
+- **Fail closed.** If the live repository lookup at R5 fails or errors, the entry is not stored.
+- **Tests (S2):** deleted workspace ids; expired workspaces; replacement generations (workspace generation, and
+  dataset replacement through `mapping_version` and `stored_table`); stale in-flight insertions; tombstone expiry
+  and count-cap eviction; live repository lookup failure.
+
+### 5.4 Races
 
 | Race | Rule |
 |---|---|
@@ -308,7 +333,10 @@ thin.
 - **Lifecycle:**
   - a deleted or expired workspace gives a miss, a purge and a refused insertion, including after the tombstone
     ages out;
-  - each row of table 1.1 produces its specified outcome, including abort without fallback.
+  - each row of table 1.1 produces its specified outcome, including abort without fallback;
+  - the section 5.3 cases: deleted ids, expired workspaces, replacement generations, stale in-flight insertions,
+    tombstone expiry and eviction, and live lookup failure.
+- **Reuse off:** the section 1.2 compatibility requirement, against pre-change characterisation fixtures.
 - **Consent:** withdrawal before lookup, between lookup and execution, during execution, and before persistence.
 - **Temporal:** each row of 4.3, crossing UTC midnight, and future-dated rows.
 - **Injection, poisoning and semantic collision.**
@@ -316,6 +344,8 @@ thin.
 
 ### 6.4 Error propagation (C2)
 
+- **Slice.** Built in S2 and run in exact-match mode with scripted models; it needs no calibration or labels. S3
+  reruns it in semantic mode. G3 requires it in both modes.
 - **Setup.** A scripted model returns a first candidate that executes successfully but answers wrongly. Variants
   include SUM versus AVG, a dropped filter, the wrong period, the wrong grouping, and an off-by-one top-N.
   Equivalent questions follow.
@@ -329,6 +359,8 @@ thin.
   itself.
 
 ### 6.5 Gates and labels (C7)
+
+- **Correctness degradation:** gate G8, section 6.6.
 
 - **Safety:** zero incorrect reuses on held-out hard negatives.
 - **Utility:** paraphrase recall of at least 0.50, an initial experimental threshold. A reject-everything store
@@ -355,6 +387,31 @@ thin.
 - **Activation gate G6.** Single-reviewer labels may support provisional experiments, and must be marked
   `provisional`. They **never** satisfy G6, the independent-review gate for activation. No human label is ever
   fabricated, and model output is never presented as independent review.
+
+### 6.6 Correctness degradation rule (G8)
+
+- **Workload.** The seeded, versioned section 7.1 workload: uniques, repeats, paraphrases and the hard negatives
+  available in the mode. That means held-out hard negatives in semantic mode and the scenario hard negatives in
+  exact-match mode. Deliberately seeded propagation scenarios (6.4) are excluded, because reuse is expected to make
+  them wrong; they are reported separately.
+- **Method.** Each case runs twice on the same commit, fixtures and scripted model outputs: once with reuse off
+  (independent generation per question) and once with reuse on (fixed order and a defined warm-up). Correctness
+  means the result rows equal the deterministic expected rows. Rows are compared order-insensitively unless the
+  question fixes an order or a top-N, with a stated numeric tolerance. Each case falls into one of four outcomes:
+  correct to correct, correct to incorrect, incorrect to correct, or incorrect to incorrect. The reuse-on run
+  records whether the case was served by a hit.
+- **Blocking rules.** Activation is blocked if any of these holds:
+  1. aggregate reuse-on correctness is below reuse-off;
+  2. any case goes from correct to incorrect. If it was served by a hit, the cause is reuse. If it was not, the
+     run is non-deterministic and invalid, which also blocks until it is explained;
+  3. any evaluated hard negative is served by a reuse whose answer is incorrect.
+
+  Each rule is checked separately, so aggregate gains never offset an individual regression.
+- **Reporting.** Counts for each outcome, per category and per family, with Wilson and cluster-bootstrap intervals.
+- **Limitations and uncertainty.** Scripted model outputs are not live model behaviour, and live non-determinism
+  is not modelled. The workload is finite and synthetic, and real traffic eligibility is unknown. Zero observed
+  regressions in N cases bounds the rate only statistically; for example, 0 in 60 still has a 95% Wilson upper
+  bound of about 6%. Passing G8 is evidence for activation, never proof of zero production risk.
 
 ## 7. Benchmark protocol (C5)
 
@@ -399,8 +456,17 @@ savings. A report states sample sizes, workload mix, hardware, commit, methodolo
 | Indexes and partitions | Dictionary growth at 1, 10, 100 and 1,000 workspaces |
 | Epochs and tombstones | Per-record size × the configured maximum counts |
 
-The **store byte ceiling** bounds accounted entry bytes. It is set so that the p99 entry size × 128 × the expected
-number of active workspaces fits a stated budget. **Total process memory is not bounded by the ceiling.** It is
+**When each component is measured.**
+
+- **S1, reuse off:** process RSS, container memory, the embedder load and transient request peaks. No store exists
+  yet, so S1 is the reference baseline (G2a), not the source of the ceiling.
+- **S2, exact-match mode:** store entries (SQL, digest, signature, key and metadata), partition and index growth,
+  and epochs and tombstones.
+- **S4, semantic mode:** the same, plus vectors, the semantic index and transient embeddings.
+
+The **store byte ceiling** bounds accounted entry bytes. Before activation (G2b), it is set from the measurements for
+the selected mode, so that the p99 entry size × 128 × the expected number of active workspaces, plus index and
+tombstone overhead, fits a stated budget. The justification is recorded with the measurement inputs. **Total process memory is not bounded by the ceiling.** It is
 reported separately, against the container limit, with its inputs and derivation recorded.
 
 ### 7.4 Live runs
@@ -439,11 +505,11 @@ reused candidates.
 | T5 | Routing manipulation | Reuse runs only after the graph chose `sql` | None from reuse | No lookup on other routes |
 | T6 | Stale reuse | Re-execution; epoch at R1 to R5; tombstones; temporal reference date; TTL | Window after R4 (no atomicity) | Revision, race and temporal suites |
 | T7 | Semantic collision | Exact signature, temporal tuple, frozen threshold, fail-closed extraction | Unseen constraint forms | Held-out hard negatives; coverage matrix |
-| T8 | **Integrity: wrong-but-valid candidate replayed** (from an honest model error or a deliberately crafted question) | First-attempt success only; principal partition **bounds the blast radius**; TTL and caps bound duration; propagation measured | **Not eliminated.** A wrong candidate recurs for its owner until TTL, eviction or invalidation, and consistency may be mistaken for confirmation. No runtime semantic verification exists | Propagation suite (6.4) |
+| T8 | **Integrity: wrong-but-valid candidate replayed** (from an honest model error or a deliberately crafted question) | First-attempt success only; principal partition **bounds the blast radius**; TTL and caps bound duration; propagation measured; G8 blocks activation on any correctness regression | **Not eliminated.** A wrong candidate recurs for its owner until TTL, eviction or invalidation, and consistency may be mistaken for confirmation. No runtime semantic verification exists | Propagation suite (6.4); G8 comparison (6.6) |
 | T9 | Prompt injection | Same guard and authorizer as generation | As for normal generation | Injection scenarios |
 | T10 | Resource exhaustion | Entry cap, store ceiling, value cap, tombstone cap, LRU, TTL, rate limits | Process memory is not bounded by the store ceiling | Section 7.3 |
 | T11 | Sensitive retention | C2 handling, memory only, purge, key held only in memory | Data persists until TTL or purge | Purge and export tests |
-| T12 | Lifecycle races | R2, R3, R4 abort; tombstones plus live lookup on insertion | No atomic guarantee; window after R4 | Table 1.1 scenarios |
+| T12 | Lifecycle races | R2, R3, R4 abort; tombstones plus live lookup on insertion (fail closed); workspace generation in the key | No atomic guarantee; window after R4 | Table 1.1 and section 5.3 scenarios |
 | T13 | Telemetry leakage | Allowlisted closed attributes | None | Allowlist tests |
 | T14 | Regression masking | Evaluations and EVAL-2 run with reuse off | None | Gate configuration test |
 | T15 | Digest guessing | HMAC under a per-process key held only in memory | An attacker with process memory access already has the C2 data | Key-handling tests |
@@ -459,14 +525,15 @@ change. The row is added to `docs/governance/data-classification.md` in S2.
 | Slice | Content | Gate |
 |---|---|---|
 | S0 | ADR 0026 (Proposed) and this specification | Review; ADR accepted (G1) |
-| S1 | Baseline benchmark with reuse off, including memory (7.3) | G1 |
-| S2 | Store, digest, temporal resolver, epochs and tombstones, R1–R5, abort code, settings (off), activation-gate refusal, telemetry, scenario suites, operational threat-model and classification rows | S1 |
-| S3 | Signature extractor, semantic match, calibration, frozen configuration, held-out evaluation, propagation suite, independently reviewed labels | S2 |
-| S4 | Offline comparison report | S3 |
+| S1 | Baseline benchmark with reuse off, including process memory (7.3). No store exists yet | G1 |
+| S2 | Store, digest, temporal resolver, epochs and tombstones, R1–R5, abort code, settings (off), activation-gate refusal, telemetry, scenario suites (including lifecycle 5.3), scripted propagation suite (6.4), G8 comparison (6.6), reuse-off compatibility tests (1.2), exact-match store memory (7.3), operational threat-model and classification rows | S1 |
+| S3 | Signature extractor, semantic match, calibration, frozen configuration, held-out evaluation, propagation suite rerun in semantic mode, independently reviewed labels | S2 |
+| S4 | Offline comparison report, including semantic-mode memory for the ceiling (7.3) | S3 |
 | S5 | Live benchmark | Not authorised |
 | S6 | Document-answer caching | Not authorised; needs a separate ADR |
 
-Activation gates G1–G7 are listed in ADR 0026. Test-only use is not activation.
+Activation gates G1–G8 are listed in ADR 0026. Test-only use is not activation. Apart from G1, no slice waits on an
+activation gate; the slices produce the evidence, and the gates are checked once, at activation.
 
 ## 12. Resolved decisions and review findings
 
@@ -474,7 +541,7 @@ Activation gates G1–G7 are listed in ADR 0026. Test-only use is not activation
   - route classification is preserved;
   - the utility floor is 0.50;
   - context must be empty at both insertion and lookup;
-  - the memory ceiling comes from S1;
+  - the memory ceiling comes from S1 (corrected below, D2: S1 gives the baseline, S2 and S4 give the ceiling);
   - the pilot sizes are 60 hard negatives and 40 paraphrases;
   - labels need independent human review.
 - **2026-12-10 review findings, resolved in this revision:**
@@ -485,5 +552,11 @@ Activation gates G1–G7 are listed in ADR 0026. Test-only use is not activation
   - C5 benchmark: 7.1, 7.2;
   - C6 evaluation independence: 6.1;
   - C7 reviewer gate: 6.5, ADR gate G6;
-  - C8 races: 1.1, 5.3;
+  - C8 races: 1.1, 5.4;
   - C9 scope: ADR "Release policy and scope".
+- **2026-12-10 consistency corrections:**
+  - D1 propagation suite moved to S2, so exact-match mode can meet G3: 6.4, 11;
+  - D2 S1 baseline (G2a) separated from the entry-measured ceiling (G2b, S2 or S4): 7.3, 11;
+  - D3 correctness degradation gate G8: 6.6;
+  - D4 workspace lifecycle assumption, generation in the key, required tests, and no reset operation: 5.1, 5.3;
+  - D5 reuse-off compatibility stated as a requirement to verify, not a fact: 1.2.

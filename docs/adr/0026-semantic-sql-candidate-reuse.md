@@ -1,7 +1,8 @@
 # ADR 0026: Opt-in semantic reuse of SQL candidates (successor to ADR 0019, in part)
 
 - Status: Proposed
-- Date: 2026-12-10 (revised 2026-12-10 after architectural review: findings C1–C9)
+- Date: 2026-12-10 (revised 2026-12-10 after architectural review: findings C1–C9; consistency corrections
+  D1–D5 the same day)
 - Issue: [#240](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/240) (PERF-1, slice S0, design only)
 - Would supersede in part: [ADR 0019](0019-answer-cache-privacy.md), only once this ADR is Accepted (see "Supersession")
 - Related: [ADR 0007](0007-observability-privacy.md), [ADR 0008](0008-ai-evaluation-policy.md),
@@ -159,12 +160,22 @@ any net latency, memory or cost benefit is unknown until S1/S4 measure it.
     authorised.
 15. **Evaluation independence.** The offline gate and EVAL-2 always run with reuse off. Reuse is evaluated by its
     own versioned capability, `sql_reuse`.
+16. **Compatibility with reuse off (a requirement, not a measured fact).** Nothing is implemented yet, so this is
+    the *intended* behaviour, which S2 must demonstrate with regression tests. With reuse off:
+    - no eligibility check, embedding, lookup, store allocation or insertion runs;
+    - the model-call sequence, prompts and generated SQL are unchanged;
+    - `resource_changed_during_request` is never returned;
+    - response bodies, persisted messages, audit events and telemetry match the pre-PERF-1 behaviour, except for
+      the documented additive provenance fields, which take fixed values (`reused: false`, outcome `disabled`).
+
+    The OpenAPI schema itself changes additively whatever the setting. No claim of byte-identical behaviour is
+    made until the S2 regression tests and an unchanged offline evaluation baseline show it.
 
 ### Compatibility key
 
 All of these must match exactly:
 
-- tenant id, workspace id and principal subject digest;
+- tenant id, workspace id, workspace generation (creation timestamp) and principal subject digest;
 - dataset id, `mapping_version` and stored-table identity;
 - the conversation's document-collection id and sorted `document_hashes`;
 - the configured provider chain and model ids, and the provider and model that actually served generation (a
@@ -187,10 +198,28 @@ The workspace epoch is bumped, and that workspace's entries are purged, on:
 - document upload, replacement or deletion;
 - an index rebuild;
 - consent acceptance, change or withdrawal;
-- workspace reset, deletion or expiry.
+- workspace deletion or expiry.
+
+No workspace reset operation exists today. If one is added, it must bump the epoch and purge, and this list must be
+updated.
 
 Deletion and expiry also leave a bounded **tombstone**. Its insertion check is backed by a live repository lookup,
 so a stale in-flight request cannot recreate entries for a deleted workspace even after the tombstone ages out.
+
+**Workspace lifecycle assumption.** Workspace ids are minted as `ws_` plus a random `uuid4` hex value and are never
+reassigned. Deletion and expiry remove the record, and idempotent creation returns only a *live* workspace; it never
+revives an expired or deleted id. The design treats non-reuse as an invariant that S2 tests, not as a consequence
+of how unlikely a UUID collision is. Correctness does not rest on it alone: the captured state and the
+compatibility key also carry the workspace's creation timestamp (its *generation*), so a request that started
+against one generation can neither hit nor insert into another generation with the same id. S2 must test:
+
+- deleted workspace ids;
+- expired workspaces;
+- replacement generations (workspace generation, and dataset replacement through `mapping_version` and
+  `stored_table`);
+- stale in-flight insertions;
+- tombstone expiry and eviction under the count cap;
+- live repository lookup failure, which refuses insertion (fail closed).
 
 A settings reload clears the store. Roles are re-evaluated on every request. Entries expire after the TTL, which
 never exceeds workspace retention.
@@ -201,7 +230,7 @@ never exceeds workspace retention.
 |---|---|
 | TTL | 15 minutes |
 | Entries per workspace | 128 |
-| Store byte ceiling | Explicit and configurable; derived from S1 measurements (specification section 7.3) |
+| Store byte ceiling | Explicit and configurable. Set before activation from measured entry, index and store overhead: S2 for exact-match mode, S4 for semantic mode. The S1 reuse-off baseline is the process reference (specification section 7.3) |
 | Similarity threshold | None until calibrated and frozen. Semantic mode cannot be enabled without one |
 
 These are conservative engineering defaults, not production-validated settings.
@@ -213,12 +242,32 @@ Every gate must be met, and recorded, before reuse can be enabled outside tests:
 | Gate | Exact-match mode (S2) | Semantic mode (S3) |
 |---|---|---|
 | G1 ADR 0026 accepted | Required | Required |
-| G2 S1 memory and latency baseline measured; store byte ceiling set | Required | Required |
-| G3 `sql_reuse` capability passing in the baseline, covering scenario, isolation, race, temporal and propagation cases | Required | Required |
+| G2a S1 reuse-off process memory and latency baseline measured | Required | Required |
+| G2b Store byte ceiling set and justified from measured entry, index and store overhead | Required (S2 measurements) | Required (S4 measurements, including vectors and indexes) |
+| G3 `sql_reuse` capability passing in the baseline, covering scenario, isolation, lifecycle, race, temporal and propagation cases | Required (propagation suite from S2) | Required (propagation suite rerun in semantic mode) |
 | G4 Threshold frozen on calibration data before the held-out run | n/a | Required |
 | G5 Held-out evaluation: zero incorrect reuses on hard negatives; paraphrase recall ≥ 0.50 | n/a (scenario cases only) | Required |
 | G6 **Labels reviewed independently** (a blinded human second reviewer). Single-reviewer labels support provisional experiments only, and **never** satisfy this gate | Required for any labelled set it uses | Required |
 | G7 Explicit owner approval to activate, recorded with the evidence | Required | Required |
+| G8 **No correctness degradation** (rule below) | Required | Required |
+
+**G8, the correctness degradation rule.** Activation is blocked if any of these holds on the defined evaluation
+workload:
+
+1. aggregate correctness with reuse on is lower than the reuse-off baseline;
+2. any case that is correct with reuse off becomes incorrect with reuse on because of reuse;
+3. any evaluated hard negative results in an incorrect reuse (held-out hard negatives in semantic mode; the
+   scenario hard negatives in exact-match mode, where no held-out set exists).
+
+Each rule is checked on its own, so an aggregate improvement can never offset an individual regression. The
+comparison method, workload, limitations and uncertainty are in specification section 6.6. The deliberately
+seeded propagation scenarios (section 6.4) are a measurement control in which reuse is *expected* to turn correct
+answers wrong. They are reported separately and are not part of the G8 workload, and their propagation rate is part
+of the evidence for G7. Passing G8 on finite cases is evidence, never proof of zero production risk.
+
+Gates govern **activation only**. Apart from G1, which S1 needs before it starts, no slice waits on an activation
+gate, so implementation and gates cannot depend on each other in a cycle. The slices produce the measurements; the
+gates are checked once, at activation.
 
 **Test-only use** (constructing the store directly in tests, or test settings) is allowed from S2 onwards and is
 not activation. The runtime setting refuses to start when a required gate's evidence is missing. S2 can test,
@@ -227,9 +276,12 @@ without calibration:
 - isolation;
 - lifecycle, purge and tombstones;
 - R2/R3/R4 races and abort behaviour;
+- the workspace lifecycle cases listed under "Invalidation";
 - temporal rules;
 - digest normalisation and collisions;
-- the fact that exact-match misses on any key or signature difference.
+- the fact that exact-match misses on any key or signature difference;
+- the scripted error-propagation suite and the G8 comparison, which need scripted models but no calibration;
+- the compatibility requirement with reuse off (decision 16).
 
 ## Evaluation
 
@@ -248,9 +300,12 @@ without calibration:
 - **Zero is not zero risk.** For example, 0 failures in 60 cases still has a 95% Wilson upper bound of about 6%.
   Pilot sizes (60 hard negatives, 40 paraphrases) are minimums, not proof of reliability.
 - **Error propagation (C2).** Scripted scenarios make a first-generated candidate run successfully but answer
-  wrongly (for example AVG instead of SUM, a dropped filter, the wrong period). Reported measures:
+  wrongly (for example AVG instead of SUM, a dropped filter, the wrong period). The suite is built in S2 and runs
+  in exact-match mode; S3 reruns it in semantic mode. Reported measures:
   - the propagation rate;
   - correctness with reuse on, with reuse off, and against deterministic expected results.
+- **Correctness degradation (G8).** A paired, per-case comparison of reuse off and reuse on, on the same seeded
+  workload, with the three blocking rules above (specification section 6.6).
 - **Labels.** Labels are reviewed independently. Provenance, disagreements, adjudication and model-drafted-case
   disclosures are kept. No human label is fabricated.
 - **Negative controls** must each make the suite fail.
@@ -313,10 +368,13 @@ ADR 0019 stays Accepted and unchanged while this ADR is Proposed. On acceptance:
   - epochs, tombstones and purge hooks;
   - the R2/R3/R4 checks and the abort code;
   - the exact-match digest and the temporal resolver;
+  - the scripted error-propagation suite, the G8 comparison and the reuse-off compatibility tests;
+  - store-entry memory measurements for the exact-match ceiling;
   - telemetry;
   - operational threat-model and classification rows;
   - an additive OpenAPI error code.
-- S3 adds semantic matching and calibration.
+- S3 adds semantic matching and calibration, and reruns the propagation suite in semantic mode. S4 measures
+  semantic-mode memory for its ceiling.
 - The benefit is capped at one model call per hit, and only for questions without prior context. Correctness can
   be no better than the first generation, and an error can propagate. If S4 shows no net benefit, or measurable
   propagation harm, the outcome is to keep reuse off or remove it.
