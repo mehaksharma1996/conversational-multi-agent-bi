@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-10 (revised 2026-12-10 after architectural review: findings C1–C9; consistency corrections
-  D1–D5 the same day)
+  D1–D5 and the G8 case-category clarification the same day)
 - Issue: [#240](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/240) (PERF-1, slice S0, design only)
 - Would supersede in part: [ADR 0019](0019-answer-cache-privacy.md), only once this ADR is Accepted (see "Supersession")
 - Related: [ADR 0007](0007-observability-privacy.md), [ADR 0008](0008-ai-evaluation-policy.md),
@@ -260,10 +260,25 @@ workload:
    scenario hard negatives in exact-match mode, where no held-out set exists).
 
 Each rule is checked on its own, so an aggregate improvement can never offset an individual regression. The
-comparison method, workload, limitations and uncertainty are in specification section 6.6. The deliberately
-seeded propagation scenarios (section 6.4) are a measurement control in which reuse is *expected* to turn correct
-answers wrong. They are reported separately and are not part of the G8 workload, and their propagation rate is part
-of the evidence for G7. Passing G8 on finite cases is evidence, never proof of zero production risk.
+comparison method, workload, limitations and uncertainty are in specification section 6.6.
+
+**Four case categories.** Evaluation cases fall into exactly one of these:
+
+| Category | Requirement | Role |
+|---|---|---|
+| 1. Normal correctness workload | No aggregate degradation, and no individual correct-to-incorrect regression caused by reuse (rules 1 and 2) | G8 |
+| 2. Hard negatives | Zero incorrect reuses (rule 3; held-out in semantic mode) | G8, and G5 in semantic mode |
+| 3. Deliberately seeded propagation negative controls | The evaluation must **detect and report** every expected seeded error. A control that goes undetected fails G3, because the measurement is then not sensitive enough | Measurement sensitivity; excluded from the G8 workload |
+| 4. Realistic error-propagation scenarios | Evaluated and reported separately, in full | Material integrity evidence for the G7 decision |
+
+Only category 3 may be excluded from the G8 workload, because its purpose is to prove that the measurement can see
+propagation. The category 3 cases and the exclusion rule are fixed in a manifest, recorded with a digest, before the
+evaluation runs. No other case is ever excluded because it fails or lowers correctness. Every negative-control
+result is reported.
+
+G7 is a decision taken *after* every other mandatory gate has passed. It can refuse activation on the category 4
+evidence, but it can never override a failed mandatory gate. Passing G8 on finite cases is evidence, never proof
+of zero production risk, and it is never evidence that error propagation cannot happen.
 
 Gates govern **activation only**. Apart from G1, which S1 needs before it starts, no slice waits on an activation
 gate, so implementation and gates cannot depend on each other in a cycle. The slices produce the measurements; the
@@ -300,8 +315,9 @@ without calibration:
 - **Zero is not zero risk.** For example, 0 failures in 60 cases still has a 95% Wilson upper bound of about 6%.
   Pilot sizes (60 hard negatives, 40 paraphrases) are minimums, not proof of reliability.
 - **Error propagation (C2).** Scripted scenarios make a first-generated candidate run successfully but answer
-  wrongly (for example AVG instead of SUM, a dropped filter, the wrong period). The suite is built in S2 and runs
-  in exact-match mode; S3 reruns it in semantic mode. Reported measures:
+  wrongly (for example AVG instead of SUM, a dropped filter, the wrong period). They are split into seeded negative
+  controls (category 3) and realistic propagation scenarios (category 4). The suite is built in S2 and runs in
+  exact-match mode; S3 reruns it in semantic mode. Reported measures:
   - the propagation rate;
   - correctness with reuse on, with reuse off, and against deterministic expected results.
 - **Correctness degradation (G8).** A paired, per-case comparison of reuse off and reuse on, on the same seeded

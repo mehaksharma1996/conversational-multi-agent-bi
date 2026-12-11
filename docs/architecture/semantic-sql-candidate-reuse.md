@@ -294,6 +294,7 @@ review.
 | `evals/v1/reuse/final-test.json` | Required only if held-out results influenced tuning. Untouched until the final run |
 | `evals/v1/reuse/labels-provenance.json` | Authors, reviewers, blinding, disagreements, adjudication, model-drafted flags, limitations |
 | `evals/v1/reuse/tuning-log.json` | Every change made after a held-out run, with its reason. An empty log means the held-out result is independent |
+| `evals/v1/reuse/negative-controls.json` | The pre-registered category 3 cases, their expected errors and the exclusion rule, with a digest recorded before any evaluation run (6.4) |
 | `thresholds.json` | A `sql_reuse` capability at a pass rate of 1.0, plus baseline entries |
 
 ### 6.1 Independence (C6)
@@ -349,14 +350,24 @@ thin.
 - **Setup.** A scripted model returns a first candidate that executes successfully but answers wrongly. Variants
   include SUM versus AVG, a dropped filter, the wrong period, the wrong grouping, and an off-by-one top-N.
   Equivalent questions follow.
+- **Two kinds of scenario (ADR 0026 categories 3 and 4):**
+  - **Seeded negative controls (category 3).** These are constructed so that reuse *must* propagate a known error.
+    Their only purpose is to prove the measurement can see propagation. The evaluation must detect and report every
+    expected error; one that goes undetected fails G3. They are excluded from the G8 workload.
+  - **Realistic propagation scenarios (category 4).** These are error modes that plausibly occur in normal
+    generation, recorded as such. They are evaluated and reported in full and separately, as material integrity
+    evidence for the G7 decision. They are never treated as controls, and never dropped because they fail.
+- **Pre-registration.** A manifest (`evals/v1/reuse/negative-controls.json`) lists the category 3 cases, the
+  exclusion rule and the expected errors. It is recorded with a digest before any evaluation run, and a test refuses
+  a report whose manifest digest differs. A case not listed there cannot be excluded.
 - **Measures:**
   - the **propagation rate**: hits whose source candidate was incorrect, divided by all hits;
   - correctness with reuse on, with reuse off (independent generation per question), and against deterministic
     expected rows.
 - **Reporting.** Results are reported per scenario. The report states that reuse cannot be more correct than the
   first generation, and that consistency is not correctness.
-- **Required.** The suite must show propagation where it is expected, as a negative control for the measurement
-  itself.
+- **Required.** The suite must show propagation in every category 3 control. All negative-control results are
+  reported, detected and undetected.
 
 ### 6.5 Gates and labels (C7)
 
@@ -392,8 +403,9 @@ thin.
 
 - **Workload.** The seeded, versioned section 7.1 workload: uniques, repeats, paraphrases and the hard negatives
   available in the mode. That means held-out hard negatives in semantic mode and the scenario hard negatives in
-  exact-match mode. Deliberately seeded propagation scenarios (6.4) are excluded, because reuse is expected to make
-  them wrong; they are reported separately.
+  exact-match mode. Only the pre-registered category 3 negative controls (6.4) are excluded, because reuse is
+  expected to make them wrong. Ordinary or realistic cases are never excluded because they fail or lower
+  correctness. Category 4 scenarios are reported separately as G7 evidence.
 - **Method.** Each case runs twice on the same commit, fixtures and scripted model outputs: once with reuse off
   (independent generation per question) and once with reuse on (fixed order and a defined warm-up). Correctness
   means the result rows equal the deterministic expected rows. Rows are compared order-insensitively unless the
@@ -411,7 +423,10 @@ thin.
 - **Limitations and uncertainty.** Scripted model outputs are not live model behaviour, and live non-determinism
   is not modelled. The workload is finite and synthetic, and real traffic eligibility is unknown. Zero observed
   regressions in N cases bounds the rate only statistically; for example, 0 in 60 still has a 95% Wilson upper
-  bound of about 6%. Passing G8 is evidence for activation, never proof of zero production risk.
+  bound of about 6%. Passing G8 is evidence for activation, never proof of zero production risk, and never evidence
+  that error propagation is impossible.
+- **G7 cannot override.** G7 is taken only after every other mandatory gate has passed. It may refuse activation on
+  category 4 evidence, but it can never override a failed gate.
 
 ## 7. Benchmark protocol (C5)
 
@@ -559,4 +574,6 @@ activation gate; the slices produce the evidence, and the gates are checked once
   - D2 S1 baseline (G2a) separated from the entry-measured ceiling (G2b, S2 or S4): 7.3, 11;
   - D3 correctness degradation gate G8: 6.6;
   - D4 workspace lifecycle assumption, generation in the key, required tests, and no reset operation: 5.1, 5.3;
-  - D5 reuse-off compatibility stated as a requirement to verify, not a fact: 1.2.
+  - D5 reuse-off compatibility stated as a requirement to verify, not a fact: 1.2;
+  - G8 case categories: normal workload, hard negatives, seeded negative controls (pre-registered, the only
+    exclusion) and realistic propagation (G7 evidence); G7 cannot override a failed gate: 6, 6.4, 6.6.
