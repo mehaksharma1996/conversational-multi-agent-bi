@@ -89,12 +89,47 @@ against scripted adapters, so every grader and report path is tested before any 
 | S3 | Live mode guards: explicit flags, key from the environment only, refusal under CI, call, token, and USD caps from the reviewed price entry, abort on uncertain outcomes (as in `prod1_live_smoke`); a judge input envelope (below) | Every refusal tested offline; plan printed with worst-case spend; every envelope limit refused offline |
 | S4 | The measured run (separate spend approval) and committed results | Results labelled measured live, with n, intervals, model identities, date, commit, and limitations; judge-based comparative claims only if S2b passed |
 
-**Dependencies.** S2b's human labelling and reviewer agreement are offline and can run once S2
-merges, but adding the labelled set under `evals/` needs its own approval. S2b's live judge
+**Dependencies.** S2b's human labelling and reviewer agreement are offline. They may proceed
+before S2 merges, provided they use the frozen S2 rubric fingerprint (`cc4d6faa682afefe`) and the
+unchanged, verified pilot kit (`s2b-pilot-2026-12-06.2`) (sequencing change approved 2026-12-10).
+If the rubric or evaluation semantics change before the labels are analysed, labelling stops until
+the reviewer materials are reassessed. Adding the labelled set under `evals/` needs its own
+approval. S2b's live judge
 agreement and bias probes need S3's guards and envelope, a reviewed live judge path (EVAL-2 never
 builds its own OpenAI client, D6; if the judge uses the PROD-1 adapter it also waits on PROD-1 S6,
 #198), and a spend approval. S4's arm B needs PROD-1 S6 and its own spend approval. Measured judge
 comparisons in S4 need S2b.
+
+**S3 status (2026-12-10): offline guards built; nothing can run live.**
+`packages/evaluation/live_guards.py` holds:
+- explicit live and spend opt-in;
+- refusal under CI and test markers;
+- credentials only from `OPENAI_API_KEY` or `GEMINI_API_KEY`, read last;
+- a worst-case plan from the PROD-1 `estimate_cost` at the highest price of every eligible
+  provider, including fallbacks; anything short of an enforced upper bound is refused;
+- absolute hard caps of USD 10.00 and 250 model calls (owner-set 2026-12-10, provisional). They
+  are ceilings, not default budgets or a spending authorization: each run needs its own approved
+  budget at or below them, and no option or environment variable raises them. The planned design
+  (4 cases x 5 repeats) has a worst case of at least 680 model calls before arm A (arm B 32 per
+  run, judge 1 per arm-run), so preflight refuses it (`plan_exceeds_call_cap`, or
+  `plan_exceeds_ceiling` first if its worst-case cost is over the budget); any increase needs a
+  quantified justification and approval;
+- a reserve-then-settle spend guard that aborts, never continues, on missing usage, over-reservation,
+  extra attempts, a different serving model, or any provider error;
+- the judge input envelope below;
+- content-free events.
+
+`tests/e2e/workflow_comparison_live.py` prints the plan and runs preflight. Even when every guard
+passes it stops with `live_executor_unavailable`. S2's refusal of a live judge is unchanged, and the
+rubric fingerprint is unchanged.
+
+S4 still needs:
+- a reviewed live judge path (never an EVAL-2 client, D6);
+- PROD-1 S6 and a reviewed price bundle;
+- a reviewed arm A per-question bound and price (its plan component refuses today);
+- owner review of the provisional envelope limits;
+- S2b, for judge claims;
+- a spend approval.
 
 **S3 judge input envelope (mandatory).** S2 bounds rows, cells, prose, and sources per packet but
 not the number of answer or evidence tables, and a reference can only name tables 1-99 (`T#`/`E#`
