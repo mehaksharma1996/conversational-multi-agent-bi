@@ -89,8 +89,12 @@ against scripted adapters, so every grader and report path is tested before any 
 | S3 | Live mode guards: explicit flags, key from the environment only, refusal under CI, call, token, and USD caps from the reviewed price entry, abort on uncertain outcomes (as in `prod1_live_smoke`); a judge input envelope (below) | Every refusal tested offline; plan printed with worst-case spend; every envelope limit refused offline |
 | S4 | The measured run (separate spend approval) and committed results | Results labelled measured live, with n, intervals, model identities, date, commit, and limitations; judge-based comparative claims only if S2b passed |
 
-**Dependencies.** S2b's human labelling and reviewer agreement are offline and can run once S2
-merges, but adding the labelled set under `evals/` needs its own approval. S2b's live judge
+**Dependencies.** S2b's human labelling and reviewer agreement are offline. They may proceed
+before S2 merges, provided they use the frozen S2 rubric fingerprint (`cc4d6faa682afefe`) and the
+unchanged, verified pilot kit (`s2b-pilot-2026-12-06.2`) (sequencing change approved 2026-12-10).
+If the rubric or evaluation semantics change before the labels are analysed, labelling stops until
+the reviewer materials are reassessed. Adding the labelled set under `evals/` needs its own
+approval. S2b's live judge
 agreement and bias probes need S3's guards and envelope, a reviewed live judge path (EVAL-2 never
 builds its own OpenAI client, D6; if the judge uses the PROD-1 adapter it also waits on PROD-1 S6,
 #198), and a spend approval. S4's arm B needs PROD-1 S6 and its own spend approval. Measured judge
