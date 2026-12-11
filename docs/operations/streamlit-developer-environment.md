@@ -6,7 +6,7 @@ Streamlit has its own environment, separate from production:
 
 | | Production (`requirements.txt`, `requirements.lock`) | Streamlit developer environment (`requirements-streamlit.txt`, `requirements-streamlit.lock`) |
 |---|---|---|
-| Contains | The API, analytics, retrieval, reporting, MCP, and dev tools | The production set plus Streamlit and the packages only it needs (`altair`, `httptools`, `itsdangerous`, `pyarrow`, `pydeck`, `toml`, `watchdog`) |
+| Contains | The API, analytics, retrieval, reporting, MCP, and dev tools | The production set plus Streamlit and the packages only it needs (`altair`, `itsdangerous`, `pyarrow`, `pydeck`, `toml`, `watchdog`) |
 | Pillow | 13.0.0 (patched) | 12.3.0 (Streamlit requires `pillow<13`) |
 | Image | `Dockerfile.api` (`conversational-bi/api:local`), which fails its build if Streamlit is importable | `Dockerfile.streamlit` (`conversational-bi/streamlit:local`), `streamlit` Compose profile only |
 | Scanned by the CI `security` job | Yes (`pip-audit --strict`) | No; see below |
