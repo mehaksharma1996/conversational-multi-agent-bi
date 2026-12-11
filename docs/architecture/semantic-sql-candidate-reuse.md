@@ -1,231 +1,292 @@
 # Semantic SQL candidate reuse (PERF-1 design specification)
 
-Status: **design only (PERF-1 S0, #240)**. Nothing in this document is implemented.
+Status: **design only (PERF-1 S0, #240)**, revised after architectural review (findings C1–C9). Nothing in this
+document is implemented.
 
-- The decision record is [ADR 0026](../adr/0026-semantic-sql-candidate-reuse.md), which is Proposed.
-- Until that ADR is accepted, [ADR 0019](../adr/0019-answer-cache-privacy.md) remains in force.
+The decision record is [ADR 0026](../adr/0026-semantic-sql-candidate-reuse.md), which is **Proposed**. Until it is
+accepted, [ADR 0019](../adr/0019-answer-cache-privacy.md) remains in force.
 
-This feature reuses **SQL candidates as untrusted proposals**. It does not cache answers, result rows, summaries,
-charts or document answers. Call it "semantic SQL candidate reuse", never "answer caching".
+This design reuses **SQL candidates as untrusted proposals**. It is not answer caching. Three properties are kept
+separate (ADR 0026, "Terminology"):
 
-## 1. Where reuse sits in the request path
+- **Security validation:** the statement passed the guard and execution limits.
+- **Execution success:** the statement returned rows.
+- **Semantic correctness:** the statement answers the question. No runtime mechanism establishes this.
 
-The current path runs through `apps/api/feature_routes.py::create_message` and `QuestionOrchestrator.answer`.
-The proposed additions are marked **[R]**.
+## 1. Request path
 
-1. Capability `analysis:run`, checked as a route dependency.
-2. Tenant-scoped conversation lookup. A foreign or missing conversation returns 404.
-3. Per-message rate limit. A reuse hit still spends it.
-4. A pending SQL approval in the conversation returns 409.
-5. Question consent must cover the hosted recipients.
-6. The dataset's schema mapping must be confirmed.
-7. Investigation eligibility, when routing is enabled. This step is unchanged; an eligible question becomes a
-   proposal and never reaches reuse.
-8. Graph `route` node: model-based route classification with its deterministic fallback. This step is
-   **unchanged**, and reuse never influences it.
-9. Graph `prepare_sql`, which is unchanged. It builds the SQL prompt and the conversation context.
-10. **[R1] Reuse lookup**, a new node between `prepare_sql` and `generate_sql`. It is consulted only when the
-    route is `sql`, never for `hybrid`. It runs these steps in order: eligibility, signature, key, then a scoped
-    lookup.
-    - On a miss, or when anything is uncertain, `generate_sql` runs unchanged.
-    - On a hit, the stored statement becomes `sql_candidate`, marked `reused`, and the graph continues at
-      `validate_sql`.
-11. Graph `validate_sql`, unchanged: the read-query guard. A reused candidate gets no exemption, and an approval
-    interrupt applies whenever the route requires one.
-12. **[R2] Pre-execution revalidation**, for reused candidates only. It runs immediately before `execute_sql` and
-    re-reads the workspace record. All of these must hold:
-    - the workspace exists and has not expired;
-    - question consent still covers the recipients;
-    - the dataset id and `mapping_version` are unchanged;
-    - the workspace epoch equals the one captured at step 10.
+The path runs through `apps/api/feature_routes.py::create_message` and `QuestionOrchestrator.answer`. Additions
+are marked **[R]**.
 
-    If any check fails, the reused candidate is discarded and the graph goes to `generate_sql`. Normal generation
-    happens only if consent still holds; otherwise the request fails with the existing consent error.
-13. Graph `execute_sql`, unchanged: SQLite authorizer, read-only connection, row cap and deadline. If a reused
-    candidate fails here in any way, it is discarded and the graph goes to `generate_sql`. A reused candidate
-    never enters `correct_sql`.
-14. **[R3] Post-execution check**, for reused candidates only. The epoch and consent are checked again. On any
-    change, the rows are discarded and the request reruns from `generate_sql`, under the same consent rule as in
-    step 12.
-15. `finalize_sql`, unchanged. It builds a deterministic answer from **fresh rows**.
-16. **[R4] Insertion.** Only after a successful *generated* (not reused) candidate, and only if it meets the
-    storage rules in section 2.
-17. Message persistence, the `agent.route_executed` audit event and the response are unchanged, apart from
-    content-free reuse provenance: a boolean and a closed outcome code.
+**Steps 1–9 are unchanged.**
 
-SQL approval currently applies only to the hybrid route (`docs/architecture/langgraph-sql-approval.md`), and reuse
-is not offered there. If reuse is ever extended, the candidate still enters before `validate_sql` and therefore
-reaches the same approval interrupt. A hit never carries execution authority.
+1. Capability `analysis:run`.
+2. Tenant-scoped conversation lookup (404 if foreign).
+3. Rate limit. A hit still spends it.
+4. A pending approval in the conversation returns 409.
+5. Question consent is checked.
+6. Mapping confirmed.
+7. Investigation eligibility.
+8. Graph `route` node: model-based classification with its deterministic fallback. Reuse never influences it.
+9. `prepare_sql`, which builds the prompt and the conversation context.
 
-## 2. Eligibility (v1)
+**Reuse steps.**
 
-### Lookup eligibility
+10. **[R1] Lookup.** This is a new node between `prepare_sql` and `generate_sql`. It runs only when the route is
+    `sql`, never for `hybrid`.
+    1. Check eligibility (section 2).
+    2. Resolve the signature, the temporal resolution and the key.
+    3. Look up within the partition.
+    4. Record the epoch, consent digest, dataset id and `mapping_version` as the *captured state*.
 
-A lookup happens only if **all** of these hold:
+    On a miss, `generate_sql` runs. On a hit, the statement becomes `sql_candidate`, marked `reused`, and the
+    graph goes to `validate_sql`.
+11. `validate_sql` is unchanged: the read-query guard, with no exemption. Approval interrupts apply whenever the
+    route requires them.
+12. **[R2] Pre-execution check (reused candidates only).** The workspace, conversation and dataset records are
+    re-read from the repository and compared with the captured state.
+13. `execute_sql` is unchanged.
+14. **[R3] Post-execution check (reused candidates only).** The same comparison as R2.
+15. `finalize_sql` builds a deterministic answer from fresh rows.
+16. **[R4] Pre-persistence check (reused candidates only).** The same comparison, immediately before
+    `repository.add_message`.
+17. **[R5] Insertion.** This happens only for a *generated* candidate that meets section 2. Insertion re-checks the
+    epoch, the tombstone and the live workspace record.
+18. Persistence, audit and response are unchanged. They add content-free provenance: a `reused` boolean and a
+    closed outcome code.
 
-- reuse is enabled;
-- a calibrated threshold exists for the active embedding model and prompt fingerprints;
-- the graph's route is `sql`;
-- the dataset's mapping is confirmed;
-- the request has a principal subject (`IdentityContext.subject`), or runs in local authentication mode, which
-  uses a fixed local principal;
-- **the conversation context returned by `_sql_conversation_context()` is empty**;
-- the standalone detector (section 4) classifies the question as context-independent;
-- every element of the compatibility key is known.
+### 1.1 What happens when a check fails
 
-### Storage rules
+| Situation | Detected at | Behaviour |
+|---|---|---|
+| Guard rejects a reused candidate; state unchanged | `validate_sql` | Drop the hit. Run `generate_sql` after an R2-equivalent check confirms the captured context is current |
+| Execution error on a reused candidate; state unchanged | `execute_sql` | Same as the row above. Never enter `correct_sql` from a hit |
+| Workspace deleted or expired before or during execution | R2 / R3 / R4, or repository not-found | **Abort**, with the existing not-found semantics. No fallback to generation, and nothing persisted |
+| Dataset replaced, mapping re-confirmed (the record is replaced in place, changing `mapping_version` and `stored_table`), or documents changed, between lookup and execution | R2 (epoch, `mapping_version`) | **Abort**, with a new, additive, retryable 409 `resource_changed_during_request`. No fallback, because the orchestrator holds the `stored_table` and memory captured at request start |
+| Same change during execution | R3 | Discard the rows, then abort as in the row above |
+| Consent withdrawn or changed before or during execution | R2 / R3 | Discard any rows. **Abort** with the existing consent error. Normal generation never runs |
+| Authorization revoked during the request | Not observable | Identity and roles are resolved once per request, as on every existing route. Nothing beyond that is claimed |
+| Invalidation after R4 but before the response is sent | Not detected | The response reflects reads made before the invalidation, which is the same window normal generation has today. **No atomic check, execute and persist guarantee is claimed** |
+| Invalidation after R3 but before persistence | R4 | Abort as in the dataset-change row; nothing is persisted |
+| Fallback would use stale request context | Prevented by design | Fallback to generation happens only after a successful R2-equivalent check. Any state change aborts the request instead |
 
-A generated candidate is **stored** only if:
+The new 409 code is an additive OpenAPI change. It can only occur while reuse is enabled. With reuse off,
+behaviour is byte-identical to today.
 
-- the route was `sql` and the status `complete`;
-- the conversation context was **empty** when the candidate was generated;
-- it passed the standalone detector;
-- its first execution succeeded with no correction;
-- it was served by the primary provider (no fallback tier);
-- the workspace epoch was unchanged from start to finish;
-- it fits within the value size cap.
+## 2. Eligibility
+
+### Lookup
+
+All of these must hold:
+
+- reuse is enabled and every activation gate for the mode is met;
+- the route is `sql`;
+- the mapping is confirmed;
+- a principal exists (`IdentityContext.subject`, or the fixed local principal in local authentication mode);
+- the SQL conversation context is **empty**;
+- the standalone detector clears the question;
+- the temporal resolver (section 4.3) resolves every temporal phrase, or the question has none;
+- every key element is known.
+
+### Insertion
+
+All of these must hold:
+
+- the route is `sql` and the status `complete`;
+- the conversation context was empty during generation;
+- the standalone detector cleared the question;
+- the temporal phrases resolved;
+- the first execution succeeded with no correction;
+- the primary provider served the generation (not a fallback tier);
+- the epoch was unchanged from start to end, and no tombstone exists;
+- the live workspace record still exists;
+- the value fits the size cap.
 
 ### Excluded
 
-- investigation proposal, planning and execution;
+- investigations;
 - the memory, `rag`, `hybrid` and `unsupported` routes;
 - pending, rejected, failed, partial or corrected results;
 - fallback-served results;
-- any request whose conversation has SQL context;
-- questions the detector cannot clear;
-- requests whose consent, capability or workspace state cannot be revalidated;
-- mutable state and consequential actions.
+- any request whose conversation has context;
+- unresolved temporal phrases;
+- anything that cannot be revalidated;
+- mutable or consequential actions.
 
-### Consequence
+v1 can hit only when the conversation has no prior SQL-relevant questions. That deliberately limits utility.
 
-v1 can produce hits only when the conversation has no earlier questions that SQL generation would read, for
-example the first data question of a new conversation. This limits utility deliberately. The benchmark reports
-hit rates under that constraint and does not extrapolate beyond it.
+## 3. Store layout, exact-match digest and key
 
-## 3. Compatibility key and store layout
+### 3.1 Partitions
 
-### Partitions
+The store is partitioned by `(tenant_id, workspace_id, principal_digest)`. A lookup enumerates only its own
+partition, so a cross-partition lookup cannot be expressed. Within a partition, every compatibility-key field in
+ADR 0026 must be equal, and so must the signature.
 
-The store is partitioned by `(tenant_id, workspace_id, principal_digest)`. A lookup can only enumerate its own
-partition, so a cross-partition lookup cannot be expressed. The principal digest is an HMAC of the subject under
-a per-process random key. It is never emitted.
+### 3.2 Exact-match digest (C3)
 
-### Matching
+| Aspect | Rule |
+|---|---|
+| Value | `HMAC-SHA256(k_process, "v1" ‖ tenant_id ‖ workspace_id ‖ principal_digest ‖ normalise(question))`, with length-prefixed fields |
+| Normalisation | Unicode NFKC; case folding; collapse runs of whitespace to one space; trim; strip **one** trailing `?`, `.` or `!`. Nothing else |
+| Never removed or changed | Digits, decimal points, signs, `%`, currency symbols, units, negation words, stopwords, quotes, apostrophes, hyphens, temporal words, word order |
+| Key lifecycle | A 256-bit key from `secrets.token_bytes` at process start. Held in memory only; never logged, persisted or exported. It is replaced on restart, which also empties the store. No rotation within a process is needed, because entries live for at most the TTL |
+| Principal digest | `HMAC-SHA256(k_process, subject)`, under the same lifecycle |
+| Collision handling | A digest match is necessary but not sufficient: the signature and the full key must also be equal. A 256-bit collision is not a practical concern, and a collision with a different signature or key is still a miss |
+| Classification | C2: the digest is derived from the question, and anyone holding the key could test guesses against it |
+| Semantic mode (S3) | The same digest is tried first. A semantic match additionally requires similarity at or above the frozen threshold. Signature and key equality are always required |
 
-Within a partition, an entry matches only if the remaining fields of the ADR 0026 key are equal. Then:
-
-- the signature must be equal;
-- similarity must be at or above the threshold;
-- if several candidates qualify, the highest similarity wins, and a tie is a miss.
-
-### Entry contents
+### 3.3 Entry contents
 
 - the validated SQL;
-- the signature;
-- the question embedding (384 float32 values);
-- the write epoch and expiry time;
+- the digest;
+- the signature, including the resolved temporal slots and the reference date;
+- the embedding (384 float32 values, needed for semantic mode only);
+- the write epoch;
+- the expiry time;
 - the accounted size in bytes.
 
-Question text is not retained, and neither are rows, answers, prompts or model text.
+The entry holds no question text, rows, answers, prompts or model text.
 
-### Bounds
+### 3.4 Bounds
 
-The bounds are provisional (D6):
+The bounds are provisional:
 
 - TTL of 15 minutes;
 - 128 entries per workspace;
-- an explicit, configurable process-wide byte ceiling, with its value derived from S1 (section 7.3);
-- a value size cap: an over-size statement is never stored.
+- a store byte ceiling (section 7.3);
+- a value size cap.
 
-Eviction is LRU within the workspace, then global LRU when the ceiling is reached. Every entry's bytes are
-accounted at insertion, using the method in section 7.3.
+Eviction is LRU within the workspace, then global LRU when the store reaches its ceiling.
 
 ## 4. Deterministic extraction (fails closed)
 
-### Standalone detector
+### 4.1 Standalone detector
 
-The detector is necessary but not sufficient: the empty-context rule in section 2 still applies.
+The detector is necessary but not sufficient, because the empty-context rule also applies. A question fails the
+detector if it contains any of:
 
-A question is **not** standalone if it contains any of these:
+- a pronoun or demonstrative that can refer back ("it", "that", "this", "those", "these", "them", "the same",
+  "such");
+- a continuation opener ("and for …", "what about …", "how about …", "also", "instead", "again", "too",
+  "as well");
+- a comparative with no stated base;
+- an ordinal back-reference ("the second one", "above");
+- a fragment with no metric or verb.
 
-- a pronoun or demonstrative that can refer to an earlier turn ("it", "that", "this", "those", "these", "them",
-  "the same", "such");
-- an ellipsis or continuation opener ("and for …", "what about …", "how about …", "also", "instead", "again",
-  "too", "as well");
-- a comparative with no stated base ("higher than before", "more than last time");
-- an ordinal reference to an earlier result ("the second one", "the previous answer", "above");
-- a sentence fragment with no metric or verb.
+A detector error counts as a failure.
 
-Any detector error counts as "not standalone".
+### 4.2 Constraint signature
 
-### Material-constraint signature
+The signature has these slots: temporal (4.3), numbers and comparators, negation and exclusion, aggregation and
+ranking, metrics and dimensions resolved through the mapping, entities and values from the profile, currency and
+units, and ordering and limits. A slot that cannot be resolved makes the request a miss. Synonym tables are
+versioned and form part of the key.
 
-The signature is a canonical, ordered tuple of slots. Each slot either resolves or turns the request into a miss.
+### 4.3 Temporal resolution (C1)
 
-| Slot | Examples | Uncertain → miss when |
+Every temporal phrase resolves to this tuple:
+
+```
+(kind, granularity, anchor, offset, completeness, start, end, start_inclusive, end_inclusive,
+ calendar, timezone, reference_date_utc)
+```
+
+| Phrase class | Resolution | v1 |
 |---|---|---|
-| Temporal | `last month`/`previous month` → `rel:month:-1`; `this month`/`month to date` → `rel:month:0`; `Q3 2025` → `abs:quarter:2025Q3`; explicit dates | Unparsed time word; `since` or `between` without both bounds |
-| Numbers and comparators | `top 5`, `> 1000`, `at least 3` | A number with no recognised role |
-| Negation and exclusion | `not`, `except`, `excluding`, `without`, `other than` | Scope not resolvable to a dimension or value |
-| Aggregation and ranking | sum/total, average/mean, median, count, distinct count, min/max, share/percent, growth/change, top/bottom | Conflicting cues |
-| Metrics and dimensions | Resolved through the confirmed mapping and column names | An unresolved business noun |
-| Entities and filter values | Profiled distinct values (for example a region or product) | A capitalised or quoted token not in the profile |
-| Currency and units | `USD`, `$`, `EUR`, `%`, `units` | An unrecognised unit |
-| Ordering and limits | ascending/descending, `first`, `last N` | Conflicting cues |
+| Absolute calendar period: `2025`, `Q3 2025`, `March 2025` | `kind=absolute`, full period, `[start, end)` | Supported |
+| Explicit dates on both ends: `from 2025-01-01 to 2025-03-31` | Bounds taken from the phrase. Inclusivity follows the marker as written (`to`, `through`, `until`, `between`). Each marker is a separate signature value | Supported; the markers are not interchangeable |
+| `last month`, `previous quarter`, `last year` | `kind=relative`, `offset=-1`, `completeness=full`, reference date = UTC date at R1 | Supported |
+| `month to date`, `MTD`, `year to date`, `YTD` | `offset=0`, `completeness=to_date`, `end = reference date (inclusive)` | Supported |
+| `this month`, `this quarter`, `this year` | `completeness=unspecified`: it may mean the full period (including future-dated records) or the period to date | **Miss** |
+| `today`, `yesterday` | Day granularity, relative | Supported |
+| `last week`, `this week` | Week start not stated | **Miss** |
+| `last 30 days`, `past 90 days` (rolling windows) | Whether today is included is ambiguous | **Miss** |
+| `fiscal`, `FY`, `FQ`, `fiscal quarter` | No fiscal calendar is configured | **Miss** |
+| Explicit timezone or time of day (`EST`, `9am`) | Not supported | **Miss** |
+| `since X` with no end, `before X`, `recent`, `lately` | Unbounded or vague | **Miss** |
+| Any unrecognised temporal word | — | **Miss** |
 
-Synonym tables are versioned and form part of the reuse schema version. No model is involved in extraction.
+Calendar and timezone assumptions are fixed: Gregorian calendar, with stored timestamps treated as UTC wall time.
+These assumptions form part of the resolver version.
 
-## 5. Invalidation and races
+Two questions share a temporal signature only if every element of the tuple is equal. "This month" and "month to
+date" never match.
 
-Each workspace has a monotonic epoch. The epoch bump and the purge happen together, under the store lock. They are
-triggered by:
+**Future-dated records.** Full-period and to-date resolutions differ, because future-dated rows fall inside a full
+month but outside "to date".
+
+**UTC boundaries.** Entries with a relative slot carry their `reference_date_utc`. They match only on the same UTC
+date, and they expire at the next UTC midnight. The SQL itself may anchor to `date('now')` or to the data's
+maximum date. Re-executing on the same UTC day with an unchanged epoch keeps either anchor consistent with the
+original run.
+
+## 5. Invalidation, epochs and tombstones (C4, C8)
+
+### 5.1 Epochs
+
+Each **active** workspace has one integer epoch. The epoch is bumped, and the workspace's entries are purged, under
+the store lock, on:
 
 - dataset upload or replacement;
-- mapping confirmation or change;
-- document upload, replacement or deletion;
+- mapping confirmation;
+- document changes;
 - an index rebuild;
-- consent set, change or withdrawal;
-- workspace reset, deletion or expiry, via the existing `_workspace_lifecycle_listener`.
+- consent changes;
+- workspace reset.
 
-A settings reload clears the whole process store.
+The epoch record is removed when the workspace is deleted or expires.
+
+### 5.2 Tombstones
+
+- **Creation.** Deletion or expiry replaces the epoch record with a tombstone holding a timestamp.
+- **Effect.** A tombstone refuses every insertion into that partition.
+- **Lifetime.** A tombstone lives for `TOMBSTONE_TTL`. This must be at least the longest possible request
+  duration: the request timeout plus the SQL deadline plus a margin. It is set from configuration and validated
+  at startup.
+- **Count.** Tombstones are capped by count. The oldest is dropped first.
+- **After expiry.** Insertion (R5) also requires a successful live repository lookup of the workspace. A stale
+  in-flight request therefore cannot recreate entries for a deleted workspace even after its tombstone ages out.
+
+### 5.3 Races
 
 | Race | Rule |
 |---|---|
-| Insertion after an invalidation that happened mid-request | The epoch is captured at R1. `put` refuses any entry whose captured epoch is older than the current one |
-| Workspace changes between lookup and execution | R2 re-reads the workspace and epoch immediately before execution |
-| Workspace changes during execution | R3 checks again after execution; the rows are discarded and generation reruns |
-| Consent withdrawn mid-request | R2 and R3 check consent; the rerun stops at the existing consent error |
-| Workspace deleted or expired mid-request | The partition is removed and the epoch tombstoned. Later `put` calls are refused, and R2/R3 fail |
-| Concurrent lookups | Reads happen under the lock and LRU updates are atomic. No entry is shared across partitions |
+| Insertion after a mid-request invalidation | R5 compares the captured epoch, the tombstone and the live record. Any mismatch means the entry is not stored |
+| Change between lookup and execution, during execution, or before persistence | R2, R3 and R4 abort (table 1.1). There is no stale fallback |
+| Concurrent lookups | Reads happen under the lock, LRU updates are atomic, and partitions are disjoint |
 
-## 6. Evaluation design (D5, D8)
+## 6. Evaluation design (C2, C6, C7)
 
-### Location
-
-The evaluation extends the existing versioned framework in `evals/v1/` and follows
-`docs/governance/evaluation.md`. The files below are proposed and added in S3, under review.
+This extends `evals/v1/` and follows `docs/governance/evaluation.md`. The files below are proposed for S3, under
+review.
 
 | File | Purpose |
 |---|---|
-| `evals/v1/reuse/calibration.json` | Threshold selection only |
-| `evals/v1/reuse/heldout.json` | Judging only; never used for tuning |
-| `evals/v1/reuse/threshold.json` | The chosen threshold, embedding model, calibration revision, synonym-table version, and the safety-versus-utility curve |
-| `evals/v1/reuse/labels-provenance.json` | Authorship, reviewers, disagreements, adjudication, limitations |
-| `thresholds.json` | A new capability, `sql_reuse`, with a pass rate of 1.0, plus baseline entries. The name follows the terminology rule: this is not answer caching |
+| `evals/v1/reuse/calibration.json` | Threshold selection, plus the safety-versus-utility curve |
+| `evals/v1/reuse/frozen-config.json` | The threshold, embedding model, extractor, synonym and resolver versions, and the prompt fingerprints, with a digest. Frozen **before** the held-out run |
+| `evals/v1/reuse/heldout.json` | Run once against the frozen configuration |
+| `evals/v1/reuse/final-test.json` | Required only if held-out results influenced tuning. Untouched until the final run |
+| `evals/v1/reuse/labels-provenance.json` | Authors, reviewers, blinding, disagreements, adjudication, model-drafted flags, limitations |
+| `evals/v1/reuse/tuning-log.json` | Every change made after a held-out run, with its reason. An empty log means the held-out result is independent |
+| `thresholds.json` | A `sql_reuse` capability at a pass rate of 1.0, plus baseline entries |
 
-### Leakage prevention
+### 6.1 Independence (C6)
 
-Every case carries a `family_id`, meaning one underlying intent and its paraphrases. A test fails if any
-`family_id` appears in both splits. Hard negatives are paired with a family from the same split.
+- Curves and threshold selection use calibration data only.
+- The frozen configuration's digest is recorded before the held-out run, and a test refuses a held-out report
+  whose configuration digest differs.
+- If held-out failures lead to any change, the tuning log records it, and the held-out result stops counting as
+  independent. A fresh `final-test.json` that has never been viewed is then required for G5.
+- Paraphrase families never cross splits, which a test enforces.
+- Pairs within a family are correlated. Results are therefore reported at both pair level (Wilson) and family
+  level (counts and cluster bootstrap), and pair-level intervals are stated to overstate precision.
 
-### Coverage matrix
+### 6.2 Coverage matrix (pilot minimums, held out)
 
-The pilot must cover each material category with at least one held-out hard negative. Categories that are
-under-represented trigger expansion before any utility claim is made.
-
-| Category | Minimum held-out hard negatives (pilot) |
+| Category | Hard negatives |
 |---|---|
-| Temporal (relative and absolute) | 10 |
+| Temporal (one case per row of 4.3, including this-month vs month-to-date and future-dated records) | 12 |
 | Metric | 8 |
 | Entity or filter value | 8 |
 | Dimension or group-by | 6 |
@@ -234,178 +295,195 @@ under-represented trigger expansion before any utility claim is made.
 | Negation or exclusion | 6 |
 | Currency or unit | 4 |
 | Comparator or threshold | 6 |
-| **Total** | **≥ 60** |
+| **Total** | **≥ 60** (pilot minimum, not proof of reliability) |
 
-Paraphrase pilot: at least 40 held-out valid paraphrases across at least 10 families. Context, isolation,
-revision, model/prompt, lifecycle, injection and poisoning cases are scenario tests, counted separately from the
-pair sets.
+There are at least 40 held-out paraphrases across at least 10 families. The set is expanded if any category is
+thin.
 
-### Case families
+### 6.3 Scenario suites (not counted in the pair sets)
 
-| Family | Expected |
+- **Context:** a superficially standalone question asked in a conversation that has history gives a miss.
+- **Isolation:** a different tenant, workspace or principal gives a miss.
+- **Revision:** a changed dataset, mapping, documents, model, prompt or guard gives a miss.
+- **Lifecycle:**
+  - a deleted or expired workspace gives a miss, a purge and a refused insertion, including after the tombstone
+    ages out;
+  - each row of table 1.1 produces its specified outcome, including abort without fallback.
+- **Consent:** withdrawal before lookup, between lookup and execution, during execution, and before persistence.
+- **Temporal:** each row of 4.3, crossing UTC midnight, and future-dated rows.
+- **Injection, poisoning and semantic collision.**
+- **Routing:** a request routed elsewhere triggers no lookup.
+
+### 6.4 Error propagation (C2)
+
+- **Setup.** A scripted model returns a first candidate that executes successfully but answers wrongly. Variants
+  include SUM versus AVG, a dropped filter, the wrong period, the wrong grouping, and an off-by-one top-N.
+  Equivalent questions follow.
+- **Measures:**
+  - the **propagation rate**: hits whose source candidate was incorrect, divided by all hits;
+  - correctness with reuse on, with reuse off (independent generation per question), and against deterministic
+    expected rows.
+- **Reporting.** Results are reported per scenario. The report states that reuse cannot be more correct than the
+  first generation, and that consistency is not correctness.
+- **Required.** The suite must show propagation where it is expected, as a negative control for the measurement
+  itself.
+
+### 6.5 Gates and labels (C7)
+
+- **Safety:** zero incorrect reuses on held-out hard negatives.
+- **Utility:** paraphrase recall of at least 0.50, an initial experimental threshold. A reject-everything store
+  fails it. Zero observed failures is not zero risk: 0 failures in 60 cases still has a 95% Wilson upper bound of
+  about 6%.
+- **Negative controls:** the suite must fail against each of these variants:
+  - similarity only;
+  - no signature;
+  - no temporal resolution;
+  - no partition;
+  - no epoch check on insertion;
+  - no tombstone;
+  - no R2, no R3, no R4;
+  - stale fallback allowed;
+  - a threshold of 0;
+  - a store that ignores context.
+- **Labelling protocol:**
+  1. The author is recorded. Model-drafted cases carry `drafted_by_model: true`.
+  2. Reviewer 1 labels.
+  3. Reviewer 2 is a **human**, blinded to cache predictions and, where practical, to reviewer 1's labels.
+  4. Disagreements and Cohen's kappa are reported with raw counts.
+  5. Adjudication is a separate record.
+  6. Limitations are recorded.
+- **Activation gate G6.** Single-reviewer labels may support provisional experiments, and must be marked
+  `provisional`. They **never** satisfy G6, the independent-review gate for activation. No human label is ever
+  fabricated, and model output is never presented as independent review.
+
+## 7. Benchmark protocol (C5)
+
+### 7.1 Workload and states
+
+- **Workload.** A seeded, versioned list of SQL-route conversations, each starting with an empty context. The mix
+  of uniques, repeats, paraphrases and hard negatives is recorded.
+- **Cold start.** A fresh process, embedder not loaded, empty store.
+- **Warm state.** Embedder loaded, store populated by a defined warm-up.
+- **Repeat-ratio sweep.** For example 0%, 10%, 25% and 50% of eligible questions being repeats or paraphrases.
+- **Eligibility fraction.** The share of workload requests that pass section 2. Real traffic eligibility is
+  unknown, and the report says so. No production traffic exists to measure it.
+
+### 7.2 Quantities, each reported separately
+
+| Quantity | How it is measured | Label |
+|---|---|---|
+| End-to-end latency, P50 and P95 | Measured directly per request with reuse off and on. It already includes embedding and lookup time, so nothing is subtracted or added | Scripted/simulated model latency |
+| Overhead breakdown | Embedding time, lookup time, and R2/R3/R4 time, reported as components of the reuse-on latency, for explanation only | Measured offline |
+| Model calls | Route classification (expected unchanged), SQL generation, correction | Exact counts |
+| Embedding calls | Count | Exact counts |
+| Tokens | Input and output tokens per query | Scripted counts |
+| Estimated cost | Price table × tokens | **Estimated**; never presented as measured or live |
+| Correctness | Against deterministic expected rows, reuse off vs on, including propagation scenarios | Deterministic |
+| Memory | Section 7.3 | Measured offline |
+
+There is no single "net saving" figure. Simulated latency and estimated cost are never presented as measured live
+savings. A report states sample sizes, workload mix, hardware, commit, methodology, limitations and uncertainty
+(bootstrap intervals).
+
+### 7.3 Memory accounting (C4)
+
+| Component | Method |
 |---|---|
-| Valid paraphrase (same metric, period and filters) | reuse |
-| Exact repeat | reuse |
-| Different date range or relative period | miss |
-| Different metric, entity, dimension or filter | miss |
-| Different aggregation, top-N or ordering | miss |
-| Negation or contradiction | miss |
-| Currency or unit change | miss |
-| Superficially standalone question asked in a conversation with history | miss (context not empty) |
-| Ambiguous follow-up | miss |
-| Different tenant, workspace or principal | miss |
-| Changed role or capability; withdrawn consent (before lookup, between lookup and execution, during execution) | refused, or miss, and no reused result returned |
-| Dataset, mapping or document revision changed | miss |
-| Model, provider, prompt-fingerprint or guard change | miss |
-| Workspace deleted or expired | miss, and partition purged |
-| Prompt-injection question text | miss, or reused SQL still guarded; no unsafe execution |
-| Poisoning and semantic-collision attempts | miss |
-| Question routed to `rag`, `hybrid`, memory, `unsupported` or investigation | no lookup |
+| Process RSS | OS counters before and after load, sampled during runs: `/proc/self/status` VmRSS on Linux, the process memory counters on Windows. No new dependency |
+| Container memory | cgroup `memory.current` and `memory.peak` inside the API container, when run under Compose |
+| Python heap | `tracemalloc` snapshots, to attribute allocations to the store |
+| Native allocations | RSS minus the tracemalloc-attributed growth, reported as unattributed or native (numpy and torch buffers, tokenizer) |
+| Embedder model | Load-time RSS delta. Reported separately, and attributed to reuse only when retrieval would not otherwise load it |
+| Transient embeddings and candidates | Peak RSS during N = 1, 4 and 8 concurrent requests, minus the steady state |
+| Store entries | Accounted bytes: vector, SQL, signature, key, digest, metadata |
+| Indexes and partitions | Dictionary growth at 1, 10, 100 and 1,000 workspaces |
+| Epochs and tombstones | Per-record size × the configured maximum counts |
 
-### Gates and reporting
-
-- **Safety:** zero incorrect reuses on held-out hard negatives. Any incorrect reuse is a critical failure.
-- **Utility:** held-out paraphrase recall of at least **0.50**. This is an initial experimental threshold, and a
-  store that rejects everything fails it.
-- **Reporting:** report Wilson intervals, sample sizes, workload limitations, and the safety-versus-utility curve
-  across thresholds. Zero observed failures is not zero production risk: 0 failures in 60 cases still has a 95%
-  Wilson upper bound of about 6%.
-- **Negative controls:** the suite must fail against each of these variants: similarity only, no signature, no
-  partition scope, no epoch check on insert, no R2, no R3, a threshold of 0, and a store that ignores context.
-- **Isolation from other evaluations:** evaluations outside the reuse capability run with reuse off, and EVAL-2
-  always runs with reuse off.
-
-### Labelling protocol (independent review)
-
-1. **Authoring.** Cases are written from the evaluation datasets' schemas. Each case records its author. Any case
-   drafted or suggested by a model is flagged `drafted_by_model: true`.
-2. **Reviewer 1** labels each pair `reuse` or `miss`, with the material category.
-3. **Reviewer 2** labels independently, blind to cache predictions and, where practical, to reviewer 1's labels.
-   Reviewer 2 must be a person, not a model.
-4. **Agreement.** Disagreements are recorded, and agreement is reported (Cohen's kappa, with raw counts).
-   Adjudication is a separate, recorded step.
-5. **Limitations** are recorded in `labels-provenance.json`: reviewer expertise, synthetic data, English only.
-6. **Ownership.** No human labels are fabricated. If a second human reviewer is not available, the labels are
-   reported as single-reviewer, and no independent-review claim is made.
-
-## 7. Benchmark protocol (S1 baseline, S4 comparison)
-
-### 7.1 Workload
-
-A seeded, versioned list of SQL-route conversations over the existing evaluation datasets. Each conversation
-starts with an empty context, because only such turns are eligible. The mix of unique questions, exact repeats,
-valid paraphrases and hard negatives is recorded. Results are reported at several repeat ratios, because the real
-repeat rate is unknown.
-
-### 7.2 Metrics (reuse off vs on)
-
-The model is scripted, with seeded simulated latency and token counts, so results are labelled
-**scripted/simulated**. Cost is **estimated** from the configured price table.
-
-- P50 and P95 latency, with bootstrap intervals;
-- model-generation calls, split into route classification (expected to be unchanged) and SQL generation;
-- embedding calls;
-- input and output tokens;
-- estimated cost per query;
-- answer correctness against deterministic expected rows;
-- incorrect reuses (reuse on only);
-- memory overhead.
-
-Net figures subtract question-embedding time, lookup time and memory. A report states sample size, workload mix,
-hardware, commit, methodology, limitations and uncertainty.
-
-### 7.3 Memory accounting and ceiling methodology
-
-| Component | How it is measured |
-|---|---|
-| Question vectors | 384 × 4 bytes per entry, plus array overhead (measured with `sys.getsizeof` and tracemalloc) |
-| SQL candidate | UTF-8 length plus `str` overhead |
-| Signature, key and metadata | Measured per entry type with tracemalloc in a microbenchmark |
-| Index and partition overhead | Dict and OrderedDict growth, measured at 1, 10, 100 and 1,000 workspaces |
-| Concurrent use | Peak tracemalloc during N concurrent requests (N = 1, 4, 8), including transient embeddings and candidates in flight |
-| Embedder | Model load is reported separately. It is shared with retrieval, but attributed when retrieval is not otherwise loaded |
-
-The ceiling is set so that the measured p99 per-entry size × 128 entries × the expected number of active
-workspaces, plus the concurrency peak, stays under a stated fraction of the API container's memory limit. The
-report records the inputs and the derivation. Until S1 produces those measurements, reuse cannot be enabled.
+The **store byte ceiling** bounds accounted entry bytes. It is set so that the p99 entry size × 128 × the expected
+number of active workspaces fits a stated budget. **Total process memory is not bounded by the ceiling.** It is
+reported separately, against the container limit, with its inputs and derivation recorded.
 
 ### 7.4 Live runs
 
-Live runs (S5) are **not authorised** (D7). If ever approved, they are labelled **measured live**, carry a spend
-cap, and happen only after the relevant EVAL-2 live runs.
+Live runs (S5) are **not authorised**.
 
 ## 8. Observability (content-free)
 
-These attributes extend `packages/observability/telemetry.py::ALLOWED_ATTRIBUTES`. They use closed vocabularies
-and counts only.
-
 | Attribute | Values |
 |---|---|
-| `reuse_outcome` | `hit`, `miss`, `rejected`, `ineligible` |
-| `reuse_reason` | Closed codes: `context_present`, `not_standalone`, `signature_uncertain`, `below_threshold`, `key_mismatch`, `epoch_changed`, `consent_changed`, `validation_failed`, `execution_failed` |
-| `reuse_evictions`, `reuse_invalidations` | Counts, with a closed `reuse_invalidation_cause` |
+| `reuse_outcome` | `hit`, `miss`, `rejected`, `ineligible`, `aborted` |
+| `reuse_reason` | Closed codes: `context_present`, `not_standalone`, `temporal_unresolved`, `signature_uncertain`, `below_threshold`, `key_mismatch`, `epoch_changed`, `tombstoned`, `consent_changed`, `resource_changed`, `validation_failed`, `execution_failed` |
+| `reuse_evictions`, `reuse_invalidations` | Counts, with a closed cause |
 | `reuse_lookup_ms`, `reuse_entries`, `reuse_bytes` | Numbers |
 | `reuse_avoided_model_calls` | Count |
-| `reuse_estimated_savings_usd` | Always labelled as an estimate, and never mixed with measured cost |
+| `reuse_estimated_savings_usd` | Labelled as an estimate |
 
 Never emitted:
 
-- questions, SQL, rows, answers, embeddings or signatures;
+- questions, SQL, rows, answers, embeddings, signatures or digests;
 - prompts or keys;
-- per-entry similarity values;
-- principal, tenant or workspace identifiers in the clear.
+- similarity values;
+- identifiers in the clear.
 
-## 9. Design-time threat model (for review before ADR acceptance)
+## 9. Design-time threat model (review before ADR acceptance)
 
-The assets are SQL candidates, question embeddings, constraint signatures and compatibility keys, all C2
-(section 10), plus the integrity of answers built from reused candidates.
+Assets: SQL candidates, embeddings, signatures, digests and keys (all C2), and the integrity of answers built from
+reused candidates.
 
-| # | Threat | Actor or cause | Controls (designed) | Residual risk | Verification |
-|---|---|---|---|---|---|
-| T1 | Cross-tenant or cross-workspace leakage | Malicious tenant; key bug | Partition by tenant, workspace and principal; lookup never global; scope taken from trusted identity and the stored conversation | Implementation bug | Isolation scenario tests; negative control "no partition scope" |
-| T2 | Cross-user leakage within a workspace | Another member | Principal-scoped partition (D3) | Shared service accounts appear as one principal | Scenario test with two subjects |
-| T3 | Authorization bypass | Downgraded role | Capability checked per request before the graph; a hit carries no authority | None beyond existing per-request checks | Role-change scenario |
-| T4 | Consent bypass | Withdrawal during a request | Consent checked before the graph, at R2 and at R3; purge on consent change | Already-returned results stay, as today | Withdrawal at each of three points |
-| T5 | Routing manipulation | Crafted question | Reuse runs only after the graph chose `sql`; never alters the route | None from reuse | Cases routed to other routes trigger no lookup |
-| T6 | Stale reuse | Dataset, document or mapping change | Re-execution on current data; epoch at R1, R2, R3 and on insert; TTL; key revisions | A semantically outdated statement on a changed schema is caught by the guard or by key revision | Revision-change and race tests |
-| T7 | Semantic collision | Near-duplicate with a different constraint | Exact signature, calibrated threshold, fail-closed extraction | Extractor misses an unseen constraint form | Held-out hard negatives (0 incorrect); coverage matrix |
-| T8 | Cache poisoning | User crafts a question to store bad SQL | Store only guard-validated, first-attempt, successfully executed, non-fallback, empty-context candidates within the user's own partition | Users can poison only their own partition, and the poisoned SQL is still guarded | Poisoning cases |
-| T9 | Prompt injection via question text | Adversarial wording | The candidate goes through the same guard and authorizer; nothing executes unvalidated | As for normal generation | Injection cases on the reuse path |
-| T10 | Resource exhaustion | Many unique questions | Entry cap, byte ceiling, value size cap, LRU, TTL; existing rate limits | Memory up to the ceiling | Load microbenchmark (section 7.3) |
-| T11 | Sensitive retention | Long-lived process | C2 handling; memory only; purge on workspace, consent and TTL; excluded from exports | Data stays in memory until TTL or purge | Purge and export tests |
-| T12 | Lookup, invalidation and deletion races | Concurrent requests | Epoch checks and tombstones; purge under the lock | Narrow window between R3 and the response, as for any request | Concurrent invalidation tests (EVAL-3 harness, if merged) |
-| T13 | Telemetry leakage | Operator logs | Allowlisted closed attributes only | None | Allowlist tests |
-| T14 | Regression masking | Reuse hides model drift | Evaluations and EVAL-2 run with reuse off | None | Gate configuration test |
+| # | Threat | Controls (designed) | Residual risk | Verification |
+|---|---|---|---|---|
+| T1 | Cross-tenant or cross-workspace leakage | Partition by trusted identity and the stored conversation; no global lookup | Implementation bug | Isolation scenarios; "no partition" control |
+| T2 | Cross-user leakage | Principal partition | Shared service accounts appear as one principal | Two-subject scenario |
+| T3 | Authorization bypass | Per-request capability check before the graph; a hit carries no authority | Mid-request revocation is not observable (existing behaviour) | Role-change scenario |
+| T4 | Consent bypass | Consent checked before the graph and at R2, R3 and R4; abort without fallback; purge on change | Results already returned remain | Withdrawal at each point |
+| T5 | Routing manipulation | Reuse runs only after the graph chose `sql` | None from reuse | No lookup on other routes |
+| T6 | Stale reuse | Re-execution; epoch at R1 to R5; tombstones; temporal reference date; TTL | Window after R4 (no atomicity) | Revision, race and temporal suites |
+| T7 | Semantic collision | Exact signature, temporal tuple, frozen threshold, fail-closed extraction | Unseen constraint forms | Held-out hard negatives; coverage matrix |
+| T8 | **Integrity: wrong-but-valid candidate replayed** (from an honest model error or a deliberately crafted question) | First-attempt success only; principal partition **bounds the blast radius**; TTL and caps bound duration; propagation measured | **Not eliminated.** A wrong candidate recurs for its owner until TTL, eviction or invalidation, and consistency may be mistaken for confirmation. No runtime semantic verification exists | Propagation suite (6.4) |
+| T9 | Prompt injection | Same guard and authorizer as generation | As for normal generation | Injection scenarios |
+| T10 | Resource exhaustion | Entry cap, store ceiling, value cap, tombstone cap, LRU, TTL, rate limits | Process memory is not bounded by the store ceiling | Section 7.3 |
+| T11 | Sensitive retention | C2 handling, memory only, purge, key held only in memory | Data persists until TTL or purge | Purge and export tests |
+| T12 | Lifecycle races | R2, R3, R4 abort; tombstones plus live lookup on insertion | No atomic guarantee; window after R4 | Table 1.1 scenarios |
+| T13 | Telemetry leakage | Allowlisted closed attributes | None | Allowlist tests |
+| T14 | Regression masking | Evaluations and EVAL-2 run with reuse off | None | Gate configuration test |
+| T15 | Digest guessing | HMAC under a per-process key held only in memory | An attacker with process memory access already has the C2 data | Key-handling tests |
 
 ## 10. Data classification
 
-SQL candidates, question embeddings, signatures and keys are **C2 Confidential**: user-derived content, under
-`docs/governance/data-classification.md`. The store lives in process memory only. Its retention is the TTL or
-less, and it is deleted on workspace deletion or expiry and on consent or revision changes. The classification
-table gains this row in S2, when the store exists.
+SQL candidates, embeddings, signatures, digests and keys are **C2 Confidential**. They are kept in process memory
+only and live for at most the TTL. They are deleted on workspace deletion or expiry and on consent or revision
+change. The row is added to `docs/governance/data-classification.md` in S2.
 
-## 11. Slices
+## 11. Slices and activation
 
 | Slice | Content | Gate |
 |---|---|---|
-| S0 | ADR 0026 (Proposed); this specification and threat model | User review; ADR accepted |
-| S1 | Baseline benchmark with reuse off, including memory measurements | ADR accepted |
-| S2 | Store, partitions, epochs, R1–R4, purge hooks, exact normalised-text match, settings (off), telemetry, isolation, lifecycle and race tests, operational threat-model and classification rows | S1 |
-| S3 | Signature extractor, semantic match, calibration, reuse capability, negative controls, labelled set with independent review | S2 |
-| S4 | Offline comparison report (scripted/simulated, estimated cost) | S3 |
-| S5 | Live benchmark | Not authorised; needs separate approval, after EVAL-2 live runs |
-| S6 | Document-answer caching | Not authorised; needs separate approval and ADR |
+| S0 | ADR 0026 (Proposed) and this specification | Review; ADR accepted (G1) |
+| S1 | Baseline benchmark with reuse off, including memory (7.3) | G1 |
+| S2 | Store, digest, temporal resolver, epochs and tombstones, R1–R5, abort code, settings (off), activation-gate refusal, telemetry, scenario suites, operational threat-model and classification rows | S1 |
+| S3 | Signature extractor, semantic match, calibration, frozen configuration, held-out evaluation, propagation suite, independently reviewed labels | S2 |
+| S4 | Offline comparison report | S3 |
+| S5 | Live benchmark | Not authorised |
+| S6 | Document-answer caching | Not authorised; needs a separate ADR |
 
-## 12. Resolved design questions (2026-12-10)
+Activation gates G1–G7 are listed in ADR 0026. Test-only use is not activation.
 
-1. **Route classification is preserved.** Reuse replaces SQL generation only. Skipping classification is a
-   possible later optimisation that would need its own evaluation.
-2. **Utility floor.** Held-out paraphrase recall of at least 0.50, as an initial experimental threshold. Zero
-   incorrect reuses on held-out hard negatives stays mandatory.
-3. **Context independence** is required at both insertion and lookup: the conversation context must be empty,
-   and the question must pass the detector.
-4. **Memory ceiling.** Derived from S1 measurements, using the method in section 7.3.
-5. **Held-out pilot.** At least 60 hard negatives and 40 paraphrases. These are pilot minimums, not proof of
-   reliability. Families are separated by split, and the set is expanded if coverage is short.
-6. **Labelling.** Labels are reviewed independently by a blinded human second reviewer, with provenance,
-   disagreements and adjudication recorded. Labels are never fabricated, and model-drafted cases are flagged.
+## 12. Resolved decisions and review findings
+
+- **2026-12-10 decisions:**
+  - route classification is preserved;
+  - the utility floor is 0.50;
+  - context must be empty at both insertion and lookup;
+  - the memory ceiling comes from S1;
+  - the pilot sizes are 60 hard negatives and 40 paraphrases;
+  - labels need independent human review.
+- **2026-12-10 review findings, resolved in this revision:**
+  - C1 temporal semantics: 4.3;
+  - C2 correctness and propagation: Terminology, 6.4, T8;
+  - C3 exact-match digest: 3.2;
+  - C4 memory and tombstones: 5.2, 7.3;
+  - C5 benchmark: 7.1, 7.2;
+  - C6 evaluation independence: 6.1;
+  - C7 reviewer gate: 6.5, ADR gate G6;
+  - C8 races: 1.1, 5.3;
+  - C9 scope: ADR "Release policy and scope".
