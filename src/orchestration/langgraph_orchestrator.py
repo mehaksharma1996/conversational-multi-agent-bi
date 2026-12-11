@@ -17,6 +17,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
+from config.tracing_guard import enforce_local_only_tracing
 from src.agents.rag_agent import RAGAnswer
 from src.agents.sql_agent import (
     SQLAgentError,
@@ -339,6 +340,7 @@ class QuestionOrchestrator:
         return result
 
     def _build_graph(self):
+        enforce_local_only_tracing()
         graph = StateGraph(QuestionGraphState)
         graph.add_node("route", self._route_node)
         graph.add_node("memory", self._memory_node)
