@@ -72,6 +72,45 @@ Known biases, which is why the output is calibration statistics and not a qualit
 are sensitive to prompt wording and score anchors, may prefer their own model family, and vary between runs. Ten labelled items give very wide uncertainty; treat the numbers as a
 reason to look at specific answers, not as a measurement. Do not point the judge at private data.
 
+### EVAL-2 comparison judge (rubric 2.0.0)
+
+`packages/evaluation/comparison_judge.py` is the EVAL-2 (#147) S2 judge for the workflow comparison. Rubric
+`eval2-comparison-judge` 2.0.0 succeeds rubric 1.0.0 without changing it: seven dimensions (relevance and task
+completion, sub-question coverage, numerical consistency, citation support, unsupported claims, causal overstatement,
+speculation and irrelevance), each rated 1-4 against written anchors or marked `insufficient_evidence`, with a fixed
+list of issue codes and references to the parts of the answer and evidence it relied on. The judge sees only what the
+product showed the user (answer prose and tables, the sources shown with the answer, arm B's displayed report facts),
+never the arm, SQL, verification flags, identifiers, or any evaluator-only value, and the data enters the prompt as one
+JSON value between digest-bearing markers. A reply that is not exactly the contract (malformed JSON, a missing or extra
+field, an unsupported rating, an unknown issue code or reference), a refusal, or a timeout is *unavailable*, never a
+pass; a run with nothing shown (not routed, no response) is *not applicable*, never a zero. Results go to their own
+document (`evals/results/workflow-comparison-judge.json`) beside the unchanged deterministic one, with disagreements
+reported and never resolved; every disagreement entry and block carries the judge kind, and the disagreement table repeats
+that a scripted judge's disagreements are test artefacts. S2 has scripted judges only (`--judge scripted` on
+`tests.e2e.workflow_comparison_runner`); a live judge is refused until S3 is approved. A different provider or model
+name is not recorded as independence.
+
+Rubric 2.0.0 is **uncalibrated**. Calibration (human labels for its seven dimensions, reviewer agreement, live judge
+agreement, and length and format bias) is the separate slice S2b in the
+[EVAL-2 brief](../agents/briefs/147-eval2-live-comparison.md), split from S2 on 2026-11-29 as a sequencing change. Until
+S2b passes, judge outputs are never a release gate or validated comparative evidence, and nothing may call the judge
+calibrated or empirically validated.
+
+On 2026-12-06 the owner approved the S2b pilot **design** (annotation kit `s2b-pilot-2026-12-06.2`, 24 Claude-authored
+or edited items in 16 question clusters, two human reviewers) as a limited exploratory pilot with its limitations
+accepted. Design approval is not calibration. No human label exists, and rubric 2.0.0 stays uncalibrated. Reviewer
+agreement will be reported with intervals, denominators, and undefined metrics shown as undefined, without qualitative
+kappa bands, pass/fail thresholds, or generalisable claims. Initial annotations stay unchanged, and adjudicated labels
+are kept in a separate record. The brief records the details.
+
+How to read the judge figures. Ratings are ordinal; a median over an even number of ratings can fall between two of
+them (for example 2.5): it is a descriptive summary, not a rating, and the concern (2 or lower) and acceptable counts
+always come from individual ratings. The "all compared cases" view is an all-run descriptive summary per arm, and the
+arms' counts differ because arm B is not routed on some cases. The conditional view keeps only shared cases (those arm B
+was routed on in every repeat); it is selected by the routing gate, is not representative, and its assessed counts can
+still differ. Runs with the same repeat number are separate runs, not matched pairs: the document makes no paired
+comparison and no claim that either arm is better. Its limitations repeat this.
+
 ## Retrieval metrics
 
 `retrieval_cases.json` holds question-to-evidence labels. Evidence is a group of case-insensitive terms that must all appear in a
