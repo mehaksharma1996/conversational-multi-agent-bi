@@ -32,6 +32,7 @@ React/FastAPI runtime became the primary local product.
 | [0023](0023-optional-local-reranker.md) | Optional local cross-encoder reranker | Accepted |
 | [0024](0024-multi-agent-investigation.md) | Multi-agent investigation workflow on LangGraph | Accepted |
 | [0025](0025-durable-encrypted-investigation-checkpoints.md) | Durable, encrypted investigation checkpoints at approval pauses | Proposed |
+| [0026](0026-semantic-sql-candidate-reuse.md) | Opt-in semantic reuse of verified SQL candidates (would supersede 0019 in part; not answer caching) | Proposed |
 
 ## ADR lifecycle
 
