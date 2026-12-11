@@ -92,6 +92,22 @@ account for. Local development without Compose keeps the old process-local behav
 Other knobs (limits, retention, retrieval distance) are environment variables listed in
 `.env.example`; add any of them under `environment:` in a `compose.override.yaml`.
 
+**Settings that are refused or ignored.** The application has no external tracing and no remote
+vector store, so configuration cannot add either:
+
+- The API, the Streamlit UI, and the MCP server refuse to start when LangSmith or LangChain
+  tracing is configured (`config/tracing_guard.py`). The refused variables are
+  `LANGSMITH_TRACING`, `LANGSMITH_TRACING_V2`, `LANGCHAIN_TRACING`, `LANGCHAIN_TRACING_V2`, the
+  `*_OTEL_ENABLED` and `*_OTEL_ONLY` variables, `LANGCHAIN_HANDLER`, and `*_RUNS_ENDPOINTS`, in
+  both the `LANGSMITH_` and `LANGCHAIN_` forms. The error names the variable but never prints its
+  value. Unset it, or set it to `false`, and restart. Otherwise LangSmith tracing is disabled
+  process-wide.
+- `CHROMA_*`, `ANONYMIZED_TELEMETRY`, and every other Chroma client setting from the
+  environment, a `.env` file, or a secrets file are ignored. The document store is always the
+  embedded, persistent, local client with telemetry off. It fails with `ChromaConfigurationError`
+  if that cannot be confirmed. Use `DOCUMENT_INDEX_BACKEND=pgvector` for the supported server
+  backend ([migration and rollback](migration-and-rollback.md)).
+
 ## Stop, restart, reset
 
 ```powershell

@@ -41,8 +41,9 @@ constructing application state, without overriding existing process environment 
 construction.
 
 ChromaDB 1.5.9 still constructs a global Pydantic Settings object during its initial package import.
-Lazy repository imports and `ChromaSettings(_env_file=None)` prevent unnecessary and client-level
-dotenv reads, but cannot disable that third-party package-global access. Arbitrary direct ChromaDB
+Lazy repository imports prevent unnecessary reads. The client's own settings read no environment,
+dotenv, or secrets source at all (`src/documents/vector_store.py`), but that cannot disable the
+third-party package-global access. Arbitrary direct ChromaDB
 imports from a directory containing `.env` are outside the protected contract.
 
 The boundary never opens, copies, renames, or deletes the repository's `.env`. Regression tests
