@@ -27,6 +27,7 @@ checked by `tests/test_docs_index.py`, which also fails when a page in `architec
 | [Investigation workflow](architecture/investigation-workflow.md) | The multi-agent investigation API, jobs, and states |
 | [Routing contract](architecture/routing-contract.md) | How questions are routed |
 | [LangGraph SQL approval](architecture/langgraph-sql-approval.md) | The SQL approval interrupt |
+| [Semantic SQL candidate reuse](architecture/semantic-sql-candidate-reuse.md) | PERF-1 design only (ADR 0026, Proposed); not implemented, not answer caching |
 | [Evidence grounding](architecture/evidence-grounding.md) | Evidence grounding and policy-to-SQL verification |
 | [Policy-to-SQL predicate verification](architecture/policy-sql-predicate-verification.md) | Predicate verification rules |
 | [Grounded SQL insights](architecture/grounded-sql-insights.md) | Deterministic insight rendering |
