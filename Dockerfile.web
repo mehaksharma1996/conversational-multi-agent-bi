@@ -26,7 +26,7 @@ RUN npm run build
 # The -slim variant is the same nginx without the optional dynamic modules (image-filter, xslt,
 # geoip, njs). This site serves static files and proxies the API, so it needs none of them, and
 # dropping them removes libgd/libtiff/libxslt (CVE-2026-4775 came in through libtiff).
-FROM nginx/nginx-unprivileged:1.30.8-alpine-slim@sha256:b0e2380aaf8e6e64528e8e3bd2ca580c358b510388395d65aead739a0eb56b7b AS runtime
+FROM nginx/nginx-unprivileged:1.31.10-alpine-slim@sha256:9e566993fed30927f10e31dfceb22912b5390f1d8b475f7a804ae38d9fdeb69c AS runtime
 
 # CVE-2026-140044 (busybox): the base ships 1.37.0-r31 of the busybox source package. Upgrade
 # every binary package built from it to the patched release in one apk transaction, with exact
