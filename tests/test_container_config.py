@@ -286,9 +286,27 @@ def test_the_streamlit_image_installs_only_its_isolated_lock() -> None:
 def test_web_image_uses_reproducible_installs_and_an_unprivileged_server() -> None:
     assert "npm ci" in DOCKERFILE_WEB and "npm install" not in DOCKERFILE_WEB
     assert "nginx-unprivileged" in DOCKERFILE_WEB
-    for line in _instructions(DOCKERFILE_WEB, "USER"):
-        assert line.split()[1].lower() not in {"root", "0"}, "never switch back to root"
+    # Root is allowed for exactly one step, the pinned apk upgrade, and the image then returns
+    # to the base image's unprivileged nginx user, which is the user it runs as.
+    runtime = DOCKERFILE_WEB.split(" AS runtime", 1)[1]
+    assert _instructions(runtime, "USER") == ["USER root", "USER 101"]
+    elevated = runtime.split("USER root", 1)[1].split("USER 101", 1)[0].replace("\\\n", " ")
+    elevated_steps = [" ".join(line.split()) for line in elevated.splitlines()]
+    elevated_steps = [step for step in elevated_steps if step and not step.startswith("#")]
+    assert len(elevated_steps) == 1
+    assert elevated_steps[0].startswith("RUN apk add --no-cache ")
+    assert _instructions(runtime, "RUN") == elevated_steps  # nothing else runs in the runtime
     assert "EXPOSE 8080" in DOCKERFILE_WEB
+
+
+def test_web_image_upgrades_every_busybox_package_to_the_patched_release() -> None:
+    # CVE-2026-140044: busybox, busybox-binsh and ssl_client are built from one source package,
+    # so they move together in a single exact-pinned apk transaction.
+    install = _instructions(DOCKERFILE_WEB, "RUN apk")
+    assert install == [
+        "RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32"
+    ]
+    assert "apk upgrade" not in DOCKERFILE_WEB
 
 
 def test_toolchain_versions_match_the_repository_declarations() -> None:
