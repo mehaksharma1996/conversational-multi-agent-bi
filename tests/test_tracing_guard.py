@@ -205,6 +205,49 @@ def test_the_mcp_entry_point_refuses_before_importing_the_server(
         mcp_main.main()
 
 
+def test_the_question_graph_refuses_before_it_is_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.orchestration.langgraph_orchestrator as orchestrator_module
+    from src.orchestration.langgraph_orchestrator import QuestionOrchestrator
+
+    built: list[str] = []
+    real_state_graph = orchestrator_module.StateGraph
+
+    def recording_state_graph(*args: Any, **kwargs: Any) -> Any:
+        built.append("StateGraph")
+        return real_state_graph(*args, **kwargs)
+
+    monkeypatch.setattr(orchestrator_module, "StateGraph", recording_state_graph)
+    monkeypatch.setenv("LANGSMITH_TRACING", CANARY)
+
+    with pytest.raises(ExternalTracingConfigurationError) as raised:
+        QuestionOrchestrator(llm_client=object())  # type: ignore[arg-type]
+
+    assert built == []
+    assert CANARY not in str(raised.value)
+
+    # Control: the same recorder sees the graph once tracing is not requested.
+    monkeypatch.delenv("LANGSMITH_TRACING")
+    QuestionOrchestrator(llm_client=object())  # type: ignore[arg-type]
+    assert built == ["StateGraph"]
+    assert tracing_is_enabled() is False
+
+
+def test_the_investigation_graph_refuses_to_compile(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.orchestration.investigation_graph import InvestigationGraphBuilder
+    from tests.test_investigation_sql_gateway import _harness as sql_harness
+
+    builder = InvestigationGraphBuilder(sql_harness().gateway)
+    builder.add_step("plan", "supervisor", lambda state: {})
+    builder.add_edge(START, "plan")
+    builder.add_edge("plan", END)
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", CANARY)
+
+    with pytest.raises(ExternalTracingConfigurationError) as raised:
+        builder.compile()
+
+    assert CANARY not in str(raised.value)
+
+
 def _calls(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     return [
