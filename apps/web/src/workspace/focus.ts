@@ -5,6 +5,9 @@ export interface FocusIntent {
 let intentRevision = 0;
 let transitionRevision = 0;
 let applicationFocusDepth = 0;
+// About half a second at 60 Hz: long enough for a deferred React commit, short enough that a
+// transition whose target never renders cannot move focus much later.
+const MAX_TARGET_FRAMES = 30;
 
 // Focus itself is an intent signal, including focus moved through a screen reader. Pointer, keyboard,
 // and editing events also invalidate a pending transition before their eventual focus/input effects.
@@ -59,8 +62,18 @@ export function focusOnNextFrame(
   intent: FocusIntent = captureFocusIntent(),
 ): void {
   const transition = ++transitionRevision;
-  window.requestAnimationFrame(() => {
+  let frames = 0;
+  const attempt = () => {
     if (transition !== transitionRevision || intent.revision !== intentRevision) return;
-    focusAsApplication(target());
-  });
+    const element = target();
+    if (element) {
+      focusAsApplication(element);
+      return;
+    }
+    // A frame can run before React commits the target (the scheduler renders in its own task), so
+    // keep looking for a bounded number of frames while the same transition and intent own focus.
+    frames += 1;
+    if (frames < MAX_TARGET_FRAMES) window.requestAnimationFrame(attempt);
+  };
+  window.requestAnimationFrame(attempt);
 }
