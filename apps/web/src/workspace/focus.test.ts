@@ -124,6 +124,49 @@ describe("focusOnNextFrame", () => {
     expect(second).toHaveFocus();
   });
 
+  it("reaches a target that renders after the first frame (#234)", () => {
+    const late = document.createElement("h2");
+    late.tabIndex = -1;
+    focusOnNextFrame(() => document.querySelector<HTMLElement>("#late-heading"));
+    flush(); // the frame runs before React has committed the heading
+    late.id = "late-heading";
+    document.body.appendChild(late);
+    flush();
+    expect(late).toHaveFocus();
+  });
+
+  it("does not focus a late target after the user acts first (#234)", () => {
+    const late = document.createElement("h2");
+    late.tabIndex = -1;
+    const composer = element("textarea");
+    focusOnNextFrame(() => document.querySelector<HTMLElement>("#late-heading"));
+    flush();
+    composer.focus();
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "W", bubbles: true }));
+    late.id = "late-heading";
+    document.body.appendChild(late);
+    flush();
+    expect(composer).toHaveFocus();
+  });
+
+  it("lets a newer transition overtake one still waiting for its target (#234)", () => {
+    const late = document.createElement("h2");
+    late.tabIndex = -1;
+    focusOnNextFrame(() => document.querySelector<HTMLElement>("#late-heading"));
+    flush();
+    focusOnNextFrame(() => heading);
+    late.id = "late-heading";
+    document.body.appendChild(late);
+    flush();
+    expect(heading).toHaveFocus();
+  });
+
+  it("stops looking for a target that never renders (#234)", () => {
+    focusOnNextFrame(() => null);
+    for (let frame = 0; frame < 100 && frames.length > 0; frame += 1) flush();
+    expect(frames).toHaveLength(0);
+  });
+
   it("tolerates a target that no longer exists", () => {
     focusOnNextFrame(() => null);
     expect(flush).not.toThrow();
