@@ -75,6 +75,7 @@ import { INVESTIGATION_STATUS_LABEL } from "./investigations/model";
 import { useInvestigation } from "./investigations/useInvestigation";
 import { useWorkflowDrafts } from "./workspace/drafts";
 import { captureFocusIntent, focusOnNextFrame, type FocusIntent } from "./workspace/focus";
+import { usePendingFocus } from "./workspace/usePendingFocus";
 import {
   assessMarker,
   describeAssessment,
@@ -267,11 +268,14 @@ export default function App() {
     workspaceId.current = workspace?.id ?? null;
   }, [workspace]);
 
+  // App-scheduled focus transitions stop if the workbench unmounts before they run.
+  const trackFocus = usePendingFocus();
+
   useEffect(() => {
     if (error) {
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-error-focus='true']"));
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-error-focus='true']")));
     }
-  }, [error]);
+  }, [error, trackFocus]);
 
   // An intentional section change moves focus to the section heading, including a reselection of
   // the current section (for example from the phone drawer, whose links are about to go inert).
@@ -280,8 +284,8 @@ export default function App() {
       window.history.pushState(null, "", `#${section}`);
     }
     setActiveSection(section);
-    focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-section-heading]"));
-  }, []);
+    trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-section-heading]")));
+  }, [trackFocus]);
 
   // Back, Forward, and typed fragments restore the section; a non-route fragment keeps the current one.
   useEffect(() => {
@@ -668,7 +672,7 @@ export default function App() {
       clearConversation();
       operation.progress({ stage: "Schema confirmed", completed: 1, total: 1 });
       operation.finish("succeeded");
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("#data-ready-heading"));
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("#data-ready-heading")));
     } catch (caught) {
       operation.finish("failed");
       showDataError(caught);
@@ -767,7 +771,7 @@ export default function App() {
       clearConversation();
       operation.finish("succeeded");
       setNotice("The indexed documents were removed. Answers now use the data only.");
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("#documents-heading"));
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("#documents-heading")));
       return true;
     } catch (caught) {
       operation.finish("failed");
@@ -852,7 +856,7 @@ export default function App() {
       if (discardStale(operation, from, epoch.current)) return;
       operation.finish("succeeded");
       announce(success(result));
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-consent-heading]"), focusIntent);
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-consent-heading]"), focusIntent));
     } catch (caught) {
       if (discardStale(operation, from, epoch.current)) return;
       operation.finish("failed");

@@ -6,6 +6,7 @@ import type { Analysis } from "../api/client";
 type Chart = Analysis["charts"][number];
 type ChartAlternative = NonNullable<Chart["alternative"]>;
 import { focusOnNextFrame, type FocusIntent } from "../workspace/focus";
+import { usePendingFocus } from "../workspace/usePendingFocus";
 import { StatusBanner } from "./StatusBanner";
 
 const Plot = lazy(() => import("./PlotlyChart"));
@@ -162,12 +163,13 @@ export function AnalysisDashboard({
   onFocusRequestHandled,
 }: AnalysisDashboardProps) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const trackFocus = usePendingFocus();
   useEffect(() => {
     // The user's intent at completion still decides: typing or pointer use since then cancels it.
     if (!focusRequest) return;
-    focusOnNextFrame(() => heading.current, focusRequest);
+    trackFocus(focusOnNextFrame(() => heading.current, focusRequest));
     onFocusRequestHandled?.();
-  }, [focusRequest, onFocusRequestHandled]);
+  }, [focusRequest, onFocusRequestHandled, trackFocus]);
   // The listed rows are a ranked shortlist capped by the API; the total counts every flagged row.
   const shortlist = `${analysis.anomaly.flagged_count.toLocaleString()} of ${analysis.anomaly.total_flagged_count.toLocaleString()}`;
   return (

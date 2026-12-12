@@ -176,6 +176,27 @@ describe("focusOnNextFrame", () => {
     expect(frames).toHaveLength(0);
   });
 
+  it("stops a pending retry its owner cancels, even when the target renders later (#234)", () => {
+    const late = document.createElement("h2");
+    late.tabIndex = -1;
+    const cancel = focusOnNextFrame(() => document.querySelector<HTMLElement>("#late-heading"));
+    flush(); // the target has not rendered, so a retry is pending
+    cancel();
+    late.id = "late-heading";
+    document.body.appendChild(late);
+    for (let frame = 0; frame < 40 && frames.length > 0; frame += 1) flush();
+    expect(late).not.toHaveFocus();
+    expect(frames).toHaveLength(0);
+  });
+
+  it("cancelling an overtaken transition leaves the newer one alone (#234)", () => {
+    const cancelOlder = focusOnNextFrame(() => null);
+    focusOnNextFrame(() => heading);
+    cancelOlder();
+    flush();
+    expect(heading).toHaveFocus();
+  });
+
   it("stops looking for a target that never renders (#234)", () => {
     focusOnNextFrame(() => null);
     for (let frame = 0; frame < 100 && frames.length > 0; frame += 1) flush();
