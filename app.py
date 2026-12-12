@@ -5,9 +5,12 @@ from __future__ import annotations
 from uuid import uuid4
 
 from config.runtime import load_runtime_dotenv
+from config.tracing_guard import enforce_local_only_tracing
 
 # Streamlit reruns this module. Loading is idempotent because existing process values win.
 load_runtime_dotenv()
+# Refuse external LangSmith/LangChain tracing before any graph or tracing client exists.
+enforce_local_only_tracing()
 
 import streamlit as st  # noqa: E402 - runtime dotenv must load before framework imports
 

@@ -34,6 +34,7 @@ from apps.api.repository import LocalResourceRepository, WorkspaceRecord
 from apps.api.routes import router
 from apps.api.sessions import InMemorySessionStore
 from config.settings import Settings, get_settings
+from config.tracing_guard import enforce_local_only_tracing
 from packages.analytics import TabularApplicationService
 from packages.connectors import AuditSink
 from packages.governance import JsonlAuditSink, record_configuration
@@ -75,6 +76,7 @@ def create_app(
     reranker: Reranker | None = None,
     investigation_adapters: InvestigationAdapters | None = None,
 ) -> FastAPI:
+    enforce_local_only_tracing()
     active_settings = settings or get_settings()
     active_settings.validate_identity_configuration()
     active_settings.validate_document_index_configuration()
