@@ -139,20 +139,22 @@ def _settings(tmp_path: Path) -> Settings:
     )
 
 
-# AppTest runs these functions as standalone scripts, so they import what they use.
-def _dashboard_script(chart_specs: list[Any]) -> None:
+# AppTest runs these functions as standalone scripts without this module's imports, so they import
+# what they use. Their annotations are strings because Python 3.12 evaluates annotations when the
+# function is defined, where ``Any`` does not exist.
+def _dashboard_script(chart_specs: "list[Any]") -> None:  # noqa: UP037
     from src.ui.dashboard import _render_charts
 
     _render_charts(chart_specs)
 
 
-def _chat_script(settings: Any) -> None:
+def _chat_script(settings: "Any") -> None:  # noqa: UP037
     from src.ui.chat_panel import render_chat_panel
 
     render_chat_panel(settings=settings)
 
 
-def _plain_streamlit_script(figures: list[Any]) -> None:
+def _plain_streamlit_script(figures: "list[Any]") -> None:  # noqa: UP037
     import streamlit as st
 
     for figure in figures:
