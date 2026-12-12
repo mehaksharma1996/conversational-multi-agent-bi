@@ -7,7 +7,15 @@ the repository and are evidence for this decision only.
 
 Words used here: **index** means one workspace's document index (one SQLite file). **Legacy index**
 means a Chroma directory or a collection whose recorded backend is `chroma`. **Keyed** means
-`APP_ENCRYPTION_KEY` is configured.
+`APP_ENCRYPTION_KEY` is configured. **SEC-2 S1–S5** are this workstream's slices; they are unrelated
+to EVAL-2 S4 or any other workstream's slice numbers. The cutover slice is always called SEC-2 S4.
+
+Revision 2 (2026-12-12) applies the owner's S0 review: the vector cache design (section 5.1), the
+parity tolerance and precision safeguard (section 7), the mandatory production key and exception
+handling (section 8), the benchmark procedure (section 10), the release note (section 11), the
+integration plan (section 12), review ownership (section 16) and a revised estimate. The
+benchmark scripts and raw results are preserved in
+[`evidence/local-exact-document-index-s0/`](evidence/local-exact-document-index-s0/README.md).
 
 ## 1. Current interface and responsibilities
 
@@ -20,6 +28,7 @@ The `DocumentIndex` port (`packages/connectors/ports.py`) declares `replace_chun
 | `query(question, top_k=4, max_distance=None, where=None)` | `DocumentRetriever` | Empty or blank question returns `[]`. Empty index returns `[]`. Returns at most `min(top_k, matching count)` chunks, best first, each with `text`, `metadata`, `distance` and `relevance_score = clamp(1 − distance, 0, 1)`. Chunks with `distance > max_distance` are dropped. `where` is `{"filename": str}` or `None`. |
 | `lexical_search(question, limit, *, filename, page_min, page_max)` | `DocumentRetriever` hybrid stage | BM25 over the **current** contents, never a stale copy; filter by `metadata_matches`; relevance `score / (score + 4)`. |
 | `count()` | rehydration (`open_existing`), the retriever's page-range path, tests | Current number of chunks. |
+| `current_generation()` and the `expected_generation=` keyword on `query` and `lexical_search` (**new**, SEC-2 S1) | `DocumentRetriever` (section 5.1, item 9) | Returns the committed generation. A call given `expected_generation` that reads a different one raises `IndexGenerationChanged` instead of answering. Other backends accept and ignore the keyword. |
 | `reset()` | `DocumentRetriever.clear` (UI-5 collection delete) | Remove every chunk; the index stays usable. |
 | `purge()` (optional) | `DocumentRetriever.purge` | Remove the stored rows when they live outside the workspace directory. |
 | `close()` | workspace deletion and expiry, Windows file release | Release every handle so the directory can be deleted. |
@@ -68,7 +77,9 @@ CREATE INDEX chunks_filename ON chunks(filename);
 | `normalization` | `l2` (vectors are stored unit-length; see section 3) |
 | `chunk_count` | number of rows at the last commit |
 | `content_digest` | SHA-256 over `chunk_id`, SHA-256(`content`) and SHA-256(`embedding`) in position order |
-| `generation` | integer, incremented by every committed replacement or reset |
+| `generation` | integer, incremented by every committed replacement, reset or retirement |
+| `index_id` | random 128-bit hex, created with the file and never changed; distinguishes a recreated file at the same path from the old one (section 5.1) |
+| `state` | `active` or `retired`; a retired index answers nothing (section 5.1, item 9) |
 | `created_at`, `replaced_at` | UTC ISO-8601 |
 
 Stable identity: `chunk_id` comes from the chunker (`<document sha256>-…`), which is derived from the
@@ -84,16 +95,22 @@ same on every supported platform regardless of native byte order. No pickle, no 
 - **Metric.** `distance = 1 − dot(q̂, v̂)` in float32, where `x̂ = x / ‖x‖`. This is what Chroma's
   `hnsw:space = cosine` reports, so `RETRIEVAL_MAX_DISTANCE = 0.7` keeps its meaning.
 - **Normalisation.** Stored vectors are normalised once at write (computed in float64, stored as
-  float32). The query vector is normalised at query time. A zero vector is stored as zeros and
-  scores `distance = 1.0` against everything, as Chroma does. A vector with NaN or infinity fails
-  the replacement (Chroma's behaviour there is undefined; ours is explicit).
+  float32). The query vector is normalised at query time the same way. A zero stored vector is
+  stored as zeros and scores `distance = 1.0` against everything, as Chroma does. A zero query
+  vector scores `distance = 1.0` against every row, so the default `max_distance` of 0.7 returns
+  `[]`. A stored vector with NaN or infinity fails the replacement; a query vector with NaN or
+  infinity fails the call. Neither ever produces a NaN distance (Chroma's behaviour there is
+  undefined; ours is explicit).
 - **Dimension.** Every vector in one replacement, and every query vector, must have the index's
   `dimensions`; otherwise the call fails closed.
 - **Ranking.** Sort by `(distance ascending, position ascending)`. The result must equal a full
   stable sort of all candidates by that key; a partial selection (for example `argpartition`) may be
   used only if it includes every candidate tied with the k-th distance before the final sort.
 - **Determinism.** Same index, same query vector, same platform build: identical ids, order and
-  distances on every call. Across platforms (Windows and Linux, different BLAS paths) distances may
+  distances on every call. Identical stored vectors must give bitwise-identical distances, so exact
+  ties are decided by `position` alone (measured on the reference machine: 0 differences in 200
+  queries per configuration). If a platform's BLAS breaks that, SEC-2 S1 changes the kernel
+  rather than the rule. Across platforms (Windows and Linux, different BLAS paths) distances may
   differ by float32 rounding; the tolerance is in section 7.
 - **Result size.** `min(top_k, number of rows passing the filter)`; `top_k < 1` returns `[]`.
 
@@ -106,8 +123,9 @@ same on every supported platform regardless of native byte order. No pickle, no 
 - Page ranges stay a post-filter in `DocumentRetriever` over `count()` candidates, unchanged.
 - `lexical_search` rebuilds its BM25 index when `generation` changes (stronger than Chroma's
   "collection id and count" key, which cannot detect a same-size replacement).
-- `DocumentRetriever` (dense stage, 0.75/0.25 re-score, RRF fusion, deduplication, reranker) is not
-  changed by S1–S5.
+- `DocumentRetriever` (dense stage, 0.75/0.25 re-score, RRF fusion, deduplication, reranker) keeps
+  its ranking logic unchanged through SEC-2 S1–S5. Its one change is the generation check of
+  section 5.1, item 9, so that a hybrid result never mixes two generations.
 
 ## 5. Transactions, concurrency and isolation
 
@@ -139,9 +157,204 @@ server, queue or distributed lock.
 open, so a mis-wired path fails closed instead of answering from another workspace. Callers never
 supply a path.
 
-**Memory.** An open index caches `rows × dimensions × 4` bytes plus filenames (7.7 MB at 5,000 × 384).
-The cache is released on `close()` and on workspace deletion or expiry. There is no process-wide
-cache; S1 records the per-index figure and S3 the many-workspace figure.
+**Memory.** Decoded vectors live in the process-wide cache of section 5.1, under one memory
+ceiling. One maximum-size entry is 7.7 MB at 5,000 × 384 and 20.5 MB at 5,000 × 1,024.
+
+### 5.1 In-memory vector cache (required; design fixed before SEC-2 S1)
+
+The cache holds decoded, normalised vectors, so that a query does not re-read every BLOB. Without
+it, every query takes the uncached path (61 ms unkeyed, 177 ms keyed at 5,000 × 384), which fails
+P1–P3 (section 10). The cache is derived state: SQLite is the only source of truth, and the cache
+never decides which generation is current.
+
+**This is not PERF-1.** The cache holds index vectors only. It never stores questions, question
+embeddings, answers, prompts or model output, and nothing is looked up by question similarity. The
+semantic answer cache (PERF-1, #240, ADR 0026) stays parked; this work does not start, enable or
+approximate it.
+
+**Encrypted persistence is not encrypted memory.** With a key, the file, `-wal`, `-shm` and journal
+are encrypted (section 9.5). The cache, SQLCipher's page cache and each query's result rows are
+plaintext in process memory. A process memory dump, core file, swap or page file, or a debugger with
+the process's privileges can read them. This is the same exposure `app.db` and `content.db` have
+today. Embeddings can reveal information about the text they encode, so cached vectors are treated as
+C2 content. Controls such as disabling core dumps or encrypting swap are deployment controls for
+DEP-1 (#159), not part of SEC-2.
+
+1. **Ownership and lifecycle.**
+   - One process-wide `VectorCache` in `src/documents/sqlite_index.py`, created on first use and
+     guarded by its own lock. It is never shared between processes and never written to disk.
+   - Store objects do not own matrices. A call takes a reference to its own entry and drops it when
+     the call returns.
+   - An entry is created by the first query after an open or after a new generation. It is removed
+     by invalidation (item 7) or eviction (item 6). `close()` on the last open store for a path
+     removes that path's entries. Process exit releases everything.
+2. **Tenant and workspace isolation.**
+   - The cache key is `(resolved index path, index_id, scope, generation, embedding_model,
+     dimensions, format_version)`. Path and scope are derived server-side (section 5, Isolation);
+     callers cannot supply either.
+   - Lookup is exact on the whole key. There is no lookup by scope, prefix or model, no "nearest"
+     key, and no shared matrix between indexes, even when their content is identical (the same PDF
+     uploaded to two workspaces gives two entries).
+   - A miss loads from the store's own file or fails closed. It never falls back to another entry,
+     workspace or backend. An entry whose recorded scope differs from the caller's is a defect: the
+     call fails closed as `index_scope_mismatch`, and the entry is dropped.
+3. **Identity, generation and embedding configuration.**
+   - An entry records its full key, `chunk_count`, and whether the file is keyed. It never records
+     the key or anything derived from it.
+   - Before use, the call checks the following, and does not use the entry if any differs:
+     - the entry's `index_id` and `generation` equal those read in the call's own read
+       transaction (item 9);
+     - its model and dimensions equal the configured embedder's.
+   - `index_id` stops a stale entry from matching a file deleted and recreated at the same path,
+     whose `generation` restarts.
+4. **Process-wide memory ceiling.**
+   - New setting `DOCUMENT_INDEX_CACHE_MAX_MB`: proposed default 256, accepted range 32–4,096. Any
+     other value fails startup.
+   - 256 MB holds about 33 maximum-size indexes at 384-d, or 12 at 1,024-d.
+   - The minimum, 32 MB, is above the largest single entry the configuration allows (5,000 × 1,024 ×
+     4 bytes ≈ 20.5 MB, plus the position and filter arrays). One maximum-size index therefore
+     always fits.
+   - The ceiling is enforced on accounted bytes (item 5) before memory is allocated, not after.
+5. **Per-index memory accounting.**
+   - An entry's size is the sum of the `nbytes` of the arrays it holds:
+     - the float32 matrix (`rows × dimensions × 4`);
+     - the int64 positions;
+     - the int32 filename codes;
+     - the encoded length of the filename dictionary.
+   - Chunk text, metadata and ids are not cached. They are fetched from SQLite for each result.
+   - The loader reserves `rows × (dimensions × 4 + 12)` bytes, computed from `index_meta` before
+     reading, and corrects the figure after the load.
+   - `bytes_in_use` includes evicted entries still referenced by an in-flight call. They stop
+     counting when the last reference is dropped.
+6. **Bounded eviction and memory pressure.**
+   - Least-recently-used entries with no references are evicted until the reservation fits.
+   - If it still does not fit, because every remaining byte is referenced by in-flight calls, the
+     call is answered from the uncached path and counted as `admission_rejected`. That allocation is
+     per call and released on return. The call is never answered from another entry, and the
+     ceiling is never raised.
+   - A `MemoryError` while loading or computing is a resource failure, not a corrupt index:
+     - the reservation is released and no entry is inserted;
+     - the call fails as `index_resource_exhausted`, with the original exception chained;
+     - the file is not marked unreadable (section 8, exception mapping).
+   - Eviction never touches SQLite and never changes results, only latency.
+7. **Invalidation.**
+
+   | Event | Cache action |
+   |---|---|
+   | Replacement or `reset()` committed | `generation` changes. Entries for the path are dropped after `COMMIT` returns (item 10). |
+   | Collection delete (file removed in SEC-2 S4) | Retirement (item 9). Entries dropped before the file is removed. |
+   | Workspace deletion or retention expiry | Retirement, then `close()`, then the existing directory removal. |
+   | Configuration change (embedding model, dimensions, format version, key) | Takes effect only at process start, when the cache is empty. The key fields also make any old entry unusable. |
+   | Replacement rolled back | Nothing inserted or invalidated (item 10). |
+   | `COMMIT` outcome unknown (it raised) | All entries for the path dropped; the next call re-reads SQLite (item 10). |
+   | Integrity failure on load | No entry; the call fails closed. |
+
+8. **SQLite and cache consistency.**
+   - A load reads `index_id`, `generation`, `state`, `chunk_count`, `dimensions` and every row
+     inside one read transaction. The entry therefore matches exactly one committed generation.
+   - The load checks:
+     - row count equals `chunk_count`;
+     - every BLOB is exactly 4 × `dimensions` bytes;
+     - every value is finite.
+
+     Any failure inserts nothing and fails closed.
+   - `content_digest` is verified at open and at rehydration (section 6). The cache never writes to
+     SQLite.
+9. **Concurrent queries and replacement; linearization.**
+   - **Locking.** Within one process, every operation on a path runs under that path's `RLock`
+     (section 5):
+     - a query holds it from the start of its read transaction until its result rows are fetched;
+     - a replacement, reset or retirement holds it from `BEGIN IMMEDIATE` until after `COMMIT`
+       and the cache update.
+   - **Linearization point of a replacement:** the successful return of its `COMMIT`, which
+     persists the incremented `generation`. Across processes, SQLite's WAL commit order gives the
+     same point.
+   - **What an in-flight query sees:** exactly the generation committed when its read transaction
+     began.
+     - In one process, the lock puts a query entirely before or entirely after a replacement.
+     - In another process, a query whose snapshot predates the commit returns the old generation
+       in full; its linearization point is its snapshot start.
+     - No query mixes rows of two generations, because the vectors, positions and result rows all
+       come from one snapshot.
+   - **Hybrid retrieval spans two calls** (`query`, then `lexical_search`). `DocumentRetriever` does
+     the following:
+     1. reads `current_generation()`;
+     2. passes it as `expected_generation` to both calls;
+     3. checks it once more after fusion.
+
+     On any `IndexGenerationChanged`, or a mismatch at the final check, it retries once, then
+     returns no evidence. The answer path then gives its "no evidence" refusal without a model call.
+   - **Retirement** (collection delete, workspace deletion, expiry):
+     1. take the path lock;
+     2. `BEGIN IMMEDIATE`; delete every row; set `state = retired`; increment `generation`;
+        `COMMIT`;
+     3. drop the path's cache entries;
+     4. close the connection;
+     5. remove the file or directory by the existing path.
+
+     Because retirement is a commit, another process sees it on its next call: the new generation
+     makes its cache entry unusable, and `state = retired` makes the call fail closed as
+     `index_retired`. This holds even where the OS lets a deleted file stay open. A store object for
+     a retired path fails closed without reopening the file.
+   - **Residual window, stated rather than hidden.** The model call that writes the answer runs
+     after retrieval, outside the index lock. A deletion that lands during that model call does not
+     recall evidence already retrieved. The final generation check (step 3 above) narrows the
+     window to the model call and the response. The same is true of tabular results today.
+10. **No stale publication after invalidation, and no failed generation.**
+    - The writer never inserts into the cache. An entry is created only by a reader loading
+      committed data (item 8). A rolled-back or failed transaction's generation exists only inside
+      that transaction, so it can never be cached or served.
+    - Insertion is conditional. Under the cache lock, the loader inserts only if:
+      - the path is not retired; and
+      - the path's invalidation counter has not changed since the load began.
+
+      Otherwise the loaded data is discarded.
+    - If `COMMIT` raises, the outcome is treated as unknown: every entry for the path is dropped,
+      and the next call reads `generation` from SQLite. The cache never serves a generation SQLite
+      has not committed, and never keeps serving one SQLite has replaced.
+    - After retirement, no call answers from that path. A new upload creates a new file with a new
+      `index_id`.
+11. **Restart and reconstruction.**
+    - The cache is empty at process start, and nothing is persisted or warmed.
+    - The first query on each index loads it; this cost is inside P5.
+    - Rehydration checks (section 6) do not depend on the cache. Losing the cache never loses data.
+12. **Malformed or incompatible vectors.**
+    - The loader rejects any of the following, with no partial entry:
+      - a wrong BLOB length;
+      - a non-finite value;
+      - a row count that does not match;
+      - a `dtype`, `byte_order`, `metric`, `normalization` or `format_version` other than the
+        section 2 values.
+    - An `embedding_model` or `dimensions` that differs from the configured embedder fails as
+      `index_model_mismatch`.
+    - A query vector of the wrong dimension, or with a non-finite value, fails before the cache is
+      touched.
+13. **Content-free observability.**
+    - Through the existing allowlisted telemetry (ADR 0007), the cache reports only:
+      - counters: `hits`, `misses`, `loads`, `evictions`, `admission_rejected`;
+      - `invalidations`, with a closed `reason` enum (`replace`, `reset`, `retire`,
+        `commit_unknown`, `integrity`, `close`);
+      - the `load_ms` duration;
+      - gauges: `bytes_in_use`, `entries`, `ceiling_bytes`.
+    - Never reported: path, scope, tenant or workspace id, filename, chunk id, text, vector values,
+      digest, `index_id` or key.
+    - Adding these fields updates the allowlist and its tests. A test feeds canary filenames and
+      text through a load, an eviction and a retirement, and asserts that the canaries are absent
+      from telemetry, logs and audit.
+14. **Peak-memory and concurrency benchmarks** (measured in SEC-2 S1; gated in S3; section 10
+    gives the thresholds):
+    - **C1:** accounted bytes never exceed the ceiling. This is a test, not a benchmark: ceiling
+      32 MB, 10 maximum-size indexes queried in random order.
+    - **C2:** peak working-set increase with 1, 8 and 32 maximum-size indexes open at the default
+      ceiling.
+    - **C3:** eviction churn. Queries go round-robin over more indexes than fit; report per-call
+      p50 and p95, with no errors.
+    - **C4:** 8 query threads over 4 indexes while another thread replaces one index every 500 ms,
+      keyed and unkeyed. No errors, and no result containing chunk ids from two generations; a
+      generation log recorded by the writer checks this.
+    - **C5:** retirement during concurrent queries, in the same process and from a second process.
+      Once retirement returns, no call returns rows from that index.
+    - **C6:** a fault injected at `COMMIT`. No call ever returns an uncommitted generation.
 
 ## 6. Lifecycle, recovery, versioning and corruption
 
@@ -150,48 +363,142 @@ cache; S1 records the per-index figure and S3 the many-workspace figure.
 | Upload (whole-index replacement) | Section 5. The collection row in `metadata.db` is written only after the commit succeeds (current order in `feature_routes.py`). |
 | Crash during replacement | SQLite rolls the transaction back on the next read-write open. The old index is intact. If the crash fell between the index commit and the metadata row, the next upload or workspace removal replaces or deletes the orphan file. |
 | Restart (rehydration, ADR 0022) | Open with the recorded backend; check `user_version`, `index_meta` (format, scope, model, dimensions, dtype, byte order, metric), `chunk_count == count(*) == recorded chunk_count`, every BLOB length, and `content_digest`. Any mismatch fails closed as `index_unreadable` (section 8). |
-| Collection delete (UI-5) | `reset()` empties the index; S4 also deletes the file when the collection is removed. |
-| Workspace delete or expiry | `close()` then the existing directory removal. No extra step. |
+| Collection delete (UI-5) | Retirement (section 5.1, item 9), then SEC-2 S4 deletes the file when the collection is removed. |
+| Workspace delete or expiry | Retirement, then `close()`, then the existing directory removal. |
 | Unknown or newer `format_version` | Fail closed. Format changes are handled by re-indexing; there is no in-place migration in this ADR. |
 | Corruption | Plaintext: `PRAGMA quick_check`; keyed: `PRAGMA cipher_integrity_check` (section 8 explains why). Either reporting a problem, a decode error, or any exception while opening or verifying fails closed. The file is kept for inspection; it is removed only by the normal delete and expiry paths. |
 | Retention | Unchanged: `SESSION_RETENTION_HOURS` (default 24, any positive value, sliding on use). Expired workspaces are removed lazily, at startup and on workspace create and list. |
 
-Failure categories are names only (`index_unreadable`, `index_scope_mismatch`, `index_model_mismatch`,
-`index_format_unsupported`, `index_key_mismatch`, `legacy_index_requires_reupload`). No path, key,
-content or SQL appears in logs, telemetry or audit (ADR 0007 allowlists).
+Failure categories are names only: `index_unreadable`, `index_scope_mismatch`, `index_model_mismatch`,
+`index_format_unsupported`, `index_key_mismatch`, `index_key_required`, `index_retired`,
+`index_resource_exhausted` and `legacy_index_requires_reupload`. No path, key, content or SQL
+appears in logs, telemetry or audit (ADR 0007 allowlists). Every category means "no document
+evidence", and none leads to a model call:
+
+- `index_resource_exhausted` is reported as a temporary service error;
+- every other category gets the answer path's deterministic refusal.
 
 ## 7. Retrieval parity and quality criteria (gates for S3)
 
-Reference: an exact float64 brute-force calculation over the same normalised vectors
-(`numpy.float64`, full sort by `(distance, position)`), independent of the store's code path.
+**Ground truth.** The float64 reference is ground truth. It is an exact brute-force calculation,
+independent of the store's code path:
+
+- take the stored float32 unit vectors and the float32 normalised query, widen both to `float64`;
+- compute `1 − dot`;
+- do a full stable sort by `(distance, position)`.
+
+Chroma is not the reference: its HNSW is approximate (section 9.4).
+
+**Semantics preserved.** All of the following stay as they are today:
+
+- cosine distance (section 3);
+- filtering before ranking (section 4);
+- deterministic ties by `position`;
+- stable `chunk_id`s;
+- the hybrid, RRF and reranker behaviour of `DocumentRetriever`;
+- the `evals/v1` baseline.
+
+**Tolerance τ = 1e-6, absolute, on cosine distance.**
+
+- **Absolute, not relative or combined.** Distances lie in [0, 2], and float32 error is absolute in
+  size. A relative bound would be meaninglessly tight near distance 0, for near-duplicate chunks.
+- **Margin.** The worst measured float32-to-float64 difference was 2.6e-7, over 200 queries each at
+  384-d and 1,024-d on random and clustered vectors (2026-12-12, reference machine). That is about
+  4× inside τ.
+- **Where τ applies:**
+  - **Distances:** `|distance_store − distance_ref| ≤ τ` for every returned chunk.
+  - **Scores:** `relevance_score = clamp(1 − distance, 0, 1)` differs by at most τ, because
+    clamping cannot widen a difference.
+  - **Ranks:** each of two chunks may be off by up to τ, so they can legitimately swap only if their
+    reference distances differ by at most **2τ**. Outside such near-tie groups the order must equal
+    the reference exactly.
+  - **Top-k membership:** the returned set may differ from the reference only by chunks whose
+    reference distance is within 2τ of the reference k-th distance.
+  - **Distance threshold:** a chunk may fall on the other side of `max_distance` only if its
+    reference distance is within τ of `max_distance`. A chunk exactly at `max_distance` is kept,
+    because only `distance > max_distance` is dropped.
+  - **Exact ties** (bitwise-equal store distances): ordered by `position` with no tolerance (R2).
 
 | ID | Criterion | Threshold |
 |---|---|---|
-| R1 | Store vs float64 reference, every query in the parity suite | Identical ordered `chunk_id`s wherever adjacent reference distances differ by more than 1e-6; `|distance − reference| ≤ 1e-6` for every returned chunk |
-| R2 | Ties | Equal distances ordered by `position`; a seeded duplicate-vector test proves it |
-| R3 | Repeatability | 100 repeats of the same query on one platform: byte-identical results |
-| R4 | Cross-platform | Windows and Linux CI: same ordered ids under R1's rule; distances within 1e-6 |
-| R5 | Filename filter | Equals the reference computed on the filtered subset, including the empty result |
-| R6 | Distance threshold | Same accept/reject set as the reference at `0.7` and at the contract test's `0.01` and `2.0` |
-| R7 | `evals/v1` retrieval cases | Every committed retrieval case passes; `recall_at_k`, `mrr`, `rerank_recall_at_k`, `rerank_mrr` meet `retrieval_metrics_min` **and** are not lower than the S0 Chroma values in section 9 |
-| R8 | Precision | `precision@k` is reported for both backends; any drop is explained case by case. Not a gate unless the owner makes it one |
+| R1 | Store vs float64 reference, every query in the parity suite | `|distance − reference| ≤ τ` for every returned chunk; ordered `chunk_id`s identical to the reference except within near-tie groups (reference distances within 2τ), where any order is allowed; top-k membership as defined above |
+| R2 | Ties | Bitwise-equal store distances ordered by `position`. A seeded duplicate-vector test (duplicates at scattered positions) proves equal distances and position order |
+| R3 | Repeatability | 100 repeats of the same query on one platform give byte-identical results |
+| R4 | Cross-platform | On Windows and Linux CI, each platform satisfies R1 against the same reference; the two platforms' distances differ by at most 2τ |
+| R5 | Filename filter | Equals the reference computed on the filtered subset under R1's rule, including the empty result and filters matching fewer than k rows |
+| R6 | Distance threshold | Same accept/reject set as the reference at `0.7`, and at the contract test's `0.01` and `2.0`, except for chunks within τ of the threshold |
+| R7 | `evals/v1` retrieval cases | Every committed retrieval case passes. `recall_at_k`, `mrr`, `rerank_recall_at_k` and `rerank_mrr` meet `retrieval_metrics_min` **and** are not lower than the S0 Chroma values in section 9 |
+| R8 | Precision (reported and safeguarded) | `precision@k` is reported per case and in aggregate for both backends. Precision safeguard below |
 | R9 | Hybrid and reranker | `dense_control` expectations unchanged; the hybrid and reranked runs pass the existing contract and evaluation cases |
-| R10 | Shared contract | `tests/test_document_index_contract.py` passes **unchanged** with the new backend added to its parameters (Chroma stays until S5) |
+| R10 | Shared contract | `tests/test_document_index_contract.py` passes **unchanged**, with the new backend added to its parameters (Chroma stays until SEC-2 S5) |
 
-Negative controls (each must fail when its defect is injected; S3 commits them as tests):
+**Precision non-regression safeguard (R8).** This introduces no new numeric threshold. It compares
+each case with the same case on Chroma at S0:
 
-- a perturbed ranking (two results swapped) fails R1;
+- **Per case.** `precision@k` on the new backend must not be lower than Chroma's for that case,
+  unless every lost relevant chunk is explained by one of two causes:
+  1. **Near tie.** The lost chunk and the chunk that replaced it are a near-tie under R1's 2τ rule.
+  2. **Exact correction.** By the float64 reference, the replacing chunk is closer to the query than
+     the lost one. In other words, Chroma's HNSW returned a chunk exact search correctly ranks lower.
+- **Aggregate.** Aggregate `precision@k` must not be lower than the S0 Chroma value (0.6), except by
+  the amount the per-case explanations cover.
+- **Exact corrections go to the owner.** Each one is listed in the S3 parity report with the case,
+  both chunk ids, both reference distances and the labels. The owner decides whether the case's
+  labels need review. No label or baseline changes without that decision.
+- **Anything unexplained** is a defect to fix in SEC-2 S1–S3, not a reason to re-baseline.
+
+**Deterministic cases** (SEC-2 S1 commits the store-level cases; S3 the parity and retriever-level
+ones; every case uses seeded data, synthetic text and no network):
+
+| Case | Expected |
+|---|---|
+| Exact ties: identical vectors at positions 3, 7, 1,234, 2,500, 4,999 | Bitwise-equal distances; order 3, 7, 1,234, 2,500, 4,999 |
+| Near ties: pairs at reference distance gaps of 0.5τ, τ, 2τ and 4τ | Either order allowed at ≤ 2τ; reference order required at 4τ |
+| Duplicate vectors with different `chunk_id`s | Both returned when within k; order by position |
+| Zero-norm stored vector | Distance exactly 1.0, never NaN; ranked after every distance below 1.0; ties by position |
+| Zero-norm query | Every distance 1.0; `[]` at `max_distance` 0.7 |
+| NaN, +∞ or −∞ in a stored vector | Replacement fails; previous index and its generation still served |
+| NaN or ∞ in a query vector | The call fails closed; no result; no cache change |
+| Wrong dimension: one stored vector, mixed dimensions in one replacement, or a query vector | Replacement fails / call fails closed |
+| Malformed serialized vector: BLOB of 4d − 1, 4d + 4 or 0 bytes; `dtype` or `byte_order` other than `float32` / `little` | Open or load fails closed as `index_unreadable` or `index_format_unsupported`; no cache entry |
+| Empty index; blank question | `query` → `[]`; `lexical_search` → `[]`; `count()` → 0 |
+| Filename filter: match, no match, fewer matches than k, unsupported `where` key | Reference result on the subset; `[]`; all matches; `ValueError` |
+| Metadata and page-range filtering | Post-filter output identical to today's `DocumentRetriever` on the same candidates |
+| Top-k boundaries: k = 0, 1, n − 1, n, n + 1 and very large; ties straddling the k-th place | `[]` at k = 0; `min(k, n)` results; tied rows at the boundary taken in position order |
+| `max_distance` boundaries | A chunk exactly at the threshold is kept; within τ follows the R6 exception |
+| Cross-workspace isolation: two workspaces with the same PDF (same `chunk_id`s) | Each returns only its own rows; two cache entries; a scope-swapped file fails closed; retiring one leaves the other intact |
+| Replacement, including identical content | `generation` increments; only new-generation ids returned; BM25 cache rebuilt |
+| Failed replacement: fault at embedding, insert, digest or `COMMIT` | Previous generation served; no cache entry for the failed one (section 5.1, item 10) |
+| Delete and expiry | `index_retired` from an existing store object, in the same process and in a second process; no rows returned after retirement returns |
+| Recreated file at the same path | New `index_id`; an old entry is never used |
+| Concurrent reads and writes | Cache benchmarks C4–C6 run as tests at reduced size: no errors; no mixed-generation result; no uncommitted generation |
+| Cross-process | A second process sees a replacement on its next call and a retirement as `index_retired` |
+
+**Negative controls.** Each must fail when its defect is injected; SEC-2 S3 commits them as tests,
+and S1 runs those that apply to the store:
+
+- a perturbed ranking (two results swapped outside a near-tie group) fails R1;
 - a wrong tie-break (descending position) fails R2;
 - a filter applied after top-k fails R5 on a seeded case where it matters;
 - an un-normalised stored vector fails R1;
 - a dropped `generation` check fails the live-reader contract test;
 - a cross-scope open (scope A's file opened as scope B) fails closed;
-- a recorded chunk count of n+1 fails rehydration.
+- a recorded chunk count of n + 1 fails rehydration;
+- a cache key without `index_id` serves a recreated file's stale entry, and the recreated-file case
+  fails;
+- a writer that inserts into the cache before `COMMIT` fails the failed-replacement case;
+- a retirement that only closes, without committing `state = retired`, fails the second-process
+  case;
+- a `MemoryError` from NumPy mapped to `index_key_mismatch` fails the section 8 classification
+  test;
+- an R1 rank rule using τ instead of 2τ rejects a legitimate near-tie in the near-tie case (this
+  shows the 2τ rule is necessary, not loose).
 
-Baselines: `evals/v1` and its baseline change only if a case's observable output changes for a
-documented reason (for example an exact result where HNSW was approximate), with the per-case diff,
-the reason and owner approval (`docs/governance/evaluation.md`). A metric below its threshold is a
-defect to fix, never a reason to re-baseline.
+**Baselines.** `evals/v1` and its baseline are not changed by this contract. They change only if a
+case's observable output changes for a documented reason (for example, an exact result where HNSW
+was approximate). That needs the per-case diff, the reason and owner approval
+(`docs/governance/evaluation.md`). A metric below its threshold is a defect to fix, never a reason
+to re-baseline.
 
 ## 8. Encryption (ADR 0021) and keys
 
@@ -203,24 +510,88 @@ defect to fix, never a reason to re-baseline.
   - keyed open of a plaintext index; unkeyed open of an encrypted index; wrong key;
   - a replacement whose existing file cannot be opened with the current key configuration (the user
     deletes the collection first, which removes the file without reading it).
-- **Exception mapping.** SQLCipher 4.12 raises `DatabaseError("file is not a database")` for a wrong
-  or missing key, but `MemoryError` for a write with a wrong key and for `PRAGMA integrity_check` on
-  a corrupted keyed file (measured, section 9.5). Open and verify therefore map **every** exception
-  to the fail-closed category and never let a later call recreate the file.
+  - "Incompatible" includes a key that is valid but meets a SQLCipher file format or KDF version the
+    installed build cannot read.
+- **Exception mapping (narrow, diagnostics kept).** SQLCipher 4.12 raises
+  `DatabaseError("file is not a database")` for a wrong or missing key. It raises `MemoryError` for a
+  write with a wrong key, and for `PRAGMA integrity_check` on a corrupted keyed file (measured,
+  section 9.5). The store therefore:
+  - **Catches the SQLite/SQLCipher `DatabaseError` family only.** It maps these from open, verify,
+    read and write calls to the section 6 categories. The original is chained (`raise … from exc`),
+    so its type and traceback survive.
+  - **Treats `MemoryError` as a key or corruption failure only when both hold:**
+    1. it was raised by a SQLCipher statement on a keyed connection; and
+    2. a classification probe on a fresh connection confirms a key or HMAC failure. The probe is
+       `PRAGMA cipher_integrity_check` with the configured key, or a key-check read that raises
+       `DatabaseError`.
+
+    Otherwise the original `MemoryError` propagates unchanged, or as `index_resource_exhausted`
+    from the cache path (section 5.1, item 6). The file is not marked unreadable.
+  - **Never maps a `MemoryError` from NumPy, the cache or other non-SQLCipher code** to a key or
+    corruption category. There is no blanket `except Exception` and no `except MemoryError: pass`.
+  - **Logs the category, the exception class name and the SQLite extended error code only.** Never
+    the path, key, SQL with values, or row content. SQLCipher's own stderr lines are checked in
+    SEC-2 S1 (section 9.5).
+  - **Never lets a failed open lead a later call to create, overwrite or delete the file.**
+  - **Tests (SEC-2 S1):**
+    - a wrong-key write is classified as key mismatch;
+    - an `integrity_check` on a corrupt keyed file is classified as corruption;
+    - an injected `MemoryError` from the NumPy load, and one from a SQLCipher call on a healthy
+      file, both propagate as resource failures, never as key or corruption failures.
 - **Plaintext exposure (measured).** With a key, the main file, `-wal`, `-shm` and rollback `-journal`
   contained neither the text canary nor the vector bytes, while open and after close. A backup from
   a keyed database to an unkeyed one is refused by SQLCipher. The locked build has
   `TEMP_STORE=2` (temporary tables in memory unless a pragma overrides it); S1 asserts
   `temp_store` is not `FILE`.
-- **Metadata and vectors** are in the same encrypted file; no sidecar or index file exists.
-- **Synthetic and local use.** Offline evaluations, benchmarks and unkeyed local development stay
-  unencrypted, as existing policy allows for every C2 store.
-- **Open question (owner).** Policy today encrypts C2 stores only when a key is configured. Requiring
-  a key for any non-local deployment is a DEP-1 decision, not part of this ADR.
-- **ADR 0021 disposition.** The waiver stays in force until S4 has shipped and its encryption tests
+- **Metadata and vectors** are in the same encrypted file; no sidecar or index file exists. Memory
+  is not encrypted (section 5.1).
+- **Confidential production persistence requires a valid key (owner decision, 2026-12-12).**
+  Missing, wrong, unavailable or incompatible keys fail closed, with no plaintext fallback.
+  - **What counts as confidential production.** No setting names a deployment profile today; the
+    settings have `API_AUTH_MODE` (`local` or `oidc`) and `LOCAL_ONLY_MODE`. Until DEP-1 (#159)
+    defines an explicit profile, `API_AUTH_MODE=oidc` is treated as confidential production: it is
+    the only mode that serves users other than the local operator. The owner confirms this proxy,
+    or names the setting DEP-1 introduces (section 15).
+  - **Local and synthetic use.** `API_AUTH_MODE=local`, offline evaluations, benchmarks and tests
+    may run unkeyed, as existing policy allows. Tests run keyed and unkeyed by parameter.
+  - **Enforcement, three layers:**
+    1. **Settings, at startup** (`config/settings.py`, SEC-2 S2). In confidential production, a
+       missing or invalid `APP_ENCRYPTION_KEY` fails startup with a message naming the variable,
+       never a value. The key is already validated there as exactly 32 bytes of hex. This refuses
+       the whole API, so it also covers `app.db` and `content.db`. That is a product-wide change,
+       and the owner confirms it before SEC-2 S2 lands.
+    2. **The store selector** (SEC-2 S2) passes `encryption_required`. Without a key,
+       `SqliteDocumentStore` refuses to construct (`index_key_required`) and creates no file.
+    3. **The file itself.** A keyed open of a plaintext file and an unkeyed open of an encrypted
+       file both fail (section 9.5). An index written before a key was added, or after the key was
+       removed, therefore fails closed as `index_key_mismatch`; it is never served or rewritten.
+  - **Configuration drift detection:**
+    - at startup, layer 1 refuses a drifted configuration;
+    - at open, layer 3 refuses a drifted file;
+    - at runtime, the existing `service.started` telemetry already reports `sqlite_encrypted`
+      (`apps/api/main.py`), and SEC-2 S2 adds a `document_index_encrypted` boolean to the same
+      allowlisted event;
+    - before any public deployment, DEP-1 verifies the production configuration: key present, both
+      booleans `true`, and a canary scan of a freshly created index. SEC-2 does not deploy anything.
+  - **Key handling is unchanged.** The key is read once by settings and held as bytes. It is passed
+    to `encrypted_sqlite.connect` and never appears in logs, telemetry, audit, error messages or
+    `repr`. SEC-2 adds no KDF, rotation tool or new secret store. Rotation means re-upload, or a
+    later decision.
+- **Verification kept in scope** (SEC-2 S1, and again in SEC-2 S4 on the default path):
+  - encryption of the main file;
+  - `-wal`, `-shm` and rollback journal canary scans;
+  - temporary files: `temp_store` is not `FILE`, plus a scan of `SQLITE_TMPDIR` during a large
+    replacement;
+  - wrong, missing and incompatible key;
+  - backup and restore: a keyed copy restores with the same key and fails closed with another;
+  - restart;
+  - corruption: flipped page, truncation, bad BLOB;
+  - vectors **and** metadata both absent from the plaintext scans;
+  - key handling: canary key bytes absent from logs, telemetry and exception text.
+- **ADR 0021 disposition.** The waiver stays in force until SEC-2 S4 has shipped and its encryption tests
   pass; then ADR 0021 is marked Superseded by ADR 0027 and the documents in its revisit list are
-  updated. If S4 cannot land before 2027-01-31, the owner decides on an extension; this contract
-  does not extend it.
+  updated. ADR 0021 is not edited before then. If SEC-2 S4 cannot land before 2027-01-31, the owner
+  decides on an extension; this contract neither extends nor retires the waiver.
 
 ## 9. Measured evidence (S0, 2026-12-11)
 
@@ -299,8 +670,12 @@ matches the 8.5 and 9.7 ms in `docs/operations/benchmarks.md`, so the Chroma sid
   | Dense retrieval | 8.0× |
   | Hybrid retrieval, the production default | **1.45×** |
 
+- **Status of these figures (owner-accepted interpretation, 2026-12-12).** They are prototype
+  measurements on one machine, not production claims. Release notes, documentation and pull
+  requests may quote them only as S0 prototype figures. Product claims wait for the repository
+  procedure in section 10.
 - **Why hybrid gains least.** It is dominated by the unchanged in-process BM25 stage.
-- **Conclusion.** "25 times faster" is **not supported** and must not be used.
+- **Conclusion.** "25 times faster" is **not supported** and must never be used.
 - **What is supported.** At the 5,000-chunk limit the exact backend is:
   - faster at every measured boundary;
   - about 37× faster to rebuild;
@@ -383,6 +758,10 @@ All tests used a synthetic text canary and distinctive float32 bytes.
   1,693-chunk configurations. The 5,000-chunk results ran with only short (under 5 s) unrelated
   commands alongside.
 - **Indicative only.** These are not a CI gate. `docs/operations/benchmarks.md` rules apply.
+- **Preserved.** The prototype, benchmark and probe scripts and their raw JSON results are in
+  [`evidence/local-exact-document-index-s0/`](evidence/local-exact-document-index-s0/README.md),
+  with the commands used. They are not rerun unless a discrepancy needs resolving. The tolerance
+  check in section 7 (2026-12-12) is the only measurement added since.
 
 ## 10. Performance acceptance thresholds (fixed before implementation)
 
@@ -407,10 +786,43 @@ These thresholds are fixed now, before S1 exists, and are judged in S1 and again
 | P8 | 8 threads × 40 queries | No errors; per-call p95 ≤ 25 ms; throughput ≥ 2 × Chroma S0 | 8.2 / 7.9 ms; 1,081 / 1,080 q/s against 133 |
 | P9 | Peak working-set increase, one open index | ≤ Chroma S0 at the same size (82.8 MB at 384-d, 104.7 MB at 1,024-d) | 27.2 / 36.2 MB |
 | P10 | End-to-end interactive budget | No request class exceeds the 2 s compute budget in `docs/operations/request-budgets.md` because of the index | holds |
+| P11 | Cache ceiling (C1) | Accounted bytes never exceed `DOCUMENT_INDEX_CACHE_MAX_MB` (a test, not a benchmark) | not built |
+| P12 | Many open indexes (C2) | Peak working-set increase at 1, 8 and 32 maximum-size indexes ≤ the configured ceiling + the single-index P9 figure | not built |
+| P13 | Concurrency with replacement (C4–C6) | No errors; no mixed-generation or uncommitted-generation result; query p95 ≤ 25 ms outside the replacement's own lock wait | not built |
 
-- **Cache.** P1 to P4 assume the in-memory matrix cache of section 5. Without it, every query
-  pays the uncached read (61 / 177 ms), which fails P1 to P3. The cache is therefore a
-  requirement, not an optimisation.
+- **Cache.** P1 to P4 assume the in-memory cache of section 5.1. Without it, every query pays
+  the uncached read (61 / 177 ms), which fails P1 to P3. The cache is therefore a requirement, not
+  an optimisation. Eviction churn (C3) is reported, not gated: by design, a churned call costs
+  about the uncached figure.
+
+**Repository benchmark procedure (built in SEC-2 S3, required before the SEC-2 S4 cutover).**
+
+- **Command.** A new `document_index` group in the existing runner:
+  `python -m scripts.run_benchmarks --only document_index`. It produces the existing report format,
+  and its results table goes into `docs/operations/benchmarks.md`. It replaces the prototype
+  scripts as the reproduction path, and it is never a CI gate.
+- **Cases.**
+  - Parameters: backend (`chroma` until SEC-2 S5, `sqlite`, `sqlite` keyed); 384-d and 1,024-d;
+    169, 1,693 and 5,000 chunks.
+  - Boundaries: every section 9.2 boundary.
+  - The cache cases C2–C4.
+  - Every report records machine, OS, CPU, Python, NumPy, SQLite and SQLCipher versions, and the
+    seed.
+- **Coverage required before any performance statement in a release:**
+  - **Platforms:** Windows and Linux.
+  - **Python versions:** 3.12 (the images) and 3.14.
+  - **Persistence:** keyed and unkeyed.
+  - **Realistic workload:**
+    - the real `all-MiniLM-L6-v2` embedder over the committed evaluation PDFs;
+    - synthetic text at the 5,000-chunk maximum.
+
+    The model runs locally; it may need a one-time model download, but it makes no paid call.
+  - **Concurrency:** 8 threads, and 2 processes on one host.
+- **Linux figures.** This machine has no local Docker, so the owner chooses where the Linux figures
+  come from (section 15). The options are a manually dispatched workflow or another Linux machine.
+- **Claims.** Speed-ups are quoted only at matched boundaries, from this procedure, with the table
+  they come from. The S0 prototype figures (store query about 8.7×, dense about 8×, hybrid about
+  1.45×) stay labelled as prototype figures. "25×" is never used.
 - **FAISS fallback trigger.** If P1 to P4 or P8 fail at the supported maximum after the design's own
   measures (cache, write-time normalisation), S1 or S3 stops. The FAISS in-memory fallback then goes
   to the owner with the failing figures.
@@ -422,8 +834,9 @@ These thresholds are fixed now, before S1 exists, and are judged in S1 and again
 
 ## 11. Existing Chroma workspaces (cutover)
 
-**Decision (owner-approved in principle): fail closed, explicit re-upload, no export tool.** The
-facts below were checked against the code on 2026-12-11 and should be confirmed before S4.
+**Decision (owner-approved 2026-12-12): fail closed, explicit re-upload, no export tool, additive
+`requires_reupload` status.** The facts below were checked against the code on 2026-12-11; SEC-2 S4
+confirms them again against the code it changes.
 
 **Retention, as implemented.**
 
@@ -455,17 +868,17 @@ longer has the files, the documents become unsearchable. Answers already given s
 conversation history (`content.db`), which is untouched. The same holds for an MCP operator whose
 source PDFs are gone. This is the accepted cost of the decision and must be stated in release notes.
 
-**Detection (S4).** A collection is legacy when **either**:
+**Detection (SEC-2 S4).** A collection is legacy when **either**:
 
 - its recorded `index_backend` is `chroma`; or
 - the workspace has a `vectorstore/` directory containing `chroma.sqlite3` and no `docindex/` index.
 
 Detection reads names and file existence only. It never imports chromadb or reads the files.
 
-**Behaviour (S4).**
+**Behaviour (SEC-2 S4).**
 
 - **API rehydration.** A legacy collection row is **kept**, marked `requires_reupload`, and not
-  rehydrated. Today a failed reopen deletes the row with only a warning log (silent loss); S4 removes
+  rehydrated. Today a failed reopen deletes the row with only a warning log (silent loss); SEC-2 S4 removes
   that path for the legacy case.
 - **API surface.** The collection resource gains an additive status (`ready` or
   `requires_reupload`). The OpenAPI compatibility check must classify the change as additive.
@@ -480,6 +893,43 @@ Detection reads names and file existence only. It never imports chromadb or read
   never starts with document search silently disabled.
 - **Never claimed.** No log, API field or audit event says "migrated". The audit vocabulary gains no
   migration event.
+- **Consistent across surfaces (approved 2026-12-12).**
+
+  | Surface | Detects legacy state | What the user or operator sees | Model call |
+  |---|---|---|---|
+  | API | Row recorded as `chroma`, or a legacy directory | Status `requires_reupload`; refusal code `legacy_index_requires_reupload` and the message above | None |
+  | Web UI | API status | The same message, with the existing upload control | None |
+  | Streamlit | Legacy directory | The same message; the directory is not opened | None |
+  | MCP | `MCP_VECTORSTORE_DIR` set | Startup fails with a message naming `MCP_DOCUMENT_INDEX_PATH` | n/a (MCP makes no model calls) |
+
+  "No model call" is shown by tests in which a scripted provider records zero calls. The same holds
+  for every `index_*` failure category (section 6): when document evidence is unavailable, no model
+  is called.
+
+**Release note (owner-approved wording, 2026-12-12).**
+
+> This release changes the document indexing backend. Existing workspaces using the previous
+> document index may require their source documents to be uploaded again. Conversation history and
+> unaffected workspace data are preserved. Because original uploaded PDFs are not retained by the
+> server, document search cannot be restored for affected workspaces if the original files are no
+> longer available.
+
+Checked against the behaviour this contract specifies; SEC-2 S4 re-checks it against the code:
+
+| Sentence | Behaviour it relies on | Holds? |
+|---|---|---|
+| "changes the document indexing backend" | SEC-2 S4 default `sqlite`; SEC-2 S5 removes Chroma | Yes |
+| "may require their source documents to be uploaded again" | Only workspaces with a legacy collection are marked `requires_reupload`; others are unaffected | Yes |
+| "Conversation history and unaffected workspace data are preserved" | `app.db`, `content.db`, `metadata.db` and uploads untouched; legacy collection rows kept; nothing deleted at cutover | Yes |
+| "original uploaded PDFs are not retained by the server" | PDF payload is held in memory during the request only | Yes (today's code; SEC-2 S4 re-checks) |
+| "cannot be restored … if the original files are no longer available" | No export, no migration; the legacy directory is never read by the new code | Yes. A rollback could read the retained directory again, but rollback is not a recovery route for users (below) |
+
+Two gaps for the owner (section 15); the approved wording is not changed:
+
+- **MCP operators** are not covered by "workspaces". A separate operator line is proposed: "MCP
+  operators: `MCP_VECTORSTORE_DIR` is no longer read. Rebuild the index from the source PDFs and
+  set `MCP_DOCUMENT_INDEX_PATH`."
+- **Streamlit** sessions do not survive a restart today, so no Streamlit line is needed.
 
 **Preservation and deletion.**
 
@@ -500,107 +950,222 @@ Detection reads names and file existence only. It never imports chromadb or read
 - A revert also restores orjson and a failing `security` check.
 - Rollback is therefore an emergency measure. It needs owner approval, and the release notes must
   say it repeats the re-upload.
+- **Rollback is not permission to bypass the security check.**
+  - A revert pull request brings back chromadb and orjson, so the required `security` check fails.
+  - Under ruleset 29259389 it cannot merge without a new advisory ignore or the admin bypass. This
+    contract permits neither, and a rollback does not change that.
+  - The supported responses to a defect after cutover are:
+    1. **Roll forward** with a fix (preferred).
+    2. **Before SEC-2 S5 is merged:** set `DOCUMENT_INDEX_BACKEND=chroma` in SEC-2 S4's own
+       release, where Chroma is still installed. This happens inside the stacked series, so it never
+       reaches `main` alone.
+  - Redeploying an older, already built artifact is outside this contract. It would knowingly
+    re-accept the orjson exposure and needs a separate, explicit owner risk decision. Nothing here
+    pre-approves it.
 
 ## 12. Slices
 
-The slices form one stacked branch series from `main`. Each slice is a separately reviewable pull
-request into the previous slice's branch. The series reaches `main` in **one** merge at the top,
-because `security` is required and strict and stays red until S5 removes chromadb. No slice is
-merged to `main` on its own, and the admin bypass is not used.
+The slices form one stacked branch series. Each slice is a separately reviewable pull request into
+the previous slice's branch. The series reaches `main` in **one** merge at the top, because
+`security` is required and strict, and stays red until SEC-2 S5 removes chromadb. No slice is merged
+to `main` on its own, and the admin bypass is not used.
+
+### Security integration order and branch strategy (approved in principle, 2026-12-12)
+
+1. **#246** (dependency updates). It contains #244 by ancestry, so #244 is never merged separately.
+2. **#248** (hardening H1–H3) is rebased onto #246's branch. Its tracing protections land with it.
+3. **SEC-2 S1 → S5**, each stacked on the one before. S1 is based on the rebased #248 head.
+4. **One integration pull request** from the SEC-2 S5 head into `main`. This is the only merge of
+   the series, and only the owner merges it.
+5. **#247** after that merge, rebased onto the new `main`.
+
+```text
+main ─┬─ #246 (⊃ #244) ─ #248 ─ SEC-2 S1 ─ S2 ─ S3 ─ S4 ─ S5 ══▶ integration PR → main
+      └─ (after merge) #247 rebased on main
+```
+
+- Rebases are done by pushing to the existing pull-request branches, with approval for each push.
+  Each pull request's base is changed to the branch below it. No branch is force-pushed over
+  someone else's commits without saying so in the pull request.
+
+**#248 threat-model findings: what becomes obsolete and why.**
+
+- **H1, the Chroma lock-down, becomes obsolete.** H1 protects against environment variables,
+  `.env` and secrets files redirecting `chromadb`'s pydantic settings to its HTTP client. That
+  client is both the `orjson` path and a network path. H1 also enforces the premise behind the four
+  chromadb `pip-audit` ignores: that only the embedded client is used. After SEC-2 S5:
+  - chromadb is not installed;
+  - those settings, that client and `orjson` no longer exist;
+  - the four ignores are removed.
+
+  The threat no longer has a component to act on. The replacement store has no
+  environment-driven client configuration and no network code. Its path is derived server-side,
+  and it opens local files through stdlib `sqlite3` or `sqlcipher3`. SEC-2 S5 therefore deletes
+  H1's code and tests together with chromadb, never before. The threat-model row for the Chroma
+  store is replaced by one for the SQLite index:
+  - a local file at a server-derived path;
+  - SQLCipher when keyed, with the key mandatory in confidential production;
+  - MCP read-only;
+  - memory not encrypted.
+- **Guard against reintroduction.** A test asserts that `chromadb` cannot be imported in the API
+  environment, so the obsolete guard is not silently needed again.
+- **H2** is H1's tests, and goes with it.
+- **H3, the LangSmith and LangChain tracing guard (`config/tracing_guard.py`), stays,** with all its
+  tests. It is unrelated to the vector store. The D4 in-process overrides stay recorded as a trust
+  boundary; universal prevention is not claimed.
+- **#248's documentation changes** to `local-containers.md` and `offline-tooling.md` keep their
+  tracing parts. Their Chroma parts are removed in SEC-2 S5.
+
+**What the integration pull request must demonstrate.**
+
+1. **Neither lock contains chromadb or orjson.** `requirements.lock` and
+   `requirements-streamlit.lock` both contain neither, shown by a search and by a
+   `pip install --dry-run --report` resolution in clean virtual environments: Python 3.12 and 3.14,
+   Linux and Windows.
+2. **Clean resolution.** `pip check` passes, and a hash-pinned install of each lock succeeds.
+3. **All checks green.** Every required check passes on the series head, `security` included. Any
+   rerun is stated, with its reason.
+4. **No new suppressions.** The diff adds nothing to:
+   - the `--ignore-vuln` entries in `.github/workflows/ci.yml`;
+   - `.trivyignore`;
+   - license-policy exceptions;
+   - product-code `noqa` or `type: ignore` comments.
+
+   Only removals appear.
+5. **No new vulnerabilities.**
+   - `pip-audit --strict` on `requirements.lock` is clean.
+   - Trivy on the api and web images is clean.
+   - The Streamlit lock's audit result is reported. It stays outside the gate by documented policy;
+     its Pillow advisories are tracked separately.
+6. **Ignores removed only when the package is absent.** The four chromadb IDs are removed in the
+   same commit that removes chromadb from the lock, and a check shows the package is absent from
+   both locks.
+7. **Requirements preserved.**
+   - The only change to `requirements.txt` is the chromadb removal, plus #246's reviewed changes.
+   - Every transitive package removed is listed, with the reason (chromadb's own dependency tree).
+   - An import smoke test of the API, MCP and Streamlit entry points passes.
+8. **Behaviour preserved.**
+   - `evals/v1` passes, unchanged or with an owner-approved baseline diff.
+   - The OpenAPI check reports only additive changes.
+   - The contract and parity suites pass on Windows and Linux.
+
+The integration pull request is not merged by an agent.
 
 Estimates are engineering days for implementation and local verification. CI and review rounds come
 on top: allow about one review day per slice.
 
-### S0: architecture and contract (this document)
+### SEC-2 S0: architecture and contract (this document)
 
-- **Scope:** ADR 0027 (Proposed), this contract, the reproduced benchmark, the tracking issue.
-- **Files:** `docs/adr/0027-…`, this file, two index rows.
+- **Scope:** ADR 0027 (Proposed), this contract, the reproduced benchmark and its preserved
+  evidence, the tracking issue.
+- **Files:** `docs/adr/0027-…`, this file, `evidence/local-exact-document-index-s0/`, index rows.
 - **Acceptance:** owner approval of the ADR and of the decisions in section 15.
-- **Effort:** done (about 1 day).
+- **Effort:** done (about 1.5 days including revision 2).
 - **Rollback:** discard the branch.
 
-### S1: the store
+### SEC-2 S1: the store and the vector cache
 
 - **Scope:**
-  - `src/documents/sqlite_index.py` (`SqliteDocumentStore`), implementing sections 2–6 and 8.
+  - `src/documents/sqlite_index.py` (`SqliteDocumentStore` and `VectorCache`), implementing
+    sections 2–6 and 8, the cache of section 5.1, retirement and `index_id`.
   - A backend-neutral `src/documents/index_types.py` (`RetrievedChunk`, `metadata_matches`,
-    `page_span`), re-exported from the old module so nothing else changes yet.
-- **Interfaces:** the existing `DocumentIndex` port and the extra methods in section 1. No caller
-  changes.
-- **Depends on:** S0 approval.
+    `page_span`, `IndexGenerationChanged`), re-exported from the old module so nothing else
+    changes yet.
+- **Interfaces:** the existing `DocumentIndex` port, the extra methods in section 1, and the new
+  `current_generation()` / `expected_generation=`. No caller changes yet.
+- **Depends on:** formal S0 approval, and the rebased #248 head (section 12, integration order).
 - **Acceptance:**
   - R10: the contract test passes unchanged, with `sqlite` and `sqlite-keyed` added to its
     parameters.
-  - R1–R3 unit tests against the float64 reference.
-  - Section 8 encryption tests: create, reopen, restart, wrong key, missing key, keyed-on-plaintext,
-    no file recreated after any failure.
-  - Canary scans of the main file, `-wal`, `-shm` and journal.
+  - R1–R3 unit tests against the float64 reference; the store-level deterministic cases of
+    section 7.
+  - Section 8: encryption tests, `MemoryError` classification tests, canary scans of the main
+    file, `-wal`, `-shm`, journal and temporary files; key-handling canaries.
   - Corruption tests: a flipped page, a truncated file, a bad BLOB length, a NaN vector, a wrong
     `format_version`, `scope`, model or dimensions; each fails closed.
+  - Cache tests: C1 (ceiling), isolation, invalidation table, conditional insert, `COMMIT`
+    fault, retirement in-process and from a second process, recreated file.
   - Lock-registry and live-reader tests.
-  - The S1 benchmark run against section 10.
-- **Negative controls:** the section 7 list items that apply to the store; each mutation is shown
-  to fail a test.
-- **Effort:** 2.5–3 days.
-- **Review checkpoint:** code review of the store and its tests; benchmark table versus section 10.
+  - The S1 benchmark run against section 10, including C2–C4 (P11–P13).
+- **Negative controls:** the section 7 items that apply to the store; each mutation is shown to
+  fail a named test.
+- **Effort:** 3.5–4.5 days (was 2.5–3; the cache, retirement and exception classification add
+  about 1–1.5).
+- **Review checkpoint:** section 16 (inspectable evidence, a separate technical review pass,
+  owner decision on proceeding).
 - **Rollback:** the module is unused by callers; delete it.
 
-### S2: callers and configuration
+### SEC-2 S2: callers, configuration and key enforcement
 
 - **Scope:**
-  - `DOCUMENT_INDEX_BACKEND` gains `sqlite`, which stays non-default until S4.
-  - The six direct constructions go through one selector.
+  - `DOCUMENT_INDEX_BACKEND` gains `sqlite`, which stays non-default until SEC-2 S4.
+  - The six direct constructions go through one selector, which passes `encryption_required`.
   - `RetrievalFilter.chroma_where` becomes `index_where`.
+  - `DocumentRetriever` gains the generation check of section 5.1, item 9 (no ranking change).
   - `CHROMA_PERSIST_DIR` becomes `DOCUMENT_INDEX_DIR`; MCP gets `MCP_DOCUMENT_INDEX_PATH` with a
     read-only open.
+  - `DOCUMENT_INDEX_CACHE_MAX_MB` with its validated range.
+  - The confidential-production key requirement at startup (section 8, layer 1), after the owner
+    confirms its product-wide effect; the `document_index_encrypted` telemetry boolean.
   - The evaluation environment and benchmarks take the backend as a parameter.
 - **Files:**
-  - `config/settings.py`, `packages/retrieval/service.py`, `apps/api/rehydration.py`,
-    `apps/api/feature_routes.py`;
+  - `config/settings.py`, `packages/retrieval/service.py`, `apps/api/main.py`,
+    `apps/api/rehydration.py`, `apps/api/feature_routes.py`;
   - `apps/mcp/config.py`, `apps/mcp/server.py`;
   - `src/ui/upload_panel.py`, `src/documents/retriever.py`, `packages/connectors/ports.py`;
+  - `packages/observability/` allowlist and its tests;
   - `packages/evaluation/environment.py`, `scripts/mcp_tool_eval.py`, `scripts/run_benchmarks.py`;
   - docs and `tests/test_runtime_configuration.py`.
-- **Depends on:** S1.
+- **Depends on:** SEC-2 S1.
 - **Acceptance:**
   - Every caller works on `chroma`, `sqlite` and `pgvector`.
-  - An unknown backend value fails closed.
-  - An old variable name fails closed with a message.
+  - An unknown backend value, an out-of-range cache ceiling, and an old variable name each fail
+    closed with a message.
+  - Confidential production without a valid key fails startup; local mode without a key starts.
   - The MCP read-only open cannot write: a write attempt fails, and so does a hot journal.
+  - The hybrid generation check: an injected replacement between the dense and lexical calls
+    yields one retry and then no evidence, never a mixed result.
 - **Negative controls:** an unknown backend; a path outside the workspace; MCP pointed at a
-  directory instead of a file.
-- **Effort:** 1–1.5 days.
+  directory instead of a file; the startup key check removed (a test fails).
+- **Effort:** 1.5–2 days (was 1–1.5).
 - **Rollback:** the backend value `chroma` still works.
 
-### S3: parity and quality evidence
+### SEC-2 S3: parity, quality and benchmark evidence
 
 - **Scope:**
-  - Run the section 7 gates on both backends.
-  - Add `precision@k` reporting (report-only).
-  - Run `evals/v1` and the benchmarks on both backends.
-  - Commit the parity tests and negative controls.
+  - Run the section 7 gates on both backends, including the precision safeguard.
+  - Add `precision@k` reporting per case and in aggregate.
+  - Run `evals/v1` on both backends.
+  - Build the repository benchmark procedure (section 10) and run it on Windows and Linux,
+    Python 3.12 and 3.14, keyed and unkeyed, with the realistic workload and concurrency.
+  - Commit the parity tests, the remaining deterministic cases and all negative controls.
   - Prepare any `evals/v1` baseline change with a per-case diff and reason, for owner approval.
-- **Files:** `tests/` (parity and negative controls), `packages/evaluation/retrieval.py`
-  (precision reporting only), `docs/operations/benchmarks.md` (new table), and possibly
+- **Files:** `tests/` (parity, deterministic cases, negative controls),
+  `packages/evaluation/retrieval.py` (precision reporting only), `scripts/run_benchmarks.py`
+  (`document_index` group), `docs/operations/benchmarks.md` (new table), and possibly
   `evals/v1/baseline.json` (approval required).
-- **Depends on:** S2.
-- **Acceptance:** R1–R10 hold; section 10 thresholds hold; the `check_all --full` gate is green
-  apart from `security`.
+- **Depends on:** SEC-2 S2.
+- **Acceptance:** R1–R10 and the precision safeguard hold; section 10 thresholds hold on every
+  covered platform; the `check_all --full` gate is green apart from `security`.
 - **Negative controls:** section 7, all items.
-- **Effort:** 1–1.5 days.
-- **Review checkpoint:** **owner review of the parity report and of any baseline change.** If any
-  performance threshold fails, stop here and bring the FAISS fallback decision to the owner.
+- **Effort:** 1.5–2 days (was 1–1.5), plus the Linux run wherever the owner decides.
+- **Review checkpoint:** **mandatory owner checkpoint** (section 16): the parity report, the
+  precision report with every exact correction, the benchmark tables and any baseline change. If
+  any performance threshold fails, stop here and bring the FAISS fallback decision to the owner.
+  SEC-2 S4 does not start without the owner's recorded approval on the S3 pull request.
 - **Rollback:** none needed; nothing user-facing has changed.
 
-### S4: cutover
+### SEC-2 S4: cutover
 
 - **Scope:**
   - Default `DOCUMENT_INDEX_BACKEND=sqlite`.
   - Section 11 detection and behaviour: API status field, refusal, UI message, Streamlit and MCP
-    messages.
-  - File deletion on collection delete.
-  - Docs: data classification, threat model, `responsible-ai.md`, operations, release note.
-  - ADR 0021 marked Superseded, only once the encryption tests pass.
+    messages, consistent across surfaces, no model call.
+  - File deletion on collection delete, after retirement.
+  - The release note (section 11), re-checked against the code.
+  - Docs: data classification, threat model (Chroma row replaced, memory exposure stated),
+    `responsible-ai.md`, operations, release note.
+  - ADR 0021 marked Superseded, only once the encryption tests pass on the default path.
 - **Files:**
   - `config/settings.py`, `apps/api/repository.py`, `apps/api/models.py`, `apps/api/routes.py` or
     `feature_routes.py`;
@@ -609,44 +1174,52 @@ on top: allow about one review day per slice.
   - `docs/governance/data-classification.md`, `docs/security/threat-model.md`,
     `docs/governance/responsible-ai.md`, `docs/adr/0021-…` (status line only),
     `docs/architecture/definition-of-done.md` (#16 row), operations docs.
-- **Depends on:** S3 and owner review.
+- **Depends on:** SEC-2 S3 and the owner's recorded approval.
 - **Acceptance:**
   - Restart, rehydration, deletion and expiry tests pass on the new default.
   - A legacy collection is never dropped silently, never reported as migrated, and its directory
     is never read.
   - The OpenAPI check reports the change as additive.
-  - The web unit and mocked browser tests cover the message.
-  - Keyed deployments create encrypted indexes; the canary scan passes.
+  - The web unit and mocked browser tests cover the message; scripted-provider tests show zero
+    model calls on every surface.
+  - Keyed deployments create encrypted indexes; the canary scan passes; confidential production
+    without a key does not start.
 - **Negative controls:**
   - a legacy row with a deleted `vectorstore/` directory is still marked legacy;
   - a legacy directory with no row is never opened;
   - a keyed restart with the key removed fails closed and keeps the file.
 - **Effort:** 1.5–2 days, including the small web change.
-- **Rollback:** set `DOCUMENT_INDEX_BACKEND=chroma` (still installed at this point).
+- **Rollback:** set `DOCUMENT_INDEX_BACKEND=chroma` (still installed at this point; section 11).
 
-### S5: dependency removal and integration
+### SEC-2 S5: dependency removal and integration
 
 - **Scope:**
   - Remove chromadb from `requirements.txt` and both locks; delete `src/documents/vector_store.py`
     and the Chroma test parameters.
   - Remove the four chromadb `--ignore-vuln` entries and the Chroma-only environment settings.
-  - Drop the obsolete H1 code from #248 if it has merged by then (otherwise it never lands).
+  - Remove #248's H1 code and tests (obsolete, section 12); keep H3 and its tests; add the
+    "chromadb is not importable" test.
   - `chroma` as a backend value fails closed with a message.
+  - Open the integration pull request with the demonstrations listed in section 12.
 - **Files:**
   - `requirements*.txt`, `requirements.lock`, `requirements-streamlit.lock`;
   - `.github/workflows/ci.yml` (ignores only), `Dockerfile.api`, `Dockerfile.streamlit`,
     `compose.yaml`;
-  - `src/documents/vector_store.py` (deleted), tests and docs.
-- **Depends on:** S4.
-- **Acceptance:** section 13 checks pass, and every required check is green on the series head.
+  - `src/documents/vector_store.py` (deleted), the H1 module and tests, other tests and docs.
+- **Depends on:** SEC-2 S4.
+- **Acceptance:** section 13 checks and the section 12 integration demonstrations pass, and every
+  required check is green on the series head.
 - **Negative controls:** `pip-audit` on the pre-S5 lock still fails on orjson, which shows the green
   result is earned.
-- **Effort:** 0.5–1 day.
-- **Rollback:** revert the integration merge (section 11, rollback consequences).
+- **Effort:** 1–1.5 days (was 0.5–1; the rebases and the demonstrations).
+- **Rollback:** before merge, drop the slice; after merge, section 11 (rollback consequences).
 
-**Total:** about 7–9.5 engineering days plus review, against the 6–8 days estimated before S0. The
-increase covers the legacy-status API field, the encryption tests and the parity suite that S0 made
-explicit. Two calendar weeks is realistic only with prompt review at the S3 checkpoint.
+**Total:** about 9–12 engineering days plus review (was 7–9.5; 6–8 before S0). The increase is
+the vector cache and retirement design, the exception classification, the startup key check, the
+precision safeguard and deterministic cases, and the multi-platform benchmark procedure. With about
+one review day per slice and the mandatory S3 checkpoint, about three calendar weeks is realistic
+from formal S0 approval; less only if reviews are prompt and the Linux benchmark source is decided
+early.
 
 ## 13. Dependency removal and reproducibility
 
@@ -669,23 +1242,64 @@ explicit. Two calendar weeks is realistic only with prompt review at the S3 chec
 Linux and Windows, CPython 3.12 (images) and 3.14 (CI matrix and local). NumPy and `sqlcipher3`
 are already in both lockfiles and installed on every CI leg. macOS is not a supported target.
 
-## 15. Owner decisions required before S1
+## 15. Owner decisions
 
-1. **Approve ADR 0027 and this contract**, or return changes. S1 does not start without it.
-2. **Performance thresholds (section 10).** Confirm them, or set others, before S1's benchmark is
-   judged.
-3. **Parity tolerance (section 7).** Confirm 1e-6, the rank rule for near-ties, and that `precision@k`
-   is report-only.
-4. **Legacy workspaces (section 11).** Confirm:
-   - fail closed with the stated message;
-   - the additive `requires_reupload` status on the collection resource (an API change);
-   - deleting the legacy directory after the next successful upload into that workspace.
-5. **Release note wording** for users who no longer hold their PDFs.
-6. **Encryption posture.** Keep "SQLCipher when keyed", matching every other C2 store. Requiring a
-   key outside local mode is left to DEP-1 (#159). Confirm.
-7. **ADR 0021.** Confirm that the waiver lapses only after S4's encryption tests pass. If S4 will not
-   land by 2027-01-31, an extension is a separate owner decision.
-8. **Branch strategy.** Confirm the stacked series merged once at the top, and the order relative to
-   #246, #248 and #247 in the security integration plan.
-9. **Reviewers.** Name who reviews at the S1 and S3 checkpoints. The S3 parity report and any
-   `evals/v1` baseline change need the owner.
+**Decided at the S0 review (2026-12-12), recorded here:**
+
+- **Benchmark interpretation.** Store query about 8.7×, dense about 8×, hybrid about 1.45×, as
+  prototype figures only. Never 25×.
+- **Legacy workspaces.** Fail closed; the additive `requires_reupload` status; no export tool; the
+  release-note wording in section 11.
+- **Encryption.** A valid key is mandatory for confidential production persistence. Local and
+  synthetic use may stay unkeyed. ADR 0021 is unchanged until SEC-2 S4.
+- **Integration order.** #246 (with #244), #248, SEC-2 S1–S5, then #247. Approved in principle.
+- **Vector cache.** Required, with the design added before SEC-2 S1. Not PERF-1.
+
+**Still required before SEC-2 S1 starts:**
+
+1. **Formal approval of ADR 0027 and this contract** (revision 2), or changes returned. SEC-2 S1
+   does not start without it. ADR 0027 stays Proposed until then.
+2. **Performance thresholds P1–P13 (section 10).** Confirm them, or set others, before SEC-2 S1's
+   benchmark is judged.
+3. **Parity rules (section 7).** Confirm:
+   - τ = 1e-6, absolute, on cosine distance;
+   - the 2τ near-tie rank and top-k rule;
+   - the precision safeguard, with no numeric margin.
+4. **Vector cache ceiling (section 5.1).** Confirm the default of 256 MB, the 32–4,096 MB range,
+   and the uncached answer when admission fails.
+5. **Confidential-production signal (section 8).** Confirm `API_AUTH_MODE=oidc` as the proxy until
+   DEP-1 defines a profile. Confirm that the startup key check may refuse the whole API in that
+   mode, which also covers `app.db` and `content.db`. Or keep that check out of SEC-2 S2 and rely
+   on layers 2 and 3 until DEP-1.
+6. **MCP operator release-note line (section 11).** Approve the proposed line, or change it.
+7. **Linux benchmark source (section 10).** A manually dispatched workflow, or another Linux
+   machine.
+8. **ADR 0021 timing.** Confirm that the waiver lapses only after SEC-2 S4's encryption tests pass.
+   If SEC-2 S4 will not land by 2027-01-31, any extension is a separate owner decision.
+9. **Reviewers (section 16).** Name the independent human reviewer, if any, for the SEC-2 S1 and S3
+   checkpoints. The S3 checkpoint needs the owner in any case.
+10. **Residual deletion window (section 5.1, item 9).** Accept that a deletion during the answer's
+    model call does not recall evidence already retrieved, as for tabular results today. Or ask for
+    a stronger fence, which would be a separate design.
+
+## 16. Review ownership and evidence
+
+- **Approval stays with the owner.** No agent approves, merges or marks a checkpoint passed.
+- **At SEC-2 S1 and SEC-2 S3**, each pull request carries inspectable evidence:
+  - the diff;
+  - the exact commands run, with their pass, fail and skip counts;
+  - the benchmark JSON and table;
+  - a mutation log (each negative control → the test that failed);
+  - for S3, the parity and precision report;
+  - any known failure, flake or skipped check, stated as such.
+- **A separate technical review pass** is run on each of those pull requests:
+  - a review by a fresh agent session that did not write the code, with its findings posted to
+    the pull request and each one answered;
+  - it is labelled **AI review**.
+- **Independent human review** is labelled separately, by a reviewer the owner names.
+  - AI review never counts as human review or as approval.
+  - Where no human reviewer is named, the pull request says so.
+- **SEC-2 S3 is a mandatory owner checkpoint.** SEC-2 S4 starts only after the owner's recorded
+  approval on the S3 pull request.
+- **EVAL-2 S2b human reviewers** (the labelling study) are a separate group and are not drawn on
+  for SEC-2 reviews.

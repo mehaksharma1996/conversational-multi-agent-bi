@@ -1,7 +1,7 @@
 # ADR 0027: Replace ChromaDB with an exact-search SQLite document index
 
-- Status: Proposed (S0 of [#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250); awaiting owner approval, no implementation)
-- Date: 2026-12-11
+- Status: Proposed (SEC-2 S0 of [#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250), revision 2 after the owner's S0 review; awaiting formal approval, no implementation)
+- Date: 2026-12-11 (revised 2026-12-12)
 - Issue: [#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250) (security remediation dependency of
   [#243](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/243); part of
   [#131](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/131))
@@ -42,9 +42,12 @@
    transaction. A failure leaves the previous index readable and unchanged.
 4. **Encryption uses the existing path.** When `APP_ENCRYPTION_KEY` is set, the index is opened
    through `src/storage/encrypted_sqlite.connect` (SQLCipher), the same rule that already applies to
-   `app.db` and `content.db`. A missing, wrong or unexpected key fails closed. The code never falls
-   back from an encrypted index to plaintext, and never opens a plaintext index while a key is
-   configured.
+   `app.db` and `content.db`. A missing, wrong, unavailable or incompatible key fails closed. The
+   code never falls back from an encrypted index to plaintext, and never opens a plaintext index
+   while a key is configured. **Confidential production persistence requires a valid key** (owner
+   decision, 2026-12-12). Local and synthetic use may stay unkeyed where policy allows. The contract
+   names the enforcing components and how configuration drift is detected; DEP-1 verifies the
+   production configuration before any public deployment.
 5. **Existing Chroma indexes are not migrated.** A workspace whose recorded backend is `chroma`, or
    a `vectorstore/` directory from Chroma, is reported as needing a re-upload. Its row is kept and
    marked, not silently dropped. No export tool is built. Nothing is deleted at cutover; legacy
@@ -57,7 +60,14 @@
    one host (SQLite file locking and a generation check before every query) but is tuned only for
    one API process. Multi-host deployment remains the pgvector path. No distributed component is
    added.
-8. **Delivery.** The work lands in slices S1 to S5 on a stacked branch series. Because `security` is
+8. **A bounded, process-wide vector cache is part of the design.** Decoded vectors are cached in
+   memory under one configurable ceiling, keyed by index identity and generation. They are
+   invalidated on replacement, deletion and expiry, and never published for a failed transaction.
+   They never fall back to another workspace's data. The cache is derived state; SQLite stays the
+   source of truth. It holds no questions or answers and is not the PERF-1 semantic cache, which
+   stays parked. Encryption at rest does not extend to process memory.
+9. **Delivery.** The work lands in slices SEC-2 S1 to S5 on a stacked branch series, after #246 and
+   #248 and before #247. Because `security` is
    required and strict, the series reaches `main` in one merge whose head passes every required
    check, with chromadb and orjson absent from both lockfiles and no new advisory suppressions.
 
@@ -76,10 +86,16 @@
 
 - chromadb, orjson and their dependency tree leave both lockfiles. The four chromadb
   `--ignore-vuln` entries in CI are removed in the same merge because the package is gone.
-- PR #248's H1 (Chroma local-only settings) becomes obsolete and is not carried forward. Its H3
-  tracing guard stays.
+- PR #248's H1 (Chroma local-only settings) becomes obsolete when chromadb is removed, because the
+  settings and HTTP client it guards no longer exist. Its code and tests are removed in SEC-2 S5,
+  not before. Its H3 tracing guard and tests stay.
 - Users of an existing Chroma-backed workspace must re-upload their PDFs to search them again.
-  Conversations, tables, analyses and reports in that workspace are unaffected.
+  Conversations, tables, analyses and reports in that workspace are unaffected. The owner-approved
+  release note says so, and states that search cannot be restored without the original files.
+- Decrypted vectors are held in process memory while cached, as SQLCipher pages already are for
+  other stores. Memory-level controls belong to the deployment (DEP-1).
+- Performance claims come only from the repository benchmark procedure in the contract. The S0
+  figures are prototype measurements, and "25×" is not supported.
 - The ADR 0021 waiver can lapse once the new index is implemented, verified encrypted when keyed,
   and documented. Until then ADR 0021 stays in force unchanged.
 - The `evals/v1` retrieval cases and baseline are re-run on the new backend. A baseline changes
@@ -92,4 +108,6 @@
 - Before the integration merge: nothing reaches `main`; branches are abandoned.
 - After it: revert the merge. Indexes built by the new backend are not readable by Chroma, so those
   workspaces need a re-upload under the reverted release, the same policy in reverse. A revert also
-  brings back orjson and a red `security` check, so it is an emergency measure only.
+  brings back orjson and a red `security` check, so it is an emergency measure only. Rollback is
+  not permission to bypass that check: no advisory ignore and no admin bypass. Rolling forward is
+  the preferred response.
