@@ -55,6 +55,7 @@ from src.storage.query_executor import (
     execute_read_query,
 )
 from src.storage.sqlite_store import DEFAULT_TABLE_NAME, SQLiteStore, StoredTable
+from src.ui.plotly_charts import render_plotly_chart
 from src.utils.error_reporting import report_error
 
 LOGGER = logging.getLogger(__name__)
@@ -431,7 +432,7 @@ def _render_charts(chart_specs: list[ChartSpec]) -> None:
     for chart in chart_specs:
         st.write(chart.title)
         st.caption(chart.description)
-        st.plotly_chart(chart.figure, use_container_width=True)
+        render_plotly_chart(chart.figure)
         with st.expander("Chart metadata", expanded=False):
             st.json(chart.metadata)
 

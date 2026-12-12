@@ -314,6 +314,7 @@ jobs:
         run: >-
           python -m scripts.run_pytest --target tests/test_app.py
           --target tests/test_chat_panel.py --target tests/test_upload_panel.py
+          --target tests/test_streamlit_chart_serialization.py
 
   security:
     runs-on: ubuntu-latest

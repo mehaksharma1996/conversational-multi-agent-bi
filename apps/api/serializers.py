@@ -6,6 +6,7 @@ import json
 from typing import Any, cast
 
 import pandas as pd
+from plotly.graph_objects import Figure
 
 from apps.api.consent_notices import consent_in_force
 from apps.api.models import (
@@ -241,7 +242,7 @@ def analysis_response(record: AnalysisRecord) -> AnalysisResponse:
                 chart_type=chart.chart_type,
                 description=chart.description,
                 metadata=chart.metadata,
-                figure=json.loads(chart.figure.to_json()),
+                figure=_figure_payload(chart.figure),
                 alternative=(
                     ChartAlternativeResponse(
                         summary=chart.alternative.summary,
@@ -491,3 +492,16 @@ def _records(dataframe: pd.DataFrame) -> list[dict[str, Any]]:
     payload = dataframe.to_json(orient="records", date_format="iso")
     records: list[dict[str, Any]] = json.loads(payload)
     return records
+
+
+def _figure_payload(figure: Figure) -> dict[str, Any]:
+    """Serialize a chart with Plotly's standard-library JSON engine.
+
+    Plotly's default ``auto`` engine picks orjson when it is installed, and orjson 3.12.0 is
+    affected by unpatched serializer heap overflows (PYSEC-2026-4404, PYSEC-2026-4406) that
+    chart labels and values from uploaded datasets could reach. The ``json`` engine produces
+    the same parsed payload. This is interim hardening only: kaleido still calls orjson when
+    PDF reports render chart images, and the installed orjson stays vulnerable until patched.
+    """
+    payload: dict[str, Any] = json.loads(figure.to_json(engine="json"))
+    return payload
