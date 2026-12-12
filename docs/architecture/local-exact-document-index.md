@@ -822,7 +822,12 @@ These thresholds are fixed now, before S1 exists, and are judged in S1 and again
     The model runs locally; it may need a one-time model download, but it makes no paid call.
   - **Concurrency:** 8 threads, and 2 processes on one host.
 - **Linux figures.** This machine has no local Docker, so the owner chooses where the Linux figures
-  come from (section 15). The options are a manually dispatched workflow or another Linux machine.
+  come from (section 15). The options are:
+  - the existing CI `benchmarks` job (`ubuntu-latest`, Python 3.12, `continue-on-error`,
+    indicative only on shared runners), which runs the whole benchmark runner and so picks up the
+    new group;
+  - a manually dispatched workflow;
+  - another Linux machine.
 - **Claims.** Speed-ups are quoted only at matched boundaries, from this procedure, with the table
   they come from. The S0 prototype figures (store query about 8.7×, dense about 8×, hybrid about
   1.45×) stay labelled as prototype figures. "25×" is never used.
@@ -1275,8 +1280,8 @@ are already in both lockfiles and installed on every CI leg. macOS is not a supp
    mode, which also covers `app.db` and `content.db`. Or keep that check out of SEC-2 S2 and rely
    on layers 2 and 3 until DEP-1.
 6. **MCP operator release-note line (section 11).** Approve the proposed line, or change it.
-7. **Linux benchmark source (section 10).** A manually dispatched workflow, or another Linux
-   machine.
+7. **Linux benchmark source (section 10).** The existing CI `benchmarks` job (shared runners,
+   indicative), a manually dispatched workflow, or another Linux machine.
 8. **ADR 0021 timing.** Confirm that the waiver lapses only after SEC-2 S4's encryption tests pass.
    If SEC-2 S4 will not land by 2027-01-31, any extension is a separate owner decision.
 9. **Reviewers (section 16).** Name the independent human reviewer, if any, for the SEC-2 S1 and S3
