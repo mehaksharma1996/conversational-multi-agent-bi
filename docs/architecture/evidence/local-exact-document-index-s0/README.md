@@ -24,7 +24,8 @@ them, CI does not run them, and they are not the SEC-2 S1 implementation.
 | `main.json` | `bench.py main` results: all configurations, both backends, keyed and unkeyed |
 | `cold_memory.json` | `bench.py cold` and `bench.py memory` results (10 cold processes; median of 3 memory runs) |
 | `eval_parity.json` | `eval_parity.py` output (metrics and ranked lists per case) |
-| `cipher_probe.json` | `cipher_probe.py` output |
+| `cipher_probe.json` | `cipher_probe.py` output (rerun 2026-12-12; see below) |
+| `cipher_probe.stderr.log` | SQLCipher's own error lines from that run: page numbers only, no content |
 
 ## Commands used
 
@@ -53,6 +54,24 @@ changes what is measured:
 - one unused loop variable renamed to `_i`;
 - a file-level `ruff: noqa: B023` in `bench.py`, with its reason. Each timing closure is defined
   and consumed inside the same loop iteration, so late binding cannot affect it.
+
+## The SQLCipher probe rerun
+
+The original 2026-12-11 run's results were read from the console. The file saved alongside them
+held only SQLCipher's stderr lines, encoded as UTF-16, so it was not a usable record. On 2026-12-12
+the probe alone was rerun unchanged, on the same machine and software, with stdout and stderr
+saved separately. Every result matches contract section 9.5:
+
+- no plaintext in the main file, `-wal`, `-shm` or `-journal`;
+- `TEMP_STORE=2`;
+- a backup to an unkeyed destination is refused;
+- a wrong key, a missing key, stdlib on a keyed file, and a keyed open of a plaintext file all raise
+  `DatabaseError`;
+- a wrong-key write and `integrity_check` on a corrupt file raise `MemoryError`;
+- `cipher_integrity_check` reports the HMAC failure on page 4;
+- a truncated file fails.
+
+No other script was rerun.
 
 ## Limits
 
