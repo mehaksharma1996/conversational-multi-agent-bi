@@ -74,25 +74,37 @@ def _local_only_chroma_settings() -> Any:
     )
 
 
-def _require_local_only_client(client: Any) -> None:
-    """Fail closed unless the constructed client is the embedded, persistent, offline one."""
-    settings = client.get_settings()
-    problems = [
-        name
-        for name, ok in (
-            ("chroma_api_impl", settings.chroma_api_impl == _EMBEDDED_CHROMA_API),
-            ("is_persistent", settings.is_persistent is True),
-            ("chroma_server_host", not settings.chroma_server_host),
-            ("chroma_otel_collection_endpoint", not settings.chroma_otel_collection_endpoint),
-            ("anonymized_telemetry", settings.anonymized_telemetry is False),
-        )
-        if not ok
+def _raise_unless_local(settings: Any, *, constructed: bool) -> None:
+    checks = [
+        ("chroma_api_impl", settings.chroma_api_impl == _EMBEDDED_CHROMA_API),
+        ("chroma_server_host", not settings.chroma_server_host),
+        ("chroma_otel_collection_endpoint", not settings.chroma_otel_collection_endpoint),
+        ("anonymized_telemetry", settings.anonymized_telemetry is False),
     ]
+    if constructed:
+        # PersistentClient sets is_persistent itself, so it is only meaningful afterwards.
+        checks.insert(1, ("is_persistent", settings.is_persistent is True))
+    problems = [name for name, ok in checks if not ok]
     if problems:
         raise ChromaConfigurationError(
             "The document store must be the embedded local Chroma client; unexpected settings: "
             + ", ".join(problems)
         )
+
+
+def _require_local_only_settings(settings: Any) -> None:
+    """Fail closed before any client exists.
+
+    Chroma's client constructor already calls the API implementation the settings select (tenant
+    and database validation), so a remote implementation must be refused before construction,
+    not only detected afterwards.
+    """
+    _raise_unless_local(settings, constructed=False)
+
+
+def _require_local_only_client(client: Any) -> None:
+    """Fail closed unless the constructed client is the embedded, persistent, offline one."""
+    _raise_unless_local(client.get_settings(), constructed=True)
 
 
 @dataclass(frozen=True)
@@ -127,8 +139,10 @@ class ChromaDocumentStore:
             # _local_only_chroma_settings), and the constructed client is verified as local.
             import chromadb
 
+            chroma_settings = _local_only_chroma_settings()
+            _require_local_only_settings(chroma_settings)
             self._client: Any = chromadb.PersistentClient(
-                path=str(self.persist_dir), settings=_local_only_chroma_settings()
+                path=str(self.persist_dir), settings=chroma_settings
             )
             _require_local_only_client(self._client)
             self._collection: Any = self._client.get_or_create_collection(

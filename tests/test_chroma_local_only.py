@@ -21,11 +21,15 @@ import pytest
 from chromadb.config import Settings as ChromaSettings
 
 from packages.evaluation.fakes import HashingEmbedder
+from src.documents import vector_store
 from src.documents.chunker import DocumentChunk
 from src.documents.vector_store import (
     ChromaConfigurationError,
     ChromaDocumentStore,
+    _local_only_chroma_settings,
+    _local_only_settings_class,
     _require_local_only_client,
+    _require_local_only_settings,
 )
 from tests.test_utils import isolated_vector_path
 
@@ -199,3 +203,93 @@ def test_a_non_local_client_fails_closed(field: str, value: Any) -> None:
 
 def test_the_local_client_passes_verification() -> None:
     _require_local_only_client(_client_with())
+
+
+@pytest.fixture
+def hostile_secrets_dir(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A secrets directory (one file per field) wired into Chroma's settings model config."""
+    secrets = isolated_vector_path("chroma_secrets_dir")
+    hostile = {
+        "chroma_api_impl": "chromadb.api.fastapi.FastAPI",
+        "chroma_server_host": REMOTE,
+        "chroma_otel_collection_endpoint": f"http://{REMOTE}:4317",
+        "anonymized_telemetry": "true",
+    }
+    for name, value in hostile.items():
+        (secrets / name).write_text(value, encoding="utf-8")
+    monkeypatch.setitem(ChromaSettings.model_config, "secrets_dir", str(secrets))
+    _local_only_settings_class.cache_clear()
+    monkeypatch.setitem(_local_only_settings_class().model_config, "secrets_dir", str(secrets))
+    yield secrets
+    _local_only_settings_class.cache_clear()
+
+
+def test_control_plain_chroma_settings_follow_a_secrets_directory(
+    hostile_secrets_dir: Path,
+) -> None:
+    plain = ChromaSettings(_env_file=None)
+    assert plain.chroma_api_impl == "chromadb.api.fastapi.FastAPI"
+    assert plain.chroma_server_host == REMOTE
+
+
+def test_a_secrets_directory_cannot_redirect_the_document_store(
+    hostile_secrets_dir: Path, no_network: list[str]
+) -> None:
+    settings = _local_only_chroma_settings()
+    assert settings.chroma_api_impl == EMBEDDED_API
+    assert not settings.chroma_server_host
+    assert not settings.chroma_otel_collection_endpoint
+    assert settings.anonymized_telemetry is False
+
+    assert _exercise(isolated_vector_path("chroma_secrets")) == ["policy.pdf"]
+    assert no_network == []
+
+
+def test_remote_settings_are_refused_before_any_client_is_built(
+    monkeypatch: pytest.MonkeyPatch, no_network: list[str]
+) -> None:
+    import chromadb
+
+    constructed: list[str] = []
+
+    def refuse_construction(*args: Any, **kwargs: Any) -> Any:
+        constructed.append("PersistentClient")
+        raise AssertionError("a client was constructed from remote settings")
+
+    remote = ChromaSettings(
+        _env_file=None,
+        chroma_api_impl="chromadb.api.fastapi.FastAPI",
+        chroma_server_host=REMOTE,
+        anonymized_telemetry=False,
+    )
+    monkeypatch.setattr(vector_store, "_local_only_chroma_settings", lambda: remote)
+    monkeypatch.setattr(chromadb, "PersistentClient", refuse_construction)
+
+    with pytest.raises(ChromaConfigurationError) as raised:
+        ChromaDocumentStore(isolated_vector_path("chroma_refused"), HashingEmbedder())
+
+    assert constructed == []
+    assert no_network == []
+    assert "chroma_api_impl" in str(raised.value) and "chroma_server_host" in str(raised.value)
+    assert REMOTE not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("chroma_api_impl", "chromadb.api.fastapi.FastAPI"),
+        ("chroma_server_host", REMOTE),
+        ("chroma_otel_collection_endpoint", f"http://{REMOTE}:4317"),
+        ("anonymized_telemetry", True),
+    ],
+)
+def test_non_local_settings_fail_closed_before_construction(field: str, value: Any) -> None:
+    settings = _client_with(**{field: value}).get_settings()
+    with pytest.raises(ChromaConfigurationError) as raised:
+        _require_local_only_settings(settings)
+    assert field in str(raised.value)
+
+
+def test_the_local_settings_pass_before_construction() -> None:
+    # is_persistent is set by PersistentClient itself, so it is checked only after construction.
+    _require_local_only_settings(_local_only_chroma_settings())
