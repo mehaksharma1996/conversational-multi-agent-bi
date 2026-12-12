@@ -1,0 +1,95 @@
+# ADR 0027: Replace ChromaDB with an exact-search SQLite document index
+
+- Status: Proposed (S0 of [#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250); awaiting owner approval, no implementation)
+- Date: 2026-12-11
+- Issue: [#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250) (security remediation dependency of
+  [#243](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/243); part of
+  [#131](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/131))
+- Related: [ADR 0006](0006-persistence-concurrency-lifecycle.md), [ADR 0016](0016-hybrid-retrieval.md),
+  [ADR 0018](0018-pgvector-document-index.md), [ADR 0021](0021-vector-store-encryption-waiver.md),
+  [ADR 0022](0022-durable-workspace-metadata.md), [ADR 0023](0023-optional-local-reranker.md)
+- Implementation contract: [local exact document index](../architecture/local-exact-document-index.md)
+
+## Context
+
+- `chromadb` 1.5.9 is the default local document index. After
+  [#246](https://github.com/mehaksharma1996/conversational-multi-agent-bi/pull/246) it is the only
+  package that requires `orjson` in `requirements.lock` and `requirements-streamlit.lock`.
+- `orjson` 3.12.0 has unpatched advisories (PYSEC-2026-4403 to -4406). The `security` check is
+  required on `main` and fails on every branch while `orjson` is installed. The owner rejected a
+  written exception, and chromadb has had no release since 2026-05-05.
+- Chroma stores chunk text and embeddings unencrypted. ADR 0021 waives that until 2027-01-31,
+  because Chroma opens its own files and the application cannot apply SQLCipher to them.
+- The workload is small and bounded. A workspace index holds at most `MAX_DOCUMENT_CHUNKS`
+  (default 5,000) chunks of 384 float32 dimensions in production (1,024 in offline evaluations).
+  Each upload replaces the whole index. Questions arrive at human pace.
+- The `DocumentIndex` port already has two implementations (Chroma, pgvector) and a shared
+  behavioural contract test. pgvector needs a server, so it cannot be the only backend
+  (offline evaluations, MCP, Streamlit and benchmarks run without one).
+
+## Decision
+
+1. **Primary backend.** Add a third `DocumentIndex` implementation: one SQLite file per workspace
+   index holding chunk text, metadata and little-endian float32 embeddings, searched by exact
+   cosine distance with NumPy. It uses only packages already locked (`numpy`, stdlib `sqlite3`,
+   `sqlcipher3`). It becomes the default and the only local backend. pgvector stays an optional
+   backend (ADR 0018).
+2. **Retrieval semantics are preserved.** Distance is `1 − cos(q, v)`, as Chroma's cosine space
+   reports it. Results are ordered by distance and then by insertion position. Filename filtering
+   is applied before ranking. The hybrid retriever, BM25 stage, distance threshold and optional
+   reranker are unchanged.
+3. **One transaction per replacement.** Vectors, text and metadata change together in one SQLite
+   transaction. A failure leaves the previous index readable and unchanged.
+4. **Encryption uses the existing path.** When `APP_ENCRYPTION_KEY` is set, the index is opened
+   through `src/storage/encrypted_sqlite.connect` (SQLCipher), the same rule that already applies to
+   `app.db` and `content.db`. A missing, wrong or unexpected key fails closed. The code never falls
+   back from an encrypted index to plaintext, and never opens a plaintext index while a key is
+   configured.
+5. **Existing Chroma indexes are not migrated.** A workspace whose recorded backend is `chroma`, or
+   a `vectorstore/` directory from Chroma, is reported as needing a re-upload. Its row is kept and
+   marked, not silently dropped. No export tool is built. Nothing is deleted at cutover; legacy
+   directories are removed only by the existing workspace deletion, expiry and collection deletion
+   paths.
+6. **Approximate search is not adopted.** A FAISS in-memory kernel over the same SQLite store is the
+   documented fallback. It is implemented only if measurements on the supported workload fail the
+   performance thresholds in the contract.
+7. **Single process is the supported deployment.** The design is correct under several processes on
+   one host (SQLite file locking and a generation check before every query) but is tuned only for
+   one API process. Multi-host deployment remains the pgvector path. No distributed component is
+   added.
+8. **Delivery.** The work lands in slices S1 to S5 on a stacked branch series. Because `security` is
+   required and strict, the series reaches `main` in one merge whose head passes every required
+   check, with chromadb and orjson absent from both lockfiles and no new advisory suppressions.
+
+## Alternatives considered
+
+| Option | Why not chosen |
+|---|---|
+| Keep Chroma and wait upstream | `security` stays red and blocks every merge; the owner rejected an exception; upstream is inactive. |
+| Persisted FAISS index next to SQLite | Two stores to commit consistently; the index file would be plaintext. Exact search already meets the workload. |
+| sqlite-vec | Pre-1.0, inactive since 2026-05; extension loading varies by Python build and is unverified inside SQLCipher. |
+| USearch / other ANN libraries | A separate unencrypted index file; approximate results the workload does not need. |
+| pgvector as the only backend | Requires a server, which breaks offline evaluation, MCP, Streamlit and benchmarks; psycopg licensing is also unresolved (#252). |
+| Export tool for Chroma indexes | Needs chromadb installed, which the security gate forbids on `main`; source PDFs can be re-uploaded. |
+
+## Consequences
+
+- chromadb, orjson and their dependency tree leave both lockfiles. The four chromadb
+  `--ignore-vuln` entries in CI are removed in the same merge because the package is gone.
+- PR #248's H1 (Chroma local-only settings) becomes obsolete and is not carried forward. Its H3
+  tracing guard stays.
+- Users of an existing Chroma-backed workspace must re-upload their PDFs to search them again.
+  Conversations, tables, analyses and reports in that workspace are unaffected.
+- The ADR 0021 waiver can lapse once the new index is implemented, verified encrypted when keyed,
+  and documented. Until then ADR 0021 stays in force unchanged.
+- The `evals/v1` retrieval cases and baseline are re-run on the new backend. A baseline changes
+  only with documented evidence and owner approval; a regression is fixed, not re-baselined.
+- MCP's `MCP_VECTORSTORE_DIR` (a Chroma directory) is replaced by a path to an index file. The old
+  variable fails closed with a message rather than being ignored.
+
+## Rollback
+
+- Before the integration merge: nothing reaches `main`; branches are abandoned.
+- After it: revert the merge. Indexes built by the new backend are not readable by Chroma, so those
+  workspaces need a re-upload under the reverted release, the same policy in reverse. A revert also
+  brings back orjson and a red `security` check, so it is an emergency measure only.
