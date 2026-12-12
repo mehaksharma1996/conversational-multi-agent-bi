@@ -161,6 +161,21 @@ describe("focusOnNextFrame", () => {
     expect(heading).toHaveFocus();
   });
 
+  it("never lets a superseded transition steal focus once its target renders later (#234)", () => {
+    const late = document.createElement("h2");
+    late.tabIndex = -1;
+    focusOnNextFrame(() => document.querySelector<HTMLElement>("#late-heading"));
+    flush(); // the first transition's target has not rendered yet
+    focusOnNextFrame(() => heading);
+    flush(); // the newer transition places focus
+    expect(heading).toHaveFocus();
+    late.id = "late-heading";
+    document.body.appendChild(late);
+    for (let frame = 0; frame < 40 && frames.length > 0; frame += 1) flush();
+    expect(heading).toHaveFocus();
+    expect(frames).toHaveLength(0);
+  });
+
   it("stops looking for a target that never renders (#234)", () => {
     focusOnNextFrame(() => null);
     for (let frame = 0; frame < 100 && frames.length > 0; frame += 1) flush();
