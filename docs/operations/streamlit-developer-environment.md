@@ -7,25 +7,45 @@ Streamlit has its own environment, separate from production:
 | | Production (`requirements.txt`, `requirements.lock`) | Streamlit developer environment (`requirements-streamlit.txt`, `requirements-streamlit.lock`) |
 |---|---|---|
 | Contains | The API, analytics, retrieval, reporting, MCP, and dev tools | The production set plus Streamlit and the packages only it needs (`altair`, `httptools`, `itsdangerous`, `pyarrow`, `pydeck`, `toml`, `watchdog`) |
-| Pillow | 13.0.0 (patched) | 12.3.0 (Streamlit requires `pillow<13`) |
+| Pillow | 13.0.0 (patched) | 12.3.0, with 42 known advisories ([#255](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/255)) |
 | Image | `Dockerfile.api` (`conversational-bi/api:local`), which fails its build if Streamlit is importable | `Dockerfile.streamlit` (`conversational-bi/streamlit:local`), `streamlit` Compose profile only |
 | Scanned by the CI `security` job | Yes (`pip-audit --strict`) | No; see below |
+| Scanned by Trivy | Yes (`api` image) | No; the image is built and started, but not scanned |
 
 ## Known exposure (read before using it)
 
-**This environment is not vulnerability-free.** Every released Streamlit (1.66.0 and earlier, as of
-2026-10-20) requires `pillow<13`, and Pillow 12.3.0 has nine published advisories fixed only in
-13.0.0: CVE-2026-112395, -112397, -112400, -112403 (critical), -112404, -112895, -112896, -112897,
-and -112899. Upstream support is tracked in streamlit/streamlit#17586 and #17587.
+**This environment is not vulnerability-free.**
 
-The exposure is in image decoding. Use the environment only:
+- **Advisories.** On 2026-12-11, `pip-audit` reported 42 distinct advisories against Pillow
+  12.3.0 (102 IDs including aliases). Each is fixed only in Pillow 13.0.0. The full list, the
+  sources and the scanner coverage are in
+  [#255](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/255).
+- **Why this page said nine.** An earlier version, written 2026-10-20, listed nine. The others were
+  published later, and no CI job audits this lock, so nothing flagged them. Re-check #255, or run
+  `pip-audit` on `requirements-streamlit.lock`, rather than relying on a count written here.
+- **The lock is not patched yet.** When this page was first written, every released Streamlit
+  required `pillow<13`. Streamlit 1.68.0 (2026-12-01) accepts `pillow<14`, so a patched lock is now
+  possible. Upgrading is a separate, reviewed dependency change. Until it lands, the lock stays on
+  Streamlit 1.65.0 and Pillow 12.3.0.
+
+**Where Pillow is reached** (from reading the code; not reproduced):
+
+- **Uploaded Excel files.** openpyxl opens images embedded in chartsheets with Pillow, even in the
+  read-only mode pandas uses. An untrusted `.xlsx` can therefore reach Pillow's image parsing.
+- **PDF reports.** ReportLab reads chart images that the app generates itself.
+- **Uploaded PDFs.** pypdf extracts text only.
+
+**Use the environment only:**
 
 - for trusted local development, on loopback (the Compose profile binds `127.0.0.1` only);
-- with files you trust, never with images or documents from untrusted sources;
-- never in production, and never installed into the main virtual environment or the API image.
+- with files you trust, never with spreadsheets, images or documents from untrusted sources;
+- never with confidential production data, and never in production. This environment is outside
+  the scanning and hardening production receives, even once Pillow is patched;
+- never installed into the main virtual environment or the API image.
 
-When a Streamlit release accepts Pillow 13 or later, regenerate `requirements-streamlit.lock` with it,
-re-run the checks below, and remove this exposure section.
+When the lock moves to a Streamlit release that accepts Pillow 13 or later, regenerate
+`requirements-streamlit.lock`, re-run the checks below and audit the new lock. Remove this exposure
+section only when that audit is clean.
 
 ## Install and run (local)
 
