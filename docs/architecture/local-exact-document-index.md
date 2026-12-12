@@ -760,8 +760,11 @@ All tests used a synthetic text canary and distinctive float32 bytes.
 - **Indicative only.** These are not a CI gate. `docs/operations/benchmarks.md` rules apply.
 - **Preserved.** The prototype, benchmark and probe scripts and their raw JSON results are in
   [`evidence/local-exact-document-index-s0/`](evidence/local-exact-document-index-s0/README.md),
-  with the commands used. They are not rerun unless a discrepancy needs resolving. The tolerance
-  check in section 7 (2026-12-12) is the only measurement added since.
+  with the commands used. They are not rerun unless a discrepancy needs resolving. Since
+  2026-12-11 there have been two additions, both on 2026-12-12:
+  - the tolerance check in section 7;
+  - a rerun of the SQLCipher probe alone, because its saved record was unusable. Its results match
+    section 9.5.
 
 ## 10. Performance acceptance thresholds (fixed before implementation)
 
