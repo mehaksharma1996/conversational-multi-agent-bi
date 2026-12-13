@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
+from src.documents import sqlite_index
 from src.documents.chunker import DocumentChunk
 from src.documents.index_types import DocumentIndexError
 from src.documents.sqlite_index import (
@@ -405,3 +406,75 @@ def test_memory_errors_from_numpy_or_a_healthy_file_are_resource_failures(
     assert from_numpy.value.category == "index_resource_exhausted"
     assert not isinstance(from_sqlcipher.value, DocumentIndexError)
     assert store.count() == 20  # never marked unreadable
+
+
+# --- AI review follow-ups (S1): the MemoryError probe ----------
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["cached", "streamed"])
+def test_a_numpy_memory_error_inside_a_keyed_scan_never_reaches_the_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    cache = VectorCache(32)
+    store, embedder = _keyed_store(tmp_path / "index.sqlite3", cache)
+    _fill(store, embedder, rows=3)
+    blocker = cache.reserve("/blocker", cache.ceiling_bytes) if streaming else None
+    probes: list[object] = []
+
+    def probe(*args: object, **kwargs: object) -> str:
+        probes.append(args)
+        return "index_unreadable"
+
+    def out_of_memory(*_: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(sqlite_index, "classify_sqlcipher_memory_error", probe)
+    monkeypatch.setattr(sqlite_index, "_digest_row", out_of_memory)  # NumPy-side work in a scan
+
+    with pytest.raises(DocumentIndexError) as caught:
+        store.query("q", top_k=1)
+    assert caught.value.category == "index_resource_exhausted"
+    assert probes == []
+    if blocker is not None:
+        cache.cancel(blocker)
+    assert cache.bytes_in_use == 0
+
+
+def _sqlite_error(code: int) -> sqlcipher.OperationalError:
+    error = sqlcipher.OperationalError("synthetic")
+    error.sqlite_errorcode = code
+    return error
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [MemoryError(), _sqlite_error(5), _sqlite_error(10), OSError("synthetic")],
+    ids=["probe-oom", "busy", "ioerr", "oserror"],
+)
+def test_the_probe_cannot_decide_on_its_own_resource_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    path = tmp_path / "index.sqlite3"
+    _keyed_store(path)[0].close()
+
+    def fail(*_: object, **__: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(sqlite_index.encrypted_sqlite, "connect", fail)
+    assert classify_sqlcipher_memory_error(path, KEY) is None
+
+
+@pytest.mark.parametrize("read_only", [False, True], ids=["read-write", "read-only"])
+def test_the_probe_never_creates_a_missing_file(tmp_path: Path, read_only: bool) -> None:
+    missing = tmp_path / "absent.sqlite3"
+    assert classify_sqlcipher_memory_error(missing, KEY, read_only=read_only) == "index_unreadable"
+    assert not missing.exists()
+
+
+def test_a_read_only_probe_leaves_the_files_untouched(tmp_path: Path) -> None:
+    path = tmp_path / "index.sqlite3"
+    _keyed_store(path)[0].close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+    assert classify_sqlcipher_memory_error(path, KEY, read_only=True) is None
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before

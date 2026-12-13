@@ -42,6 +42,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -411,6 +412,7 @@ class VectorCache:
             "admission_rejected": 0,
         }
         self._invalidation_counts = dict.fromkeys(sorted(_INVALIDATION_REASONS), 0)
+        self._last_load_ms: float | None = None
 
     # accounting
     @property
@@ -430,6 +432,7 @@ class VectorCache:
             return {
                 **self._counters,
                 "invalidations": dict(self._invalidation_counts),
+                "load_ms": self._last_load_ms,
                 "bytes_in_use": self._in_use(),
                 "peak_bytes": self._peak_bytes,
                 "entries": len(self._entries),
@@ -472,7 +475,9 @@ class VectorCache:
         with self._lock:
             self._reserved_bytes -= reservation.nbytes
 
-    def publish(self, reservation: _Reservation, entry: CacheEntry) -> CacheEntry:
+    def publish(
+        self, reservation: _Reservation, entry: CacheEntry, *, load_ms: float | None = None
+    ) -> CacheEntry:
         """Turn a reservation into an entry referenced by the caller.
 
         The entry becomes resident only if the path was neither invalidated nor retired since the
@@ -484,6 +489,8 @@ class VectorCache:
             if entry.nbytes > reservation.nbytes:  # pragma: no cover - estimate is exact
                 raise AssertionError("cache entry larger than its reservation")
             self._counters["loads"] += 1
+            if load_ms is not None:
+                self._last_load_ms = load_ms
             entry.references = 1
             index_id = entry.key[1]
             admissible = (
@@ -575,29 +582,49 @@ def configure_vector_cache(max_mb: int) -> VectorCache:
 # --- SQLCipher MemoryError classification (section 8) --------------------------------------------
 
 
-def classify_sqlcipher_memory_error(path: Path, encryption_key: bytes) -> str | None:
+def classify_sqlcipher_memory_error(
+    path: Path, encryption_key: bytes, *, read_only: bool = False
+) -> str | None:
     """Probe a keyed file on a fresh connection after SQLCipher raised ``MemoryError``.
 
     Returns ``index_key_mismatch`` when the configured key cannot read the file (every page fails
     its HMAC, or the file is "not a database"), ``index_unreadable`` when only some pages fail, and
-    ``None`` when the file verifies cleanly, in which case the caller re-raises the original
-    ``MemoryError``: it was a resource failure, not a key or corruption failure.
+    ``None`` when the file verifies cleanly, in which case the caller treats the original
+    ``MemoryError`` as a resource failure, not a key or corruption failure.
+
+    The probe also returns ``None`` when it cannot decide: it ran out of memory itself, met a
+    transient condition (busy, locked, I/O, full) or could not stat the file. Those say nothing
+    about the key or the file. It opens with ``mode=ro`` for a read-only store and ``mode=rw``
+    otherwise, so it never creates a missing file, and a read-only store's probe never runs
+    recovery on it.
     """
+    mode = "ro" if read_only else "rw"
     connection = None
     try:
-        connection = encrypted_sqlite.connect(path, encryption_key=encryption_key)
+        connection = encrypted_sqlite.connect(
+            path.resolve().as_uri() + f"?mode={mode}", encryption_key=encryption_key, uri=True
+        )
         page_size = int(connection.execute("PRAGMA cipher_page_size").fetchone()[0])
         failures = [str(row[0]) for row in connection.execute("PRAGMA cipher_integrity_check")]
+        pages = max(1, path.stat().st_size // max(1, page_size))
     except _DATABASE_ERRORS as exc:
-        return "index_key_mismatch" if _error_code(exc) == _SQLITE_NOTADB else "index_unreadable"
-    except MemoryError:
+        code = _error_code(exc)
+        primary = code & 0xFF if code is not None else None
+        if primary == _SQLITE_NOTADB:
+            return "index_key_mismatch"
+        if primary in _TRANSIENT_CODES:
+            return None
         return "index_unreadable"
+    except (MemoryError, OSError):
+        return None
     finally:
         if connection is not None:
-            connection.close()
+            try:
+                connection.close()
+            except _DATABASE_ERRORS:
+                pass
     if not failures:
         return None
-    pages = max(1, path.stat().st_size // max(1, page_size))
     first_page_failed = any(line.endswith(" page 1") for line in failures)
     return (
         "index_key_mismatch"
@@ -694,25 +721,28 @@ class SqliteDocumentStore:
             raise _failure("index_unreadable")
 
     def _open(self) -> None:
-        exists = self._path.is_file() and self._path.stat().st_size > 0
-        if self._path.exists() and not self._path.is_file():
-            raise _failure("index_unreadable")
-        if not exists and self._read_only:
-            raise _failure("index_unreadable")
-        header = b""
-        if exists:
-            with self._path.open("rb") as handle:
-                header = handle.read(len(_SQLITE_MAGIC))
-            if self._key is not None and header == _SQLITE_MAGIC:
-                raise _failure("index_key_mismatch")
-        else:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            exists = self._path.is_file() and self._path.stat().st_size > 0
+            if self._path.exists() and not self._path.is_file():
+                raise _failure("index_unreadable")
+            if not exists and self._read_only:
+                raise _failure("index_unreadable")
+            header = b""
+            if exists:
+                with self._path.open("rb") as handle:
+                    header = handle.read(len(_SQLITE_MAGIC))
+                if self._key is not None and header == _SQLITE_MAGIC:
+                    raise _failure("index_key_mismatch")
+            else:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # stat, read or mkdir; the message would carry the path
+            raise _failure("index_unreadable", exc) from exc
         connection = None
         try:
             connection = self._connect()
             self._connection = connection
             self._configure(connection)
-            if not exists:
+            if not exists or self._uninitialised(connection):
                 self._initialise(connection)
             self._verify(connection)
         except DocumentIndexError:
@@ -721,7 +751,7 @@ class SqliteDocumentStore:
         except MemoryError as exc:
             self._discard_connection()
             category = (
-                classify_sqlcipher_memory_error(self._path, self._key)
+                classify_sqlcipher_memory_error(self._path, self._key, read_only=self._read_only)
                 if self._key is not None
                 else None
             )
@@ -743,6 +773,20 @@ class SqliteDocumentStore:
         if primary in _TRANSIENT_CODES:
             return "index_resource_exhausted"
         return "index_unreadable"
+
+    def _uninitialised(self, connection: Any) -> bool:
+        """True for a file an earlier first open left empty: no schema and ``user_version`` 0.
+
+        ``PRAGMA journal_mode = WAL`` writes page 1 before the schema transaction commits, so a
+        crash, kill or busy timeout in between leaves such a file. It holds nothing, so finishing
+        the initialisation loses nothing; ``_initialise`` takes the write lock and backs off if
+        another process completed it meanwhile. A read-only store cannot initialise and fails.
+        """
+        if self._read_only:
+            return False
+        if int(connection.execute("PRAGMA user_version").fetchone()[0]) != 0:
+            return False
+        return int(connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]) == 0
 
     def _initialise(self, connection: Any) -> None:
         connection.execute("BEGIN IMMEDIATE")
@@ -865,37 +909,15 @@ class SqliteDocumentStore:
             rows = cursor.fetchmany(SCAN_BLOCK_ROWS)
             if not rows:
                 break
-            block: npt.NDArray[np.float32] = np.empty((len(rows), meta.dimensions), dtype="<f4")
-            names: list[str | None] = []
-            for offset, (position, chunk_id, filename, content, metadata, embedding) in enumerate(
-                rows
-            ):
-                if (
-                    position != expected
-                    or not isinstance(chunk_id, str)
-                    or not (filename is None or isinstance(filename, str))
-                    or not isinstance(content, str)
-                    or not isinstance(metadata, str)
-                    or not isinstance(embedding, bytes)
-                    or len(embedding) != width
-                ):
-                    raise _failure("index_unreadable")
-                try:
-                    parsed = json.loads(metadata)
-                except ValueError as exc:
-                    raise _failure("index_unreadable", exc) from exc
-                if not isinstance(parsed, dict) or parsed.get("filename") != filename:
-                    raise _failure("index_unreadable")
-                _digest_row(digest, position, chunk_id, filename, content, metadata, embedding)
-                block[offset] = np.frombuffer(embedding, dtype="<f4")
-                names.append(filename)
-                expected += 1
-            if not np.isfinite(block).all():
+            if expected + len(rows) > meta.chunk_count:  # more rows than the header records
                 raise _failure("index_unreadable")
-            norms = np.sqrt(np.einsum("ij,ij->i", block, block, dtype=np.float64))
-            if not np.all((norms == 0.0) | (np.abs(norms - 1.0) <= _NORM_TOLERANCE)):
-                raise _failure("index_unreadable")
-            on_block(expected - len(rows), block, names)
+            try:
+                block, names = _validate_block(rows, expected, width, meta.dimensions, digest)
+                on_block(expected, block, names)
+            except MemoryError as exc:
+                # NumPy, JSON or caller work, never a SQLCipher statement (section 8).
+                raise _failure("index_resource_exhausted", exc) from exc
+            expected += len(rows)
         if expected != meta.chunk_count:
             raise _failure("index_unreadable")
         if not secrets.compare_digest(digest.hexdigest(), meta.content_digest):
@@ -910,7 +932,7 @@ class SqliteDocumentStore:
             yield
         except MemoryError as exc:
             category = (
-                classify_sqlcipher_memory_error(self._path, self._key)
+                classify_sqlcipher_memory_error(self._path, self._key, read_only=self._read_only)
                 if self._key is not None
                 else None
             )
@@ -931,6 +953,8 @@ class SqliteDocumentStore:
         if self._retired or self._cache.is_retired(self._path_key, self._index_id):
             self._retired = True
             raise _failure("index_retired")
+        if self._connection is None:  # discarded after a failed rollback: reopen to continue
+            raise _failure("index_unreadable")
 
     def _mark_retired(self, index_id: str, *, counted: bool = True) -> None:
         self._retired = True
@@ -973,9 +997,13 @@ class SqliteDocumentStore:
             with self._guard():
                 mutate(connection, meta)
         except BaseException:
-            with self._guard():
-                if connection.in_transaction:
-                    connection.execute("ROLLBACK")
+            try:
+                with self._guard():
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+            except BaseException:
+                self._discard_connection()  # never keep the file's write lock
+                raise
             raise
         try:
             with self._guard():
@@ -989,6 +1017,8 @@ class SqliteDocumentStore:
                     connection.execute("ROLLBACK")
             except _DATABASE_ERRORS:
                 pass
+            if connection.in_transaction:
+                self._discard_connection()  # never keep the file's write lock
             raise
         self._cache.invalidate_path(self._path_key, reason)
         self._lexical_cache = None
@@ -1095,7 +1125,9 @@ class SqliteDocumentStore:
         file is the caller's job (the existing deletion paths, SEC-2 S4).
         """
         with self._lock:
-            if self._closed or self._retired:
+            if self._closed:
+                raise RuntimeError("This document index store is closed.")
+            if self._retired:
                 return
 
             def mutate(connection: Any, meta: _Meta) -> None:
@@ -1135,11 +1167,11 @@ class SqliteDocumentStore:
         *,
         expected_generation: int | None = None,
     ) -> list[RetrievedChunk]:
+        with self._lock:
+            self._check_usable()
         filename = _parse_where(where)
         if not question.strip() or top_k < 1:
             return []
-        with self._lock:
-            self._check_usable()
         query_vector = _query_vector(self.embedder.embed_texts([question]))
         with self._lock:
             self._check_usable()
@@ -1225,6 +1257,7 @@ class SqliteDocumentStore:
         reservation = self._cache.reserve(self._path_key, estimate)
         if reservation is None:
             return None
+        started = time.perf_counter()
         try:
             try:
                 matrix: npt.NDArray[np.float32] = np.empty((rows, meta.dimensions), dtype="<f4")
@@ -1267,7 +1300,8 @@ class SqliteDocumentStore:
             keyed=self._key is not None,
             nbytes=nbytes,
         )
-        return self._cache.publish(reservation, entry)
+        load_ms = (time.perf_counter() - started) * 1000.0
+        return self._cache.publish(reservation, entry, load_ms=load_ms)
 
     def _rank_streaming(
         self,
@@ -1329,10 +1363,10 @@ class SqliteDocumentStore:
         expected_generation: int | None = None,
     ) -> list[tuple[RetrievedChunk, float]]:
         """BM25 over the current generation; rebuilt whenever ``index_id`` or generation changes."""
-        if not question.strip():
-            return []
         with self._lock:
             self._check_usable()
+            if not question.strip():
+                return []
             with self._read_transaction() as meta:
                 if expected_generation is not None and meta.generation != expected_generation:
                     raise IndexGenerationChanged()
@@ -1400,6 +1434,44 @@ class SqliteDocumentStore:
 
 
 # --- helpers ----------
+
+
+def _validate_block(
+    rows: Sequence[tuple[Any, ...]],
+    start: int,
+    width: int,
+    dimensions: int,
+    digest: Any,
+) -> tuple[npt.NDArray[np.float32], list[str | None]]:
+    """Check one block of rows (section 5.1, item 8), feed the digest and decode the vectors."""
+    block: npt.NDArray[np.float32] = np.empty((len(rows), dimensions), dtype="<f4")
+    names: list[str | None] = []
+    for offset, (position, chunk_id, filename, content, metadata, embedding) in enumerate(rows):
+        if (
+            position != start + offset
+            or not isinstance(chunk_id, str)
+            or not (filename is None or isinstance(filename, str))
+            or not isinstance(content, str)
+            or not isinstance(metadata, str)
+            or not isinstance(embedding, bytes)
+            or len(embedding) != width
+        ):
+            raise _failure("index_unreadable")
+        try:
+            parsed = json.loads(metadata)
+        except ValueError as exc:
+            raise _failure("index_unreadable", exc) from exc
+        if not isinstance(parsed, dict) or parsed.get("filename") != filename:
+            raise _failure("index_unreadable")
+        _digest_row(digest, position, chunk_id, filename, content, metadata, embedding)
+        block[offset] = np.frombuffer(embedding, dtype="<f4")
+        names.append(filename)
+    if not np.isfinite(block).all():
+        raise _failure("index_unreadable")
+    norms = np.sqrt(np.einsum("ij,ij->i", block, block, dtype=np.float64))
+    if not np.all((norms == 0.0) | (np.abs(norms - 1.0) <= _NORM_TOLERANCE)):
+        raise _failure("index_unreadable")
+    return block, names
 
 
 def _parse_where(where: dict | None) -> str | None:

@@ -7,6 +7,8 @@ seeded synthetic vectors and text; nothing touches the network or a model.
 from __future__ import annotations
 
 import math
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from src.documents.sqlite_index import (
     _digest_start,
     _Meta,
 )
+from src.storage import encrypted_sqlite
 from tests.document_index_support import (
     MODEL,
     SCOPE,
@@ -763,3 +766,140 @@ def test_unit_float32_helper_matches_the_store_normalisation() -> None:
     rng = np.random.default_rng(1)
     vectors = rng.standard_normal((50, 33))
     assert np.array_equal(unit_float32(vectors), normalize_rows(vectors))
+
+
+# --- AI review follow-ups (S1) ----------
+
+
+def test_retiring_a_closed_store_is_an_error_and_leaves_the_file_active(tmp_path: Path) -> None:
+    embedder = LookupEmbedder()
+    cache = VectorCache(32)
+    path = tmp_path / "index.sqlite3"
+    store = open_store(path, embedder, cache=cache)
+    store.replace_chunks(chunks_for(np.eye(4), embedder))
+    store.close()
+
+    with pytest.raises(RuntimeError):
+        store.retire()
+    assert open_store(path, embedder, cache=cache).count() == 4
+
+
+def test_closed_and_retired_stores_fail_before_an_empty_answer(tmp_path: Path) -> None:
+    embedder = LookupEmbedder()
+    cache = VectorCache(32)
+    closed = open_store(tmp_path / "closed.sqlite3", embedder, cache=cache)
+    closed.close()
+    retired = open_store(tmp_path / "retired.sqlite3", embedder, cache=cache)
+    retired.retire()
+
+    for call in (lambda s: s.query("   "), lambda s: s.query("q", top_k=0)):
+        with pytest.raises(RuntimeError):
+            call(closed)
+        with pytest.raises(DocumentIndexError) as caught:
+            call(retired)
+        assert caught.value.category == "index_retired"
+    with pytest.raises(RuntimeError):
+        closed.lexical_search("  ", 3)
+    with pytest.raises(DocumentIndexError):
+        retired.lexical_search("  ", 3)
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["cached", "streamed"])
+def test_a_row_added_behind_the_header_fails_as_unreadable(tmp_path: Path, streaming: bool) -> None:
+    embedder = LookupEmbedder({"q": np.ones(4)})
+    cache = VectorCache(32)
+    path = tmp_path / "index.sqlite3"
+    store = open_store(path, embedder, cache=cache)
+    store.replace_chunks(chunks_for(np.eye(4), embedder))
+    with closing(sqlite3.connect(path)) as connection:
+        row = connection.execute(
+            "SELECT filename, content, metadata, embedding FROM chunks WHERE position = 0"
+        ).fetchone()
+    tamper(
+        path,
+        (
+            "INSERT INTO chunks (position, chunk_id, filename, content, metadata, embedding) "
+            "VALUES (4, 'extra', ?, ?, ?, ?)",
+            tuple(row),
+        ),
+    )
+    blocker = cache.reserve("/blocker", cache.ceiling_bytes) if streaming else None
+
+    with pytest.raises(DocumentIndexError) as caught:
+        store.query("q", top_k=2)
+    assert caught.value.category == "index_unreadable"
+    if blocker is not None:
+        cache.cancel(blocker)
+    assert cache.bytes_in_use == 0
+
+
+@pytest.mark.parametrize("keyed", [False, True], ids=["plaintext", "keyed"])
+def test_a_first_open_interrupted_before_the_schema_commit_is_finished(
+    tmp_path: Path, keyed: bool
+) -> None:
+    key = bytes.fromhex("6b" * 32) if keyed else None
+    path = tmp_path / "index.sqlite3"
+    connection = encrypted_sqlite.connect(path, encryption_key=key)
+    try:  # what an open killed between journal_mode=WAL and the schema commit leaves behind
+        assert str(connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]).lower() == "wal"
+    finally:
+        connection.close()
+    assert path.stat().st_size > 0
+    embedder = LookupEmbedder()
+    cache = VectorCache(32)
+
+    with pytest.raises(DocumentIndexError) as caught:  # read-only cannot finish it
+        open_store(path, embedder, cache=cache, key=key, read_only=True)
+    assert caught.value.category == "index_unreadable"
+    store = open_store(path, embedder, cache=cache, key=key)
+    assert store.count() == 0
+    store.replace_chunks(chunks_for(np.eye(4), embedder))
+    assert store.count() == 4
+
+
+class _RollbackFails:
+    """A store connection whose ROLLBACK fails, as after an I/O error."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    @property
+    def in_transaction(self) -> bool:
+        return bool(self._inner.in_transaction)
+
+    def execute(self, sql: str, *args: Any) -> Any:
+        if sql == "ROLLBACK":
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._inner.execute(sql, *args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+@pytest.mark.parametrize("failing", ["mutate", "commit"])
+def test_a_failed_rollback_discards_the_connection_and_its_write_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    embedder = LookupEmbedder()
+    cache = VectorCache(32)
+    path = tmp_path / "index.sqlite3"
+    store = open_store(path, embedder, cache=cache)
+    store.replace_chunks(chunks_for(np.eye(4), embedder))
+    store._connection = _RollbackFails(store._connection)
+
+    def refuse(*_: Any) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    if failing == "commit":
+        monkeypatch.setattr(store, "_commit", refuse)
+    else:
+        monkeypatch.setattr(store, "_write_rows", refuse)
+
+    with pytest.raises(DocumentIndexError):
+        store.replace_chunks(chunks_for(2 * np.eye(4), embedder, prefix="n"))
+    with pytest.raises(DocumentIndexError) as caught:
+        store.count()
+    assert caught.value.category == "index_unreadable"
+    other = open_store(path, embedder, cache=cache)
+    assert other.count() == 4  # the failed write never committed
+    other.retire()  # needs the write lock: BUSY after 5 s if the failed store still held it

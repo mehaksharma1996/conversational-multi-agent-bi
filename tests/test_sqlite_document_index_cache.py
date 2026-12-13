@@ -338,6 +338,7 @@ def test_cache_reports_only_content_free_counters(tmp_path: Path, caplog) -> Non
         "evictions",
         "admission_rejected",
         "invalidations",
+        "load_ms",
         "bytes_in_use",
         "peak_bytes",
         "entries",
@@ -421,6 +422,7 @@ def test_c5_no_call_returns_rows_after_retirement_returns(tmp_path: Path) -> Non
     readers = [open_store(path, embedder, cache=cache) for _ in range(4)]
     retired_at: list[float] = []
     late_rows: list[float] = []
+    errors: list[BaseException] = []
     stop = threading.Event()
 
     def read(store: SqliteDocumentStore) -> None:
@@ -429,8 +431,12 @@ def test_c5_no_call_returns_rows_after_retirement_returns(tmp_path: Path) -> Non
             try:
                 rows = store.query("q", top_k=5)
             except DocumentIndexError as exc:
-                assert exc.category == "index_retired"
+                if exc.category != "index_retired":
+                    errors.append(exc)
                 continue
+            except BaseException as exc:  # a thread's exception is otherwise lost
+                errors.append(exc)
+                return
             if rows and retired_at and started > retired_at[0]:
                 late_rows.append(started)
 
@@ -445,6 +451,7 @@ def test_c5_no_call_returns_rows_after_retirement_returns(tmp_path: Path) -> Non
     for thread in threads:
         thread.join()
 
+    assert not errors
     assert not late_rows
 
 
