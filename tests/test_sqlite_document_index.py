@@ -504,6 +504,64 @@ def test_commit_that_succeeds_but_reports_failure_serves_the_committed_generatio
     assert store.query("q", top_k=1)[0].text.startswith("new")
 
 
+def _committed_generation(path: Path, key: bytes | None) -> int:
+    """The generation another connection sees: only committed state is visible to it (WAL)."""
+    connection = encrypted_sqlite.connect(
+        path.resolve().as_uri() + "?mode=ro", encryption_key=key, uri=True
+    )
+    with closing(connection):
+        row = connection.execute("SELECT value FROM index_meta WHERE key = 'generation'").fetchone()
+    return int(row[0])
+
+
+class _PublicationWitness(VectorCache):
+    """Records each publication's generation next to the generation committed at that moment."""
+
+    def __init__(self, path: Path, key: bytes | None) -> None:
+        super().__init__(256)
+        self._witness_path = path
+        self._witness_key = key
+        self.published: list[tuple[int, int]] = []
+
+    def publish(self, reservation, entry, *, load_ms=None):
+        committed = _committed_generation(self._witness_path, self._witness_key)
+        self.published.append((entry.key[3], committed))
+        return super().publish(reservation, entry, load_ms=load_ms)
+
+
+@pytest.mark.parametrize("key", [None, bytes.fromhex("6b" * 32)], ids=["plaintext", "keyed"])
+def test_a_writer_never_publishes_an_uncommitted_generation(
+    index_path: Path, monkeypatch, key: bytes | None
+) -> None:
+    """Contract section 7 (M19): only committed generations ever reach the cache.
+
+    The witness reads the committed generation on an independent connection at every
+    publication, across a successful replacement and a replacement whose COMMIT fails. The
+    unknown-outcome drop (M9) is a second, separate defence and is not what this observes.
+    """
+    witness = _PublicationWitness(index_path, key)
+    store, embedder, _ = _build(index_path, witness, np.eye(3), key=key)
+    embedder.vectors["q"] = [1.0, 0, 0]
+    store.query("q", top_k=1)
+
+    store.replace_chunks(chunks_for(np.eye(3)[::-1], embedder, prefix="second"))
+    store.query("q", top_k=1)
+
+    def refuse() -> None:
+        raise RuntimeError("commit fault")
+
+    monkeypatch.setattr(store, "_commit", refuse)
+    with pytest.raises(RuntimeError):
+        store.replace_chunks(chunks_for(np.eye(3), embedder, prefix="third"))
+    monkeypatch.undo()
+    assert store.query("q", top_k=1)[0].text.startswith("second")
+
+    assert len(witness.published) == 3  # one load per committed generation queried
+    assert all(published == committed for published, committed in witness.published)
+    assert [published for published, _ in witness.published] == [1, 2, 2]
+    store.close()
+
+
 # --- retirement and lifecycle ----------
 
 

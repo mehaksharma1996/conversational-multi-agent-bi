@@ -17,7 +17,7 @@ Linux figures come from SEC-2 S3's repository benchmark group (contract section 
 
 Command (from a copy of the tree, never the working tree):
 `python mutate.py <copy_root> <python> mutation_log.json`. Baseline with no mutation: the targeted
-tests pass (42 passed).
+tests pass (42 passed in the first run; 44 in the second, which adds the M19 test).
 
 | ID | Injected defect | Result | Test that fails |
 |---|---|---|---|
@@ -28,8 +28,9 @@ tests pass (42 passed).
 | M5 | Generation dropped from the cache key | killed | `test_second_process_sees_replacement_and_retirement` |
 | M5b | `expected_generation` check dropped | killed | `test_every_replacement_advances_the_generation_even_with_identical_content` |
 | M6 | Scope check removed (cross-scope open) | killed | `test_scope_swapped_file_fails_closed` |
-| M7 | Row-count check removed | **survives by design**: the content digest also covers `chunk_count` | — |
+| M7 | Row-count check removed | **survives** (redundant control; owner-accepted conditionally at the S1 review): the content digest also covers `chunk_count` | — |
 | M7b | Row-count check and digest comparison both removed | killed | `test_tampered_or_malformed_files_fail_closed_at_open` (chunk count n+1, and 5 other tamper cases) |
+| M7c | Digest comparison removed, row-count check kept | killed | `test_tampered_or_malformed_files_fail_closed_at_open` (5 cases: tampered content, chunk id, filename and metadata, page metadata, swapped positions) |
 | M8 | `index_id` dropped from the cache key | killed | `test_recreated_file_never_uses_an_entry_of_the_old_file` |
 | M9 | Path entries not dropped when the `COMMIT` outcome is unknown | killed | `test_failed_replacement_…[commit]`, `test_commit_that_succeeds_but_reports_failure_…` |
 | M10 | Retirement closes without committing `state = retired` | killed | `test_second_process_sees_replacement_and_retirement` |
@@ -41,16 +42,40 @@ tests pass (42 passed).
 | M16 | Embedding-model identity check removed | killed | `test_model_identity_mismatch_fails_closed` |
 | M17 | Digest omits filename and metadata | killed | `test_tampered_or_malformed_files_fail_closed_at_open` (filename and page-metadata cases) |
 | M18 | Keyed open of a plaintext file falls back to plaintext | killed | `test_key_mismatches_fail_closed_and_leave_the_file_untouched[plaintext_under_key]` |
-| M19 | Writer loads its uncommitted generation into the cache before `COMMIT` | **survives by design**: the unknown-outcome drop (M9's target) removes it on a failed commit, and a successful commit invalidates the path | — |
+| M19 | Writer loads its uncommitted generation into the cache before `COMMIT` | killed (second run) | `test_a_writer_never_publishes_an_uncommitted_generation[plaintext,keyed]` |
 
 M5 and M15 first **survived** (2026-12-13, first run): the cross-process test compared only the
 generation of the returned rows, and the streaming test was too small to expose BLAS block
 effects. Both tests were strengthened (the child's ordered result must equal the owner's; every
-row is compared at 384 dimensions) and the rerun kills both. The two remaining survivors are
-caught by a second, independent defence, named above. **M19 deviates from contract section 7**,
-which asks that a writer inserting into the cache before `COMMIT` fail the failed-replacement
-case: no test can observe it while the second defence stands, so it needs explicit owner
-acceptance (or a different control) at the S1 review.
+row is compared at 384 dimensions) and the rerun kills both.
+
+**M19 (S1 review condition A1).** The first run left M19 alive: the failed-replacement test only
+observes what is *served*, and the unknown-outcome drop (M9's target) removes the early entry
+before anything is served. The contract keeps two separate invariants: (1) an uncommitted
+generation is never *published* to the cache; (2) a failed or uncertain commit never leads to one
+being *served*. The new test observes invariant 1 directly at the existing publication interface:
+a `VectorCache` subclass records, at every `publish`, the generation of the entry and the
+generation an independent read-only connection sees as committed at that moment (WAL shows another
+connection only committed state). It drives a successful replacement and a replacement whose
+`COMMIT` fails, plaintext and keyed, and requires every publication to equal the committed
+generation. No production code changed. With M19 applied, both parameters fail (published 2 while
+committed 1); restored, they pass. The failed-replacement and commit-reports-failure tests
+(invariant 2) are unchanged and still pass under M19, as expected.
+
+**M7 (condition A2), reported as surviving, not killed.** Removing only the final row-count check
+is redundant with two verified controls:
+
+- the content digest covers every `index_meta` value except timestamps, `chunk_count` included,
+  so a recorded count of n + 1 changes the digest and the open fails as `index_unreadable`
+  (case `chunk_count = 5` in the tamper test still fails closed under M7);
+- the per-block check fails as soon as a scan meets more rows than `chunk_count`.
+
+Corrupted or malformed data still fails closed under M7: all 16 tamper cases pass. The digest has
+its own negative control, M7c (digest comparison removed, row-count check kept), which 5 tamper
+cases kill, and M7b (both removed) is killed by 6. The mutation score is reported as 21 of 22
+killed with M7 surviving.
+
+Second run: 2026-12-13, same runner, baseline 44 passed, log in `mutation_log.json`.
 
 ## AI review follow-ups (regression tests; each fails on 282cfe7)
 

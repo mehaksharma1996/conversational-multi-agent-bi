@@ -2,7 +2,7 @@
   {
     "id": "baseline",
     "killed": false,
-    "summary": "42 passed, 83 deselected in 5.56s"
+    "summary": "44 passed, 83 deselected in 7.62s"
   },
   {
     "id": "M1",
@@ -12,7 +12,7 @@
       "tests/test_sqlite_document_index.py::test_r1_every_query_matches_the_float64_reference"
     ],
     "killed": true,
-    "summary": "4 failed, 71 deselected in 1.31s"
+    "summary": "4 failed, 73 deselected in 2.02s"
   },
   {
     "id": "M2",
@@ -22,7 +22,7 @@
       "tests/test_sqlite_document_index.py::test_r2_exact_ties_are_bitwise_equal_and_ordered_by_position"
     ],
     "killed": true,
-    "summary": "1 failed, 74 deselected in 1.16s"
+    "summary": "1 failed, 76 deselected in 1.66s"
   },
   {
     "id": "M3",
@@ -32,7 +32,7 @@
       "tests/test_sqlite_document_index.py::test_filename_filter_is_applied_before_ranking"
     ],
     "killed": true,
-    "summary": "1 failed, 74 deselected in 0.98s"
+    "summary": "1 failed, 76 deselected in 1.27s"
   },
   {
     "id": "M4",
@@ -42,7 +42,7 @@
       "tests/test_sqlite_document_index.py::test_r1_every_query_matches_the_float64_reference"
     ],
     "killed": true,
-    "summary": "4 failed, 71 deselected in 1.87s"
+    "summary": "4 failed, 73 deselected in 2.35s"
   },
   {
     "id": "M5",
@@ -52,7 +52,7 @@
       "tests/test_sqlite_document_index_cache.py::test_second_process_sees_replacement_and_retirement"
     ],
     "killed": true,
-    "summary": "2 failed, 21 deselected in 2.05s"
+    "summary": "2 failed, 21 deselected in 2.60s"
   },
   {
     "id": "M5b",
@@ -62,7 +62,7 @@
       "tests/test_sqlite_document_index.py::test_every_replacement_advances_the_generation_even_with_identical_content"
     ],
     "killed": true,
-    "summary": "1 failed, 74 deselected in 0.87s"
+    "summary": "1 failed, 76 deselected in 1.13s"
   },
   {
     "id": "M6",
@@ -72,7 +72,7 @@
       "tests/test_sqlite_document_index.py::test_scope_swapped_file_fails_closed"
     ],
     "killed": true,
-    "summary": "1 failed, 74 deselected in 0.82s"
+    "summary": "1 failed, 76 deselected in 1.03s"
   },
   {
     "id": "M7",
@@ -82,7 +82,7 @@
       "tests/test_sqlite_document_index.py::test_tampered_or_malformed_files_fail_closed_at_open"
     ],
     "killed": false,
-    "summary": "16 passed, 59 deselected in 1.34s"
+    "summary": "16 passed, 61 deselected in 1.49s"
   },
   {
     "id": "M7b",
@@ -92,7 +92,17 @@
       "tests/test_sqlite_document_index.py::test_tampered_or_malformed_files_fail_closed_at_open"
     ],
     "killed": true,
-    "summary": "6 failed, 10 passed, 59 deselected in 2.00s"
+    "summary": "6 failed, 10 passed, 61 deselected in 2.51s"
+  },
+  {
+    "id": "M7c",
+    "control": "digest comparison removed (row-count check still present): tampered content",
+    "file": "src/documents/sqlite_index.py",
+    "tests": [
+      "tests/test_sqlite_document_index.py::test_tampered_or_malformed_files_fail_closed_at_open"
+    ],
+    "killed": true,
+    "summary": "5 failed, 11 passed, 61 deselected in 2.28s"
   },
   {
     "id": "M8",
@@ -102,7 +112,7 @@
       "tests/test_sqlite_document_index_cache.py::test_recreated_file_never_uses_an_entry_of_the_old_file"
     ],
     "killed": true,
-    "summary": "1 failed, 22 deselected in 1.03s"
+    "summary": "1 failed, 22 deselected in 1.09s"
   },
   {
     "id": "M9",
@@ -113,7 +123,7 @@
       "tests/test_sqlite_document_index.py::test_commit_that_succeeds_but_reports_failure_serves_the_committed_generation"
     ],
     "killed": true,
-    "summary": "2 failed, 3 passed, 70 deselected in 1.23s"
+    "summary": "2 failed, 3 passed, 72 deselected in 1.22s"
   },
   {
     "id": "M10",
@@ -123,7 +133,7 @@
       "tests/test_sqlite_document_index_cache.py::test_second_process_sees_replacement_and_retirement"
     ],
     "killed": true,
-    "summary": "2 failed, 21 deselected in 2.47s"
+    "summary": "2 failed, 21 deselected in 3.02s"
   },
   {
     "id": "M11",
@@ -134,7 +144,7 @@
       "tests/test_sqlite_document_index_encryption.py::test_memory_errors_from_numpy_or_a_healthy_file_are_resource_failures"
     ],
     "killed": true,
-    "summary": "2 failed, 48 deselected in 1.30s"
+    "summary": "2 failed, 48 deselected in 1.21s"
   },
   {
     "id": "M12",
@@ -144,7 +154,7 @@
       "tests/test_sqlite_document_index.py::test_r1_rank_rule_needs_2tau_not_tau"
     ],
     "killed": true,
-    "summary": "1 failed, 74 deselected in 0.99s"
+    "summary": "1 failed, 76 deselected in 0.98s"
   },
   {
     "id": "M13",
@@ -164,7 +174,7 @@
       "tests/test_sqlite_document_index_cache.py::test_publication_after_invalidation_or_retirement_is_never_resident"
     ],
     "killed": true,
-    "summary": "1 failed, 22 deselected in 0.90s"
+    "summary": "1 failed, 22 deselected in 0.95s"
   },
   {
     "id": "M15",
@@ -174,7 +184,7 @@
       "tests/test_sqlite_document_index.py::test_r2_tie_order_survives_the_streaming_path"
     ],
     "killed": true,
-    "summary": "1 failed, 74 deselected in 1.46s"
+    "summary": "1 failed, 76 deselected in 1.63s"
   },
   {
     "id": "M16",
@@ -184,7 +194,7 @@
       "tests/test_sqlite_document_index.py::test_model_identity_mismatch_fails_closed"
     ],
     "killed": true,
-    "summary": "1 failed, 74 deselected in 0.82s"
+    "summary": "1 failed, 76 deselected in 1.14s"
   },
   {
     "id": "M17",
@@ -194,7 +204,7 @@
       "tests/test_sqlite_document_index.py::test_tampered_or_malformed_files_fail_closed_at_open"
     ],
     "killed": true,
-    "summary": "2 failed, 14 passed, 59 deselected in 1.57s"
+    "summary": "2 failed, 14 passed, 61 deselected in 2.56s"
   },
   {
     "id": "M18",
@@ -204,16 +214,17 @@
       "tests/test_sqlite_document_index_encryption.py::test_key_mismatches_fail_closed_and_leave_the_file_untouched"
     ],
     "killed": true,
-    "summary": "1 failed, 2 passed, 24 deselected in 0.90s"
+    "summary": "1 failed, 2 passed, 24 deselected in 1.11s"
   },
   {
     "id": "M19",
     "control": "writer refreshes the cache before COMMIT (no reader-only publication)",
     "file": "src/documents/sqlite_index.py",
     "tests": [
+      "tests/test_sqlite_document_index.py::test_a_writer_never_publishes_an_uncommitted_generation",
       "tests/test_sqlite_document_index.py::test_failed_replacement_keeps_the_previous_generation_and_caches_nothing_new"
     ],
-    "killed": false,
-    "summary": "4 passed, 71 deselected in 0.53s"
+    "killed": true,
+    "summary": "2 failed, 4 passed, 71 deselected in 1.43s"
   }
 ]

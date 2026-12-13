@@ -115,6 +115,15 @@ MUTATIONS = [
         "tests": [f"{T}::test_tampered_or_malformed_files_fail_closed_at_open"],
     },
     {
+        "id": "M7c",
+        "control": "digest comparison removed (row-count check still present): tampered content",
+        "file": IDX,
+        "old": "        if not secrets.compare_digest(digest.hexdigest(), meta.content_digest):\n"
+        '            raise _failure("index_unreadable")\n',
+        "new": "",
+        "tests": [f"{T}::test_tampered_or_malformed_files_fail_closed_at_open"],
+    },
+    {
         "id": "M8",
         "control": "cache key without index_id",
         "file": IDX,
@@ -217,6 +226,7 @@ MUTATIONS = [
         "new": "        self._load(self._read_meta(connection), (self._path_key, self._read_meta(connection).index_id, self.scope, self._read_meta(connection).generation, self.embedding_model, self._read_meta(connection).dimensions, 1)) if self._read_meta(connection).chunk_count else None\n"
         "        try:\n            with self._guard():\n                self._commit()\n",
         "tests": [
+            f"{T}::test_a_writer_never_publishes_an_uncommitted_generation",
             f"{T}::test_failed_replacement_keeps_the_previous_generation_and_caches_nothing_new",
         ],
     },
