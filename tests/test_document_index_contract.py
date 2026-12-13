@@ -1,4 +1,7 @@
-"""One behavioral contract for every ``DocumentIndex`` backend (Chroma always, pgvector in CI).
+"""One behavioral contract for every ``DocumentIndex`` backend.
+
+Chroma (until SEC-2 S5) and the SQLite exact index (ADR 0027), plaintext and SQLCipher-keyed, run
+everywhere; pgvector runs in CI.
 
 The pgvector cases need a real PostgreSQL with the ``vector`` extension. Set ``PGVECTOR_TEST_DSN``
 to run them locally; CI runs them against a service container. Without it they are skipped with
@@ -24,6 +27,7 @@ from src.documents.chunker import DocumentChunk
 from src.documents.pg_migrations import apply_migrations
 from src.documents.pgvector_store import PgvectorDocumentStore, psycopg_connection_factory
 from src.documents.retriever import DocumentRetriever
+from src.documents.sqlite_index import SqliteDocumentStore
 from src.documents.vector_store import ChromaDocumentStore
 from tests.test_utils import isolated_vector_path
 
@@ -62,7 +66,9 @@ def pg_connect() -> Iterator[Callable[[], Any]]:
     yield connect
 
 
-@pytest.fixture(params=["chroma", pytest.param("pgvector", marks=SKIP_PG)])
+@pytest.fixture(
+    params=["chroma", "sqlite", "sqlite-keyed", pytest.param("pgvector", marks=SKIP_PG)]
+)
 def make_store(request: pytest.FixtureRequest) -> Iterator[StoreFactory]:
     """Factory ``make_store(scope)``: each distinct scope is an isolated index of that backend."""
     created: list[Any] = []
@@ -77,13 +83,36 @@ def make_store(request: pytest.FixtureRequest) -> Iterator[StoreFactory]:
         created.append(store)
         return store
 
+    test_key = bytes(range(32))
+
+    def sqlite(scope: str, *, keyed: bool = False) -> Any:
+        # The same scope maps to the same file, so a second store is a live reader.
+        directory = directories.setdefault(
+            scope, isolated_vector_path(f"contract_{run_id}_{scope}")
+        )
+        store = SqliteDocumentStore(
+            directory / "index.sqlite3",
+            HashingEmbedder(),
+            scope=f"contract/{run_id}-{scope}",
+            embedding_model=HashingEmbedder.name,
+            encryption_key=test_key if keyed else None,
+        )
+        created.append(store)
+        return store
+
     def pgvector(scope: str) -> Any:
         connect = request.getfixturevalue("pg_connect")
         store = PgvectorDocumentStore(connect, f"contract/{run_id}-{scope}", HashingEmbedder())
         created.append(store)
         return store
 
-    yield chroma if request.param == "chroma" else pgvector
+    factories: dict[str, StoreFactory] = {
+        "chroma": chroma,
+        "sqlite": sqlite,
+        "sqlite-keyed": lambda scope: sqlite(scope, keyed=True),
+        "pgvector": pgvector,
+    }
+    yield factories[request.param]
     for store in created:
         try:
             store.purge() if hasattr(store, "purge") else store.reset()

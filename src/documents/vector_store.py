@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import gc
-from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from threading import Lock, RLock
@@ -12,10 +11,27 @@ from uuid import uuid4
 
 from src.documents.chunker import DocumentChunk
 from src.documents.embedding import TextEmbedder
+
+# Backend-neutral helpers moved to index_types (ADR 0027, SEC-2 S1); re-exported here until the
+# Chroma module is deleted in SEC-2 S5 so no caller changes yet.
+from src.documents.index_types import (
+    DEFAULT_EMBEDDING_BATCH_SIZE,
+    RetrievedChunk,
+    metadata_matches,
+    page_span,
+)
 from src.documents.lexical import BM25Index
 
+__all__ = [
+    "DEFAULT_COLLECTION_NAME",
+    "DEFAULT_EMBEDDING_BATCH_SIZE",
+    "ChromaDocumentStore",
+    "RetrievedChunk",
+    "metadata_matches",
+    "page_span",
+]
+
 DEFAULT_COLLECTION_NAME = "uploaded_documents"
-DEFAULT_EMBEDDING_BATCH_SIZE = 64
 
 _STORE_LOCKS_GUARD = Lock()
 _STORE_LOCKS: dict[tuple[str, str], RLock] = {}
@@ -105,14 +121,6 @@ def _require_local_only_settings(settings: Any) -> None:
 def _require_local_only_client(client: Any) -> None:
     """Fail closed unless the constructed client is the embedded, persistent, offline one."""
     _raise_unless_local(client.get_settings(), constructed=True)
-
-
-@dataclass(frozen=True)
-class RetrievedChunk:
-    text: str
-    metadata: dict
-    distance: float | None
-    relevance_score: float | None = None
 
 
 class ChromaDocumentStore:
@@ -374,33 +382,3 @@ class ChromaDocumentStore:
                 close()
             self._client = None
         gc.collect()
-
-
-def page_span(metadata: dict) -> tuple[int, int] | None:
-    """Inclusive page span; ``page_number`` is an int or a span string such as ``"8-10"``."""
-    value = metadata.get("page_number")
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value, value
-    if isinstance(value, str):
-        first, _, last = value.partition("-")
-        if first.strip().isdigit() and (not last or last.strip().isdigit()):
-            return int(first), int(last or first)
-    return None
-
-
-def metadata_matches(
-    metadata: dict,
-    filename: str | None,
-    page_min: int | None,
-    page_max: int | None,
-) -> bool:
-    """Whether a chunk is in ``filename`` and its page span overlaps ``[page_min, page_max]``."""
-    if filename is not None and metadata.get("filename") != filename:
-        return False
-    if page_min is None and page_max is None:
-        return True
-    span = page_span(metadata)
-    if span is None:
-        return False
-    first, last = span
-    return (page_min is None or last >= page_min) and (page_max is None or first <= page_max)
