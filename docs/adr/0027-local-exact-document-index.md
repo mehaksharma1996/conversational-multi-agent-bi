@@ -1,7 +1,10 @@
 # ADR 0027: Replace ChromaDB with an exact-search SQLite document index
 
-- Status: Proposed (SEC-2 S0 of [#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250), revision 2 after the owner's S0 review; awaiting formal approval, no implementation)
-- Date: 2026-12-11 (revised 2026-12-12)
+- Status: Accepted (owner approval on 2026-12-13 of revision 2 at commit `09caf39`, with the
+  clarifications under "Owner acceptance" below). Acceptance authorizes staged implementation
+  (SEC-2 S1 to S5). It does not mean the design is implemented, verified or approved for
+  production deployment.
+- Date: 2026-12-11 (revised 2026-12-12, accepted 2026-12-13)
 - Issue: [#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250) (security remediation dependency of
   [#243](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/243); part of
   [#131](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/131))
@@ -70,6 +73,33 @@
    #248 and before #247. Because `security` is
    required and strict, the series reaches `main` in one merge whose head passes every required
    check, with chromadb and orjson absent from both lockfiles and no new advisory suppressions.
+
+## Owner acceptance (2026-12-13)
+
+The owner approved this ADR and contract revision 2 (commit `09caf39`): SQLite + NumPy exact
+search, the existing SQLCipher integration, transactional vector and metadata persistence, the
+bounded process-wide vector cache, preserved retrieval semantics and evaluation baselines, the
+fail-closed legacy cutover, eventual removal of ChromaDB and orjson, and FAISS as a documented
+fallback only. The S1 review checkpoint and the mandatory S3 owner checkpoint stay in place.
+
+Clarifications recorded with the approval (details in contract section 15):
+
+- Relative Chroma comparisons need equivalent workloads, boundaries, hardware and software. Windows
+  laptop figures are never compared with Linux CI figures as if equivalent. Thresholds are not
+  relaxed silently, and no new mandatory CI performance gate is added without approval.
+- Every precision loss attributed to an exact correction or a near tie needs per-case evidence; the
+  exception never pre-approves a retrieval-quality regression.
+- The cache ceiling bounds accounted cache allocations, not total process memory. Transient query
+  allocations, evicted entries still held by readers and the uncached path are accounted for and
+  bounded as described in contract section 5.1. DEP-1 validates the ceiling against the deployment
+  memory budget.
+- `API_AUTH_MODE=oidc` is an interim confidential-production signal only. DEP-1 must establish an
+  explicit production configuration requirement before public deployment. Choosing local
+  authentication must not become a way to run confidential production unencrypted.
+- The content digest detects corruption. It is unkeyed, so it is not authentication against an
+  attacker who can rewrite both the data and the digest. No new cryptographic mechanism is added.
+- ADR 0021 stays unchanged until SEC-2 S4 verification and owner review. Its waiver is not
+  extended automatically.
 
 ## Alternatives considered
 

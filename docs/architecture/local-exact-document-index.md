@@ -1,9 +1,11 @@
 # Local exact document index: S0 implementation contract
 
-Status: **Proposed** with [ADR 0027](../adr/0027-local-exact-document-index.md), for owner approval
-before any implementation ([#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250)).
-Nothing here is implemented. The measurements in section 9 come from a throwaway prototype outside
-the repository and are evidence for this decision only.
+Status: **Accepted** with [ADR 0027](../adr/0027-local-exact-document-index.md) (owner approval,
+2026-12-13, of revision 2 at `09caf39`, with the clarifications recorded in section 15;
+[#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250)). Acceptance
+authorizes staged implementation; it is not a claim that anything is implemented, verified or
+approved for production. The measurements in section 9 come from a throwaway prototype outside the
+repository and are evidence for this decision only.
 
 Words used here: **index** means one workspace's document index (one SQLite file). **Legacy index**
 means a Chroma directory or a collection whose recorded backend is `chroma`. **Keyed** means
@@ -76,7 +78,7 @@ CREATE INDEX chunks_filename ON chunks(filename);
 | `metric` | `cosine` |
 | `normalization` | `l2` (vectors are stored unit-length; see section 3) |
 | `chunk_count` | number of rows at the last commit |
-| `content_digest` | SHA-256 over `chunk_id`, SHA-256(`content`) and SHA-256(`embedding`) in position order |
+| `content_digest` | SHA-256 over an unambiguous, length-prefixed encoding of every other `index_meta` value except the timestamps, then, in position order, each row's `position`, `chunk_id`, `filename`, `content`, canonical `metadata` (which carries page and chunk metadata) and `embedding` bytes (owner clarification, 2026-12-13). It detects corruption; it is unkeyed and is **not** authentication (section 8) |
 | `generation` | integer, incremented by every committed replacement, reset or retirement |
 | `index_id` | random 128-bit hex, created with the file and never changed; distinguishes a recreated file at the same path from the old one (section 5.1) |
 | `state` | `active` or `retired`; a retired index answers nothing (section 5.1, item 9) |
@@ -215,6 +217,16 @@ DEP-1 (#159), not part of SEC-2.
      4 bytes ≈ 20.5 MB, plus the position and filter arrays). One maximum-size index therefore
      always fits.
    - The ceiling is enforced on accounted bytes (item 5) before memory is allocated, not after.
+   - **What the ceiling covers (owner clarification, 2026-12-13).** It bounds accounted cache
+     allocations, not total process memory. Accounted bytes are resident entries, reservations for
+     loads in progress (including concurrent loads of different indexes), and evicted entries still
+     held by an in-flight reader (eviction does not count as releasing them). Outside it, and
+     bounded separately: each query's temporaries (the distance and order arrays, about 12 bytes
+     per row, plus the query vector) and the uncached path of item 6, which streams rows in fixed
+     blocks so its per-call allocation does not grow with the matrix size. Native allocations
+     (SQLCipher page cache, BLAS, the Python heap) are outside it and appear in the peak
+     working-set measurements (C2). DEP-1 validates the ceiling against the deployment's memory
+     budget.
 5. **Per-index memory accounting.**
    - An entry's size is the sum of the `nbytes` of the arrays it holds:
      - the float32 matrix (`rows × dimensions × 4`);
@@ -229,8 +241,11 @@ DEP-1 (#159), not part of SEC-2.
 6. **Bounded eviction and memory pressure.**
    - Least-recently-used entries with no references are evicted until the reservation fits.
    - If it still does not fit, because every remaining byte is referenced by in-flight calls, the
-     call is answered from the uncached path and counted as `admission_rejected`. That allocation is
-     per call and released on return. The call is never answered from another entry, and the
+     call is answered from the uncached path and counted as `admission_rejected`. The uncached
+     path reads and scores rows in fixed-size blocks (512 rows), so a call holds at most one block
+     plus the per-row distance array, whatever the index size; concurrent uncached calls are bounded
+     by the number of request threads, and each allocation is released on return. Distances are
+     bitwise identical on both paths. The call is never answered from another entry, and the
      ceiling is never raised.
    - A `MemoryError` while loading or computing is a resource failure, not a corrupt index:
      - the reservation is released and no entry is inserted;
@@ -934,9 +949,13 @@ Checked against the behaviour this contract specifies; SEC-2 S4 re-checks it aga
 
 Two gaps for the owner (section 15); the approved wording is not changed:
 
-- **MCP operators** are not covered by "workspaces". A separate operator line is proposed: "MCP
-  operators: `MCP_VECTORSTORE_DIR` is no longer read. Rebuild the index from the source PDFs and
-  set `MCP_DOCUMENT_INDEX_PATH`."
+- **MCP operators** are not covered by "workspaces". **Approved line (owner, 2026-12-13):**
+  "MCP operators using an existing Chroma-backed document index must recreate the index from their
+  source documents. The previous Chroma index cannot be opened by the replacement backend."
+  Checked against MCP today: the MCP server only opens an index the application built (it has no
+  indexing tool), so "recreate" means uploading the source PDFs again through the API or Streamlit
+  and pointing MCP at the new index file. SEC-2 S2 makes `MCP_VECTORSTORE_DIR` fail startup with a
+  message naming `MCP_DOCUMENT_INDEX_PATH`; SEC-2 S4 re-checks the wording against the code.
 - **Streamlit** sessions do not survive a restart today, so no Streamlit line is needed.
 
 **Preservation and deletion.**
@@ -981,8 +1000,10 @@ to `main` on its own, and the admin bypass is not used.
 ### Security integration order and branch strategy (approved in principle, 2026-12-12)
 
 1. **#246** (dependency updates). It contains #244 by ancestry, so #244 is never merged separately.
-2. **#248** (hardening H1–H3) is rebased onto #246's branch. Its tracing protections land with it.
-3. **SEC-2 S1 → S5**, each stacked on the one before. S1 is based on the rebased #248 head.
+2. **#248** (hardening H1–H3) is merged, not rebased, into a fresh integration branch on top of
+   #246's head (owner decision, 2026-12-13). Its tracing protections land with it.
+3. **SEC-2 S1 → S5**, each stacked on the one before. S1 is based on that integration branch,
+   which also merges this S0 branch so the accepted contract travels with the code.
 4. **One integration pull request** from the SEC-2 S5 head into `main`. This is the only merge of
    the series, and only the owner merges it.
 5. **#247** after that merge, rebased onto the new `main`.
@@ -992,9 +1013,10 @@ main ─┬─ #246 (⊃ #244) ─ #248 ─ SEC-2 S1 ─ S2 ─ S3 ─ S4 ─ S5
       └─ (after merge) #247 rebased on main
 ```
 
-- Rebases are done by pushing to the existing pull-request branches, with approval for each push.
-  Each pull request's base is changed to the branch below it. No branch is force-pushed over
-  someone else's commits without saying so in the pull request.
+- Stacking is merge-based (owner decision, 2026-12-13): the integration branch merges #246, #248
+  and S0 without rewriting them. Reviewed branch history is never rewritten, no shared branch is
+  force-pushed, and review evidence is kept. Later updates to #246 or #248 are merged in, not
+  rebased.
 
 **#248 threat-model findings: what becomes obsolete and why.**
 
@@ -1081,7 +1103,8 @@ on top: allow about one review day per slice.
     changes yet.
 - **Interfaces:** the existing `DocumentIndex` port, the extra methods in section 1, and the new
   `current_generation()` / `expected_generation=`. No caller changes yet.
-- **Depends on:** formal S0 approval, and the rebased #248 head (section 12, integration order).
+- **Depends on:** formal S0 approval (granted 2026-12-13), and the merge-based integration branch
+  (#246 + #248 + S0; section 12, integration order).
 - **Acceptance:**
   - R10: the contract test passes unchanged, with `sqlite` and `sqlite-keyed` added to its
     parameters.
@@ -1263,32 +1286,68 @@ are already in both lockfiles and installed on every CI leg. macOS is not a supp
 - **Integration order.** #246 (with #244), #248, SEC-2 S1–S5, then #247. Approved in principle.
 - **Vector cache.** Required, with the design added before SEC-2 S1. Not PERF-1.
 
-**Still required before SEC-2 S1 starts:**
+**Formal acceptance and decisions 2–10 (owner, 2026-12-13).** ADR 0027 and this contract
+(revision 2, `09caf39`) are accepted. Acceptance authorizes staged implementation; it is not a
+claim that the design is implemented, verified or approved for production. The S1 review checkpoint
+and the mandatory S3 owner checkpoint stay.
 
-1. **Formal approval of ADR 0027 and this contract** (revision 2), or changes returned. SEC-2 S1
-   does not start without it. ADR 0027 stays Proposed until then.
-2. **Performance thresholds P1–P13 (section 10).** Confirm them, or set others, before SEC-2 S1's
-   benchmark is judged.
-3. **Parity rules (section 7).** Confirm:
-   - τ = 1e-6, absolute, on cosine distance;
-   - the 2τ near-tie rank and top-k rule;
-   - the precision safeguard, with no numeric margin.
-4. **Vector cache ceiling (section 5.1).** Confirm the default of 256 MB, the 32–4,096 MB range,
-   and the uncached answer when admission fails.
-5. **Confidential-production signal (section 8).** Confirm `API_AUTH_MODE=oidc` as the proxy until
-   DEP-1 defines a profile. Confirm that the startup key check may refuse the whole API in that
-   mode, which also covers `app.db` and `content.db`. Or keep that check out of SEC-2 S2 and rely
-   on layers 2 and 3 until DEP-1.
-6. **MCP operator release-note line (section 11).** Approve the proposed line, or change it.
-7. **Linux benchmark source (section 10).** The existing CI `benchmarks` job (shared runners,
-   indicative), a manually dispatched workflow, or another Linux machine.
-8. **ADR 0021 timing.** Confirm that the waiver lapses only after SEC-2 S4's encryption tests pass.
-   If SEC-2 S4 will not land by 2027-01-31, any extension is a separate owner decision.
-9. **Reviewers (section 16).** Name the independent human reviewer, if any, for the SEC-2 S1 and S3
-   checkpoints. The S3 checkpoint needs the owner in any case.
-10. **Residual deletion window (section 5.1, item 9).** Accept that a deletion during the answer's
-    model call does not recall evidence already retrieved, as for tabular results today. Or ask for
-    a stronger fence, which would be a separate design.
+1. **Formal approval.** Granted. ADR 0027 is Accepted.
+2. **Performance thresholds P1–P13.** Approved as written. Relative Chroma comparisons (P3, P4, P8,
+   P9) use equivalent workloads, execution boundaries, hardware and software; a Windows laptop
+   figure is never compared with a Linux CI figure as if equivalent. Absolute thresholds stay. If CI
+   variability makes a measurement inconclusive, it is reported and reproduced under controlled
+   conditions, never relaxed silently. Measurements never replace deterministic correctness and
+   security tests. No new mandatory CI performance gate without approval.
+3. **Parity rules.** τ = 1e-6 absolute on cosine distance, the 2τ near-tie rule, the independent
+   float64 reference, insertion-position tie-breaking, the precision safeguard, R1–R10 and the
+   deterministic cases and negative controls are approved. Every precision loss attributed to an
+   exact correction or a near tie needs per-case evidence. The exception is never automatic
+   approval of a retrieval-quality regression. Frozen evaluation baselines stay.
+4. **Cache ceiling.** Default 256 MB, range 32–4,096 MB, bounded LRU eviction, exact identity and
+   generation matching, SQLite as source of truth, and the invalidation and publication rules are
+   approved. The ceiling covers accounted cache allocations, not total process memory (section
+   5.1, item 4). Eviction never counts as releasing memory an in-flight reader still holds. The
+   uncached path must not grow memory without bound under concurrent requests (section 5.1, item
+   6). Existing resource and concurrency controls are reused. DEP-1 validates the ceiling against
+   the deployment memory budget.
+5. **Confidential-production signal.** `API_AUTH_MODE=oidc` is approved as the interim signal, and
+   API startup may refuse to run in that mode without a valid key. The three layers (startup
+   settings, store selection, file format and key validation) stay; there is never a silent
+   plaintext fallback. OIDC is an interim proxy, not a permanent classification: DEP-1 establishes
+   and verifies an explicit production configuration requirement before public deployment, and
+   choosing local authentication must not let confidential production run unencrypted. The narrow
+   SQLCipher exception classification and its preserved diagnostics stay.
+6. **MCP release note.** Approved line in section 11, checked against MCP's behaviour. The
+   workspace release note stays as approved.
+7. **Linux benchmarks.** Use the existing CI `benchmarks` job where suitable; no new infrastructure
+   and no change to required ruleset contexts. If it cannot give comparable or controlled
+   measurements, the limitation and a minimal alternative go back to the owner.
+8. **ADR 0021.** Unchanged until implementation and verification show the replacement meets the
+   encryption requirements. The waiver is retired only after SEC-2 S4 verification and owner
+   review, and never extended automatically.
+9. **Review ownership.** The owner keeps formal approval. At S1 and S3: inspectable diffs,
+   deterministic test results, negative-control evidence, a separate technical review pass, AI
+   review distinguished from independent human review, and incomplete verification and residual
+   risks reported. The two EVAL-2 S2b human reviewers are a separate requirement.
+10. **Residual deletion window.** Conditionally accepted. Evidence already sent to an approved model
+    provider cannot be recalled by deleting the local index. Conditions: existing authorization,
+    consent, deletion and expiry checks stay effective; a revocation detected before evidence is
+    sent fails closed; a retired index serves no later retrieval; cached vectors never bypass
+    execution-boundary controls; no new avoidable disclosure window. The boundary at which
+    evidence becomes external is documented in SEC-2 S2, where the retriever's final generation
+    check is placed. Any existing limitation that needs a separate decision is reported, not
+    redesigned under SEC-2.
+
+**Content integrity (owner clarification, 2026-12-13).** The content digest (section 2) covers
+security-relevant metadata (filename, page metadata, identity and ordering) as well as text and
+vectors, with an unambiguous canonical encoding. It detects corruption. Because it is unkeyed, an
+attacker who can rewrite both the data and the digest is not detected; protection against that
+comes from SQLCipher's page HMAC on keyed files. No new cryptographic mechanism is added.
+
+**Delivery.** 9–12 engineering days is a planning estimate, not a deadline. Integration order:
+#246 (with #244), #248, SEC-2 S1–S5, one reviewed security-green integration pull request, then the
+remaining drafts. Stacking uses a fresh integration branch and merges, not history rewrites or
+force pushes. Chroma code, tests and advisory ignores are removed only in SEC-2 S5.
 
 ## 16. Review ownership and evidence
 
