@@ -1125,6 +1125,65 @@ on top: allow about one review day per slice.
 - **Review checkpoint:** section 16 (inspectable evidence, a separate technical review pass,
   owner decision on proceeding).
 - **Rollback:** the module is unused by callers; delete it.
+- **Implementation record (2026-12-13).** Details the contract left open, resolved within it:
+  - **Kernel.** Distances use `numpy.einsum("ij,j->i")`, not BLAS `matmul`. Measured: `matmul`
+    gives different float32 results for the same row depending on the block it is scored in,
+    which would break bitwise agreement between the cached and streamed paths; `einsum` does not
+    (mutation M15 shows a test catches the switch). Cost: about 0.6 ms at 5,000 × 384 and 2 ms at
+    5,000 × 1,024 on the reference machine, inside P1.
+  - **Construction.** `SqliteDocumentStore(index_path, embedder, *, scope, embedding_model,
+    encryption_key=None, encryption_required=False, read_only=False, cache=None)`. The embedding
+    model identity is explicit; dimensions are recorded by the first non-empty replacement and
+    fixed after that. `retire()` is the retirement operation of section 5.1, item 9.
+  - **Opening an existing retired file** fails as `index_retired`. A new upload to that path
+    therefore needs the file removed first; SEC-2 S4 removes it after retirement.
+  - **Keyed page-1 corruption** is indistinguishable from a wrong key in SQLCipher (both fail the
+    page-1 HMAC), so it is reported as `index_key_mismatch`. Either way nothing is served,
+    written or deleted. Likewise, an unkeyed open of a file whose header is not the SQLite magic
+    (an encrypted file, or any non-SQLite or header-damaged file) is `index_key_mismatch`: the
+    two cannot be told apart without a key.
+  - **Interrupted first open.** `PRAGMA journal_mode = WAL` writes page 1 before the schema
+    commits. A writable open that finds such a file (`user_version` 0, empty `sqlite_master`)
+    finishes the initialisation under the write lock, so a crash in that window does not leave a
+    permanently unreadable file. A read-only open of it fails as `index_unreadable`.
+  - **File-system errors** before connecting (stat, header read, directory creation) fail as
+    `index_unreadable`, with the original chained; no message carries the path.
+  - **Transient SQLite errors** (`BUSY`, `LOCKED`, `NOMEM`, `IOERR`, `FULL`) map to
+    `index_resource_exhausted`; other `DatabaseError`s map to `index_unreadable`.
+  - **`MemoryError` probe.** After a `MemoryError` from a SQLCipher statement on a keyed
+    connection, a fresh connection runs `PRAGMA cipher_integrity_check`: every page failing (or
+    "not a database") means `index_key_mismatch`; some pages failing means `index_unreadable`; a
+    clean result re-raises the original `MemoryError`. The probe opens with `mode=ro` for a
+    read-only store and `mode=rw` otherwise, so it never creates a file or runs recovery for a
+    read-only store. It cannot decide, and also re-raises, when it runs out of memory itself,
+    meets a transient condition or cannot stat the file. A `MemoryError` from NumPy, JSON or
+    cache work inside a scan never reaches the probe: the scan maps it to
+    `index_resource_exhausted`, as do the cached and streamed paths for any unclassified one.
+  - **Rows beyond the header.** A scan fails as `index_unreadable` as soon as it meets more rows
+    than `chunk_count` records, before any of them is used.
+  - **A failed rollback** (after a failed write or an unknown commit outcome) discards the
+    store's connection, so it never keeps the file's write lock; that store then fails every call
+    as `index_unreadable` until it is reopened.
+  - **Closed and retired stores** fail every call, including one that would otherwise answer an
+    empty question with `[]`. `retire()` on a closed store raises `RuntimeError`; on an already
+    retired one it does nothing.
+  - **Read-only open** (`read_only=True`, `mode=ro` URI) is implemented and tested in S1 so S2 can
+    use it for MCP; writes raise `PermissionError`.
+  - **Loader checks** add two to section 5.1, item 8: `metadata.filename` must equal the
+    `filename` column, and every stored vector must be unit length (±1e-3) or zero. The content
+    digest is verified on every open and every cache load, not only at rehydration.
+  - **Telemetry.** `VectorCache.stats()` returns the item 13 counters, gauges and the last
+    `load_ms` (plus `peak_bytes`) and nothing else. The `integrity` invalidation reason exists in
+    the enum but S1 never emits it: integrity failures are found on load, before anything is
+    cached (item 7). Emitting them through the allowlisted telemetry, with its
+    allowlist and tests, is SEC-2 S2 (`packages/observability/`).
+  - **Shared helper change.** `src/storage/encrypted_sqlite.connect` gains a
+    `check_same_thread` pass-through (default unchanged), because one store connection serves
+    request threads under the per-file lock.
+  - **Lexical index.** As with Chroma today, each store object keeps its BM25 index and the chunk
+    text it needs in memory, keyed by `index_id` and generation. That memory is outside the vector
+    cache ceiling, as it is outside any ceiling today.
+  - Evidence: [`evidence/local-exact-document-index-s1/`](evidence/local-exact-document-index-s1/README.md).
 
 ### SEC-2 S2: callers, configuration and key enforcement
 
