@@ -129,8 +129,8 @@ def test_web_waits_for_a_healthy_api_and_images_use_local_tags() -> None:
 def test_streamlit_profile_has_its_own_image_and_healthcheck() -> None:
     streamlit = SERVICES["streamlit"]
 
-    # The optional developer-only UI never shares the production API image (its lock keeps
-    # Pillow below 13 because Streamlit requires it).
+    # The optional developer-only UI never shares the production API image (its lock is
+    # separate and not audited by CI).
     assert streamlit["build"]["dockerfile"] == "Dockerfile.streamlit"
     assert streamlit["image"] != SERVICES["api"]["image"]
     assert SERVICES["api"]["build"]["dockerfile"] == "Dockerfile.api"

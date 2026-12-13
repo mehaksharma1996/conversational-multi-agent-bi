@@ -19,7 +19,7 @@ These tests drive the real Streamlit element through ``AppTest``. They check tha
 * no other ``st.plotly_chart`` call site exists in the Streamlit UI.
 
 Not covered: Streamlit internals other than ``plotly_chart`` (``st.json`` and ``st.dataframe`` do
-not use orjson in Streamlit 1.65), and any later Streamlit release that serializes figures
+not use orjson in Streamlit 1.68), and any later Streamlit release that serializes figures
 differently.
 """
 

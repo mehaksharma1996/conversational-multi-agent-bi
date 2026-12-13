@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
 #
 # Optional, developer-only Streamlit compatibility UI image (ADR 0011), built only for the
-# `streamlit` compose profile from requirements-streamlit.lock. Streamlit requires pillow<13, so
-# this image keeps Pillow 12.3.0, which has known, unpatched advisories: use it for trusted local
-# development only. The production API image (Dockerfile.api) never contains Streamlit.
+# `streamlit` compose profile from requirements-streamlit.lock (Streamlit 1.68.0, Pillow 13.0.0).
+# CI does not audit that lock: use this image for trusted local development only. The
+# production API image (Dockerfile.api) never contains Streamlit.
 # See docs/operations/streamlit-developer-environment.md.
 #
 # Multi-stage: dependencies are built in a throwaway stage and only the virtual
