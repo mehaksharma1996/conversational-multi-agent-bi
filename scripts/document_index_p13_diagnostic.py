@@ -98,6 +98,7 @@ ABLATIONS: dict[str, str] = {
     "gc-freeze": "gc.freeze() after workload setup (setup objects leave the collected heap)",
     "preserialised-metadata": "canonical_metadata answered from a table built during setup",
     "ndarray-embeddings": "the embedder returns float64 ndarrays instead of Python float lists",
+    "array-interface": "the production array path: float32 rows through embed_array (a8fcc20)",
     "extra-yields-K": "K time.sleep(0) GIL releases inside every measured reader query",
     "no-index0-readers": "readers query only indexes 1-3 (no reload or lock wait on index 0)",
     "switch-interval-US": "sys.setswitchinterval(US microseconds) (diagnosis only, never a fix)",
@@ -310,6 +311,7 @@ WRITER_STAGES = (
     ("SqliteDocumentStore", "_commit", "write.commit"),
     ("VectorCache", "invalidate_path", "cache.invalidate"),
     (None, "normalize_rows", "prepare.normalise"),
+    (None, "_embed_arrays", "prepare.embed_arrays"),
     (None, "_digest_start", "write.digest_start"),
 )
 RELOAD_STAGES = (
@@ -409,6 +411,9 @@ def apply_ablations(
         elif key == "preserialised-metadata":
             context["preserialise"] = True
             applied[name] = "canonical_metadata memoised from setup"
+        elif key == "array-interface":
+            context["array_interface"] = True
+            applied[name] = "benchmark interface 'array' (embed_array, float32 rows)"
         elif key == "ndarray-embeddings":
             context["ndarray_embeddings"] = True
             applied[name] = "embedder table holds float64 ndarrays"
@@ -554,6 +559,8 @@ def child_timing(spec: dict[str, Any]) -> dict[str, Any]:
     _, embedder, _ = bench.workload(dim, count)
     generations = _build_generations(bench, count, embedder)
     _prepare_context(module, embedder, generations, context)
+    if context.get("array_interface"):
+        embedder = bench.interface_embedder(embedder, "array")
     recorder = Recorder()
     wrapped = instrument(module, recorder, fine=spec.get("fine", False))
     cache = module.VectorCache(bench.DEFAULT_CEILING_MB)
