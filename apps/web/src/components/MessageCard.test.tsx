@@ -97,7 +97,7 @@ describe("exchange presentation", () => {
     expect(screen.getByRole("heading", { level: 4, name: "Generated SQL" })).toBeInTheDocument();
     const sql = screen.getByRole("group", { name: "Generated SQL for answer 2" });
     expect(sql).toHaveAttribute("tabindex", "0");
-    expect(sql).toHaveTextContent(messageFixture.sql!);
+    expect(sql).toHaveTextContent(messageFixture.sql);
   });
 
   it("shows the server's timestamp as a machine-readable time", () => {
