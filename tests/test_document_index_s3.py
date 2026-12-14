@@ -50,7 +50,7 @@ def _build(path: Path, cache: VectorCache, vectors: np.ndarray, tag: str = "") -
     return store, embedder, [c.metadata["_id"] for c in chunks], chunks
 
 
-# --- partition selection ----------
+# --- selection (pinned to the full stable sort) ----------
 
 
 def _full_sort_prefix(positions: np.ndarray, distances: np.ndarray, top_k: int) -> tuple:
@@ -59,7 +59,7 @@ def _full_sort_prefix(positions: np.ndarray, distances: np.ndarray, top_k: int) 
 
 
 @pytest.mark.parametrize("seed", range(6))
-def test_partition_selection_equals_the_full_stable_sort(seed: int) -> None:
+def test_selection_equals_the_full_stable_sort(seed: int) -> None:
     rng = np.random.default_rng(seed)
     count = int(rng.integers(1, 400))
     # Few distinct values: ties everywhere, including across the k-th place.
@@ -374,16 +374,3 @@ def test_a_non_integer_position_is_refused_as_unreadable() -> None:
     with pytest.raises(DocumentIndexError) as raised:
         module._validate_block(_changed(3, 0, 3.0), 0, DIMENSIONS * 4, DIMENSIONS, hashlib.sha256())
     assert raised.value.category == "index_unreadable"
-
-
-def test_slice_wise_normalisation_is_bitwise_identical() -> None:
-    """Replacement normalises in slices to bound GIL holds (P13); the stored bytes are unchanged."""
-    rng = np.random.default_rng(64)
-    vectors = rng.standard_normal((1_000, 1_024)).tolist()
-    vectors[17] = [0.0] * 1_024
-    whole = module.normalize_rows(vectors)
-    step = max(1, module.NORMALIZE_SLICE_VALUES // 1_024)
-    sliced = np.concatenate(
-        [module.normalize_rows(vectors[start : start + step]) for start in range(0, 1_000, step)]
-    )
-    assert sliced.tobytes() == whole.tobytes()

@@ -89,10 +89,6 @@ SCAN_BLOCK_ROWS: Final = 512
 PAGE_CACHE_KIB: Final = 256
 MAX_DIMENSIONS: Final = 8192
 _FETCH_BATCH: Final = 500
-# Values normalised per NumPy call during a replacement. Converting Python float lists is one C
-# call that holds the GIL; all 5,000 rows at once held it for ~120 ms and stalled queries on every
-# other index (SEC-2 S3, P13). About 64k values keeps each hold to a few milliseconds.
-NORMALIZE_SLICE_VALUES: Final = 65_536
 _NORM_TOLERANCE: Final = 1e-3
 _SQLITE_MAGIC: Final = b"SQLite format 3\x00"
 _SCOPE = re.compile(r"[A-Za-z0-9_./:-]{1,200}")
@@ -1191,11 +1187,10 @@ class SqliteDocumentStore:
         dimensions = widths.pop()
         if not 1 <= dimensions <= MAX_DIMENSIONS:
             raise ValueError("Embedding dimension is out of range.")
-        matrix: npt.NDArray[np.float32] = np.empty((len(vectors), dimensions), dtype="<f4")
-        slice_rows = max(1, NORMALIZE_SLICE_VALUES // dimensions)
-        for start in range(0, len(vectors), slice_rows):
-            stop = start + slice_rows
-            matrix[start:stop] = normalize_rows(vectors[start:stop])  # per row: slice-invariant
+        # One call, deliberately. It holds the GIL for the whole conversion (~120 ms at 5,000 x
+        # 384), but slicing it spread the same work across many more concurrent queries and raised
+        # the other-index p95 by ~5-9 ms in matched P13 rounds (SEC-2 S3 diagnostic, 2026-12-14).
+        matrix = normalize_rows(vectors)
         rows = []
         for position, (chunk, vector) in enumerate(zip(chunks, matrix, strict=True)):
             metadata = canonical_metadata(dict(chunk.metadata))
@@ -1713,17 +1708,11 @@ def _query_vector(embedded: list[list[float]]) -> npt.NDArray[np.float32]:
 def _select(
     positions: npt.NDArray[np.int64], distances: npt.NDArray[np.float32], top_k: int
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]:
-    """The first ``top_k`` of a full stable sort by (distance, position); ``positions`` ascending.
+    """Full stable sort by (distance, position); ``positions`` must be ascending.
 
-    A partition finds the k-th smallest distance, every candidate at or below it is kept (so ties
-    straddling the k-th place are all present, in position order), and only those are stably
-    sorted. The result equals the full stable sort's prefix exactly (SEC-2 S3; pinned by
-    ``test_partition_selection_equals_the_full_stable_sort``).
+    One NumPy call on purpose. A partition-then-sort variant was faster alone but made several
+    GIL-releasing calls per query; in matched P13 rounds it raised the other-index p95 by ~5 ms,
+    with no P8 gain (SEC-2 S3 diagnostic, 2026-12-14).
     """
-    if top_k >= distances.size:
-        order = np.argsort(distances, kind="stable")
-        return positions[order], distances[order]
-    kth = np.partition(distances, top_k - 1)[top_k - 1]
-    candidates = np.flatnonzero(distances <= kth)
-    order = candidates[np.argsort(distances[candidates], kind="stable")][:top_k]
+    order = np.argsort(distances, kind="stable")[:top_k]
     return positions[order], distances[order]
