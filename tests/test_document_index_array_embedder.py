@@ -558,3 +558,22 @@ def test_chroma_keeps_using_lists_from_an_array_native_embedder(tmp_path: Path) 
     assert embedder.returned == []  # only embed_texts was used
     found = store.query("q0", top_k=3)
     assert len(found) == 3
+
+
+def test_the_production_composition_never_converts_through_lists(tmp_path: Path) -> None:
+    """API default: SentenceTransformerEmbedder behind CachingTextEmbedder into the sqlite index."""
+    model = SentenceTransformerEmbedder("some-local-model")
+    model._model = _FakeModel()  # type: ignore[assignment]
+
+    def forbidden(texts: list[str]) -> list[list[float]]:
+        raise AssertionError("the sqlite index must not call embed_texts on this path")
+
+    model.embed_texts = forbidden  # type: ignore[method-assign]
+    for embedder in (model, _caching(model)):
+        assert is_array_native(embedder)
+        store = _open(
+            tmp_path / str(id(embedder)) / "index.sqlite3", embedder, cache=VectorCache(32)
+        )
+        store.replace_chunks(_chunks(130), batch_size=64)
+        assert len(store.query("t5", top_k=3)) == 3
+        store.close()
