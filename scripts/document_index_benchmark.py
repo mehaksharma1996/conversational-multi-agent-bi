@@ -245,12 +245,55 @@ def memory_mb() -> tuple[float, float]:
             kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb
         )
         return counters.PeakWorkingSetSize / 2**20, counters.WorkingSetSize / 2**20
-    import resource
-
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    # Linux: VmHWM, not ru_maxrss. ru_maxrss survives execve, so a child started by a large parent
+    # reports the parent's high-water mark (SEC-2 S3 P9: every child read about 350 MB on CI).
+    status = _proc_status_mb()
+    if "VmHWM" in status and "VmRSS" in status:
+        return status["VmHWM"], status["VmRSS"]
     with open("/proc/self/statm", encoding="ascii") as handle:
         current = int(handle.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
-    return peak, current
+    legacy = legacy_peak_mb()
+    return (legacy if legacy is not None else current), current
+
+
+def legacy_peak_mb() -> float | None:
+    """The pre-correction Linux peak, ``ru_maxrss`` (survives execve); ``None`` on Windows."""
+    if sys.platform == "win32":
+        return None
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
+
+def _proc_status_mb() -> dict[str, float]:
+    """``VmHWM`` and ``VmRSS`` of this process from ``/proc/self/status``, in MiB."""
+    values: dict[str, float] = {}
+    try:
+        with open("/proc/self/status", encoding="ascii") as handle:
+            for line in handle:
+                key, _, rest = line.partition(":")
+                if key in ("VmHWM", "VmRSS"):
+                    values[key] = int(rest.split()[0]) / 1024
+    except OSError:
+        return {}
+    return values
+
+
+def reset_peak() -> bool:
+    """Reset this process's peak RSS to its current RSS (Linux >= 4.0); ``False`` if unsupported.
+
+    The measured peak then starts at the baseline, so workload setup before the baseline cannot
+    be counted. Windows has no equivalent; its child processes start with a fresh peak, and the
+    pre-baseline peak is reported so a reader can see whether setup dominated it.
+    """
+    if sys.platform != "linux":
+        return False
+    try:
+        with open("/proc/self/clear_refs", "w", encoding="ascii") as handle:
+            handle.write("5")
+    except OSError:
+        return False
+    return True
 
 
 # --- in-process cases (P1-P4, P6-P8) ----------
@@ -358,6 +401,9 @@ def child_cold(backend: str, path: Path, dim: int, count: int) -> dict:
 def child_memory(backend: str, dim: int, count: int, workdir: Path) -> dict:
     chunks, embedder, _ = workload(dim, count)
     gc.collect()
+    inherited = legacy_peak_mb()
+    peak_before, _ = memory_mb()
+    reset = reset_peak()
     _, baseline = memory_mb()
     directory = workdir / f"memory-{backend}-{dim}-{os.getpid()}"
     store = open_store(backend, directory / "index.sqlite3", embedder)
@@ -365,9 +411,33 @@ def child_memory(backend: str, dim: int, count: int, workdir: Path) -> dict:
     for index in range(200):
         store.query(QUESTIONS[index % len(QUESTIONS)], top_k=12)
     peak, _ = memory_mb()
+    legacy = legacy_peak_mb()
     store.close()
     shutil.rmtree(directory, ignore_errors=True)
-    return {"P9_peak_delta_mb": peak - baseline}
+    return {
+        "P9_peak_delta_mb": peak - baseline,
+        **_memory_attribution(baseline, peak, peak_before, reset, inherited, legacy),
+    }
+
+
+def _memory_attribution(
+    baseline: float,
+    peak: float,
+    peak_before: float,
+    reset: bool,
+    inherited: float | None,
+    legacy: float | None,
+) -> dict[str, object]:
+    """How a peak delta was measured, so a P9 or P12 figure can be audited (SEC-2 S3)."""
+    return {
+        "baseline_mb": round(baseline, 1),
+        "peak_mb": round(peak, 1),
+        "peak_before_baseline_mb": round(peak_before, 1),
+        "peak_reset_at_baseline": reset,
+        "legacy_ru_maxrss_at_baseline_mb": None if inherited is None else round(inherited, 1),
+        "legacy_ru_maxrss_delta_mb": None if legacy is None else round(legacy - baseline, 1),
+        "peak_source": "VmHWM" if sys.platform == "linux" else "PeakWorkingSetSize",
+    }
 
 
 def child_many(dim: int, count: int, chunks_per_index: int, workdir: Path) -> dict:
@@ -385,6 +455,9 @@ def child_many(dim: int, count: int, chunks_per_index: int, workdir: Path) -> di
         copies.append(target)
     del chunks
     gc.collect()
+    inherited = legacy_peak_mb()
+    peak_before, _ = memory_mb()
+    reset = reset_peak()
     _, baseline = memory_mb()
     cache = VectorCache(DEFAULT_CEILING_MB)
     stores = [open_store("sqlite", path, embedder, cache) for path in copies]
@@ -392,6 +465,7 @@ def child_many(dim: int, count: int, chunks_per_index: int, workdir: Path) -> di
         for store in stores:
             store.query(QUESTIONS[0], top_k=12)
     peak, _ = memory_mb()
+    legacy = legacy_peak_mb()
     stats = cache.stats()
     for store in stores:
         store.close()
@@ -399,6 +473,7 @@ def child_many(dim: int, count: int, chunks_per_index: int, workdir: Path) -> di
         path.unlink()
     return {
         "peak_delta_mb": peak - baseline,
+        **_memory_attribution(baseline, peak, peak_before, reset, inherited, legacy),
         "cache_peak_mb": stats["peak_bytes"] / 2**20,
         "ceiling_mb": DEFAULT_CEILING_MB,
         "evictions": stats["evictions"],
@@ -535,6 +610,7 @@ def run_group(workdir: Path, *, quick: bool) -> dict:
         "in_process": {},
         "cold": {},
         "memory": {},
+        "memory_attribution": {},
         "many": {},
         "concurrency": {},
     }
@@ -559,11 +635,13 @@ def run_group(workdir: Path, *, quick: bool) -> dict:
             report["cold"][f"{backend}/{dim}"] = {
                 key: percentiles([sample[key] for sample in samples]) for key in samples[0]
             }
-            peaks = [
-                _child(workdir, "memory", backend, str(dim), str(largest))["P9_peak_delta_mb"]
+            runs = [
+                _child(workdir, "memory", backend, str(dim), str(largest))
                 for _ in range(profile.memory_runs)
             ]
+            peaks = [run["P9_peak_delta_mb"] for run in runs]
             report["memory"][f"{backend}/{dim}"] = round(statistics.median(peaks), 1)
+            report["memory_attribution"][f"{backend}/{dim}"] = runs
             report["concurrency"][f"{backend}/{dim}"] = _child(
                 workdir,
                 "concurrency",

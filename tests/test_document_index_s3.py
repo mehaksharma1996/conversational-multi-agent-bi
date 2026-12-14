@@ -1,12 +1,13 @@
 """SEC-2 S3: the performance changes keep every S1/S2 guarantee (contract sections 3, 5 and 7).
 
-- Partition selection equals the full stable sort's prefix, ties included.
+- Selection is the full stable sort (ties included); the S3 partition variant was reverted (P13).
 - The ``vecdot`` kernel keeps cached and streamed results bitwise equal at 1,024-d and stays within
   τ of the float64 reference (R1); identical rows tie bitwise (R2).
 - Scoring outside the file lock never mixes generations: a replacement or retirement that lands
   while a query scores is detected before rows are fetched.
 - The column-wise block validator accepts and rejects exactly what the S1 per-row validator did,
   and its digest stream equals the writer's per-row framing.
+- A benchmark child's peak memory excludes its parent's high-water mark (Linux, P9 and P12).
 
 Offline, seeded and deterministic.
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ import numpy as np
 import pytest
 
 import src.documents.sqlite_index as module
+from scripts.offline_execution import run_offline_python
 from src.documents.chunker import DocumentChunk
 from src.documents.index_types import DocumentIndexError, IndexGenerationChanged
 from src.documents.sqlite_index import VectorCache, _select, canonical_metadata
@@ -374,3 +377,26 @@ def test_a_non_integer_position_is_refused_as_unreadable() -> None:
     with pytest.raises(DocumentIndexError) as raised:
         module._validate_block(_changed(3, 0, 3.0), 0, DIMENSIONS * 4, DIMENSIONS, hashlib.sha256())
     assert raised.value.category == "index_unreadable"
+
+
+# --- P9/P12 instrument: a child's peak excludes its parent's high-water mark ----------
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Linux ru_maxrss survives execve; VmHWM does not"
+)
+def test_a_benchmark_child_peak_excludes_the_parent_high_water_mark(tmp_path: Path) -> None:
+    """The S3 Linux P9 figure (about 350 MB for every case) was the parent's ``ru_maxrss``."""
+    ballast = b"\x01" * (512 * 2**20)  # resident in this (parent) process
+    completed = run_offline_python(
+        [sys.executable, "-m", "scripts.document_index_benchmark", str(tmp_path), "memory"]
+        + ["sqlite", "384", "200"],
+        capture_output=True,
+    )
+    assert completed.returncode == 0, completed.stderr[-1_500:]
+    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert len(ballast) == 512 * 2**20
+    assert result["peak_source"] == "VmHWM"
+    assert result["peak_reset_at_baseline"] is True
+    assert result["peak_mb"] < 512, result
+    assert result["P9_peak_delta_mb"] < 100, result
