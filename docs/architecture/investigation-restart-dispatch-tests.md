@@ -5,32 +5,52 @@ checkpoint or parallel specialist implementation was exercised. [#149](https://g
 is design only. [ADR 0025](../adr/0025-durable-encrypted-investigation-checkpoints.md)
 remains proposed. A separate implementation issue follows approval.
 
-## Restore contract to settle before approval
+## Decisions to settle before approval
 
-1. **What can a person review after restart?** Decision 3 requires a pending approval and
-   consent recipients. Decision 6 describes only validated state and closed usage. In
-   `packages/investigation/state.py`, `ProposalRecord` already carries usage and cost but
-   deliberately excludes missing information. In `apps/api/investigations.py`,
-   `proposal_review` needs the review wrapper and pending expiry, and `decide_plan` needs a
-   registered live entry. The approval service keeps an `InvestigationProposalRun`.
-   Execution reads its guarded graph and original `schema_fields`. Approve a versioned
-   encrypted envelope that binds the original pending record, recipients and minimum review
-   and schema context to the state, or specify a trusted source for exact reconstruction.
-   Derive approval requirements from the validated plan. Preserve the original omissions
-   shown to the reviewer. Interrupt if any required context cannot be proven. Never
-   deserialize a live run, customer credentials or a grant.
-2. **When is a transition durable?** Metadata and workspace content use separate stores.
-   Define the commit order and cleanup after a crash. Proposed rule: publish pending metadata
-   only after writing encrypted content, and invalidate pending metadata before acknowledging
-   a decision or starting work. A partial pair cannot authorize work. Decision 7 requires
-   deletion on interruption, while rollback forbids reading the table when disabled.
-   Specify how inaccessible rows are purged on the next keyed opening or workspace removal.
-   A lost key can prevent physical row deletion. Distinguish logical invalidation from erasure.
-3. **Can a backup revive a closed pause?** A sequence rejects an old payload paired with
-   newer metadata. A matching older backup rolls back both. Confirm acceptance of ADR 0025's
-   residual risk of a renewed human decision before the original deadline. If unacceptable,
-   require restored backups to interrupt pending records until a trustworthy freshness check
-   exists outside that backup.
+Verified against `3a44269`. Each is an owner decision; the recommendation is ours.
+
+- **D1. Accept ADR 0025, amended by D2-D7.** It is still Proposed; #149's acceptance needs it
+  approved. Recommend accepting it only together with the amendments below, because decisions
+  2, 3 and 6 as written cannot be implemented against today's trust seams (D2, D3).
+- **D2. What a reviewer sees after a restart.** `proposal_review` returns nothing without the
+  live wrapper (`apps/api/investigations.py`), and missing information is not checkpointed
+  (`src/orchestration/investigation_proposal.py`; the INV-4 brief left its persistence to later
+  work). Cost is in `ProposalRecord`; requirements derive from the plan
+  (`approval_requirements_for`). Recommend storing the validated missing information, pending
+  approval and planning consent recipients in the same encrypted envelope, revalidated on read,
+  display-only, and still treated as untrusted model output. Without them, interrupt. Restoring
+  a pause without its omissions would ask a person to approve less than they saw.
+- **D3. A trusted rehydration seam.** The approval service and the execution handoff accept
+  only an exact `InvestigationProposalRun`. They read it through a live graph on a strict
+  in-memory saver (`investigation_approval.py`, `_verify_handoff` in
+  `investigation_execution.py`). A run cannot be rebuilt without its planning gateway and
+  adapter, and `update_state` would bypass the guarded writers. Recommend a frozen, trusted
+  "approved proposal source" value that only the proposal run and the restorer can mint, carrying
+  a revalidated state view and `schema_fields`. The service and handoff would accept that value.
+  This changes shared orchestration code: an integration request, not this workstream's change.
+- **D4. Commit order across the two stores.** Records are in `metadata.db`, content in the
+  workspace's `investigations.db`; reports write content then digest. Recommend: write the
+  checkpoint row, then publish the record's sequence and digest; to leave the pause, retire
+  the record first and then delete the row. A half without the other interrupts. Rows are
+  deleted, never read, on any keyed open even with the setting off. ADR 0025's rollback text
+  ("never read") and decision 7 ("deleted on interruption") conflict until this is said. A lost
+  key leaves logical invalidation only; erasure comes with the workspace directory.
+- **D5. Paired backup replay.** `scripts/workspace_backup.py` copies `metadata.db` and every
+  workspace file, `investigations.db` included, so an older archive restores a matching pair.
+  Its verification integrity-checks `content.db` and Chroma files, not `investigations.db`.
+  The metadata copy and the file copies are not one atomic snapshot. Recommend that
+  `restore_backup` leaves a marker that makes the next start interrupt every checkpointed pause
+  (a fixed code), rather than accepting ADR 0025's residual risk. A torn archive then still
+  fails closed through the sequence and digest checks.
+- **D6. What the epoch binding proves.** `AUTHORITY_EPOCH` is the constant `1`
+  (`apps/api/investigations.py`), so binding it detects no revocation. Restore relies on the
+  live consent, workspace and capability checks at decision time. Recommend stating that in the
+  ADR and testing withdrawal during downtime, rather than adding an epoch store now.
+- **D7. Startup integration and reporting.** `_reconcile_investigations` runs before the orphan
+  sweep and counts every change as `investigations_interrupted`. Recommend restoring after
+  `repository.recover()` and workspace expiry, re-occupying the conversation slot without a
+  second `agent.investigation_proposed`, and adding an allowlisted `investigations_restored`
+  count.
 
 ## INV-12 offline test matrix
 
@@ -81,3 +101,14 @@ LangGraph `Send`. Leave dispatch off by default. A default change requires separ
   `tests/test_eval3_concurrency_rate_limits.py`. Interleave two tenants and verify attribution
   and limits independently. Preserve each adapter's existing retry policy. A bounded
   single-attempt adapter must never inherit a retry from a different provider.
+
+**Measured constraint for INV-13's "results equal sequential runs".** `BudgetLedger.authorize`
+counts outstanding reservations at their full size, and a refused reservation closes the ledger
+as `exhausted`. With two calls that each reserve 100 input tokens and use 40, under a 150-token
+limit, the sequential order runs both. Overlapped, the second is refused and the investigation
+ends `budget_exhausted`. Equality with the sequential reference therefore holds only away from
+budget edges, unless the design changes admission. Choosing that admission rule is an INV-13
+decision. The scripted suite must include an edge case either way. Its offline pin is
+`tests/test_investigation_parallel_readiness.py`, together with the sequential fork-join
+reference, a guard that specialists keep no shared mutable state, and a guard that no
+investigation module can fan out work today.
