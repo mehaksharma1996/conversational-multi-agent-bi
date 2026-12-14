@@ -38,6 +38,7 @@ checked by `tests/test_docs_index.py`, which also fails when a page in `architec
 | [Accessibility baseline](architecture/accessibility-baseline.md) | Accessibility rules for the web client |
 | [Frontend bundle budget](architecture/frontend-bundle-budget.md) | Bundle budgets and how to change them |
 | [Local container release](architecture/local-container-release.md) | The local container topology |
+| [Investigation restart and dispatch tests](architecture/investigation-restart-dispatch-tests.md) | Proposed INV-12 and INV-13 acceptance tests and open decisions |
 
 **Historical records from the modernization phases.** These are kept for history and may describe
 an earlier state of the code: [modernization baseline](architecture/modernization-baseline.md),
