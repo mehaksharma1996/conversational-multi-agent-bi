@@ -74,6 +74,8 @@ from src.agents.rag_agent import RAGAgentError
 from src.agents.report_agent import report_to_markdown
 from src.agents.sql_agent import SQLAgentError
 from src.documents.embedding import EmbeddingError
+from src.documents.index_selection import index_cache_attributes, index_directory
+from src.documents.index_types import DocumentIndexError
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.ingestion.pdf_loader import PDFLoadError
 from src.llm.base import LLMClient, LLMConfigurationError, LLMGenerationError
@@ -452,8 +454,10 @@ async def create_document_collection(
                 service.index,
                 IndexDocumentsCommand(
                     documents=tuple(payloads),
-                    persist_dir=repository.workspace_dir(workspace_id, identity.tenant_id)
-                    / "vectorstore",
+                    persist_dir=index_directory(
+                        repository.workspace_dir(workspace_id, identity.tenant_id),
+                        settings.document_index_backend,
+                    ),
                     embedding_model=settings.embedding_model,
                     max_pages=settings.max_pdf_pages,
                     max_chunks=settings.max_document_chunks,
@@ -470,13 +474,24 @@ async def create_document_collection(
                     pgvector_auto_migrate=settings.postgres_auto_migrate,
                     cache_tenant_id=identity.tenant_id,
                     cache_workspace_id=workspace_id,
+                    encryption_key=settings.sqlite_encryption_key,
+                    encryption_required=settings.document_index_encryption_required,
                 ),
             )
             operation.set(
                 document_count=len(indexed.filenames),
                 page_count=indexed.page_count,
                 chunk_count=indexed.chunk_count,
+                **_document_index_attributes(settings),
             )
+    except DocumentIndexError as exc:
+        # A closed category only: the message never carries a path or content (section 6).
+        raise ApiError(
+            503 if exc.category == "index_resource_exhausted" else 422,
+            "document_index_unavailable",
+            "The workspace's document index cannot be written. Delete the documents and upload "
+            "them again, or try again later.",
+        ) from exc
     except (PDFLoadError, EmbeddingError, ValueError) as exc:
         raise ApiError(422, "invalid_document_collection", str(exc)) from exc
 
@@ -692,10 +707,14 @@ def create_message(
                     retrieval_candidates=exc.candidates_considered,
                     retrieval_accepted=0,
                     retrieval_rejected_distance=exc.candidates_rejected_by_distance,
+                    document_index_failure=exc.index_failure,
+                    retrieval_generation_conflict=exc.generation_conflict or None,
                 )
                 raise
             finally:
                 operation.set(route=orchestrator.last_route)
+                if documents is not None:
+                    operation.set(**_document_index_attributes(settings))
             operation.set(**_answer_attributes(result))
     except (
         LLMConfigurationError,
@@ -1086,6 +1105,13 @@ def get_export_content(
         size_bytes=len(export.payload),
     )
     return _download(export.payload, export.filename, export.media_type)
+
+
+def _document_index_attributes(settings: Settings) -> dict[str, object]:
+    """The vector cache's content-free counters, only when the sqlite backend is selected."""
+    if settings.document_index_backend != "sqlite":
+        return {}
+    return {"document_index_backend": "sqlite", **index_cache_attributes()}
 
 
 def _answer_attributes(result: OrchestratorResult) -> dict[str, object]:

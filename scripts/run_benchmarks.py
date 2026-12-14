@@ -56,8 +56,8 @@ from packages.retrieval.service import (  # noqa: E402 - offline boundary must r
 from src.analytics.anomaly_detection import recommend_anomaly_features  # noqa: E402
 from src.analytics.pipeline import build_analysis_bundle  # noqa: E402
 from src.documents.chunker import chunk_document_pages  # noqa: E402
+from src.documents.index_selection import DocumentIndexStore, open_document_index  # noqa: E402
 from src.documents.retriever import DocumentRetriever  # noqa: E402
-from src.documents.vector_store import ChromaDocumentStore  # noqa: E402
 from src.ingestion.pdf_loader import load_pdf_file  # noqa: E402
 from src.profiling.data_profiler import profile_dataframe  # noqa: E402
 from src.profiling.schema_mapper import map_schema  # noqa: E402
@@ -243,6 +243,20 @@ def _sql_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
                 yield Case(f"sql_execute/{label}/rows={rows}", rows, "rows", 1, execute)
 
 
+_INDEX_BACKEND = {"name": "chroma"}  # set by --index-backend (SEC-2 S2); chroma until S4
+
+
+def _open_bench_store(directory: Path, embedder: HashingEmbedder) -> DocumentIndexStore:
+    """A store of the selected backend through the shared selector (never keyed, synthetic data)."""
+    return open_document_index(
+        _INDEX_BACKEND["name"],
+        directory=directory,
+        embedder=embedder,
+        embedding_model=embedder.name,
+        scope=f"benchmark/{directory.name}",
+    )
+
+
 def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
     embedder = HashingEmbedder()
     questions = [
@@ -257,7 +271,7 @@ def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
             for index in range(count)
         ]
         chunks = chunk_document_pages(pages, "bench.pdf", document_id=f"bench-{count}")
-        store = ChromaDocumentStore(workdir / f"chroma-{count}", embedder)
+        store = _open_bench_store(workdir / f"chroma-{count}", embedder)
         store.replace_chunks(chunks)
         for hybrid in (False, True):
             retriever = DocumentRetriever(store, max_distance=None, default_top_k=4, hybrid=hybrid)
@@ -278,7 +292,7 @@ def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
 
         def rebuild(chunks=chunks, count: int = count, builds=builds) -> object:
             builds["runs"] += 1
-            scratch = ChromaDocumentStore(
+            scratch = _open_bench_store(
                 workdir / f"chroma-build-{count}-{builds['runs']}", embedder
             )
             try:
@@ -311,7 +325,7 @@ def _pdf_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
 
         def embed_and_store(chunks=chunks, pages: int = pages, counter=counter) -> object:
             counter["runs"] += 1
-            store = ChromaDocumentStore(
+            store = _open_bench_store(
                 workdir / f"pdf-embed-{pages}-{counter['runs']}", HashingEmbedder()
             )
             try:
@@ -332,6 +346,8 @@ def _pdf_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
                     max_chunks=100_000,
                     retrieval_top_k=4,
                     retrieval_max_distance=None,
+                    index_backend=_INDEX_BACKEND["name"],
+                    index_scope=f"benchmark/pdf-e2e-{pages}",
                 )
             )
             result.retriever.close()
@@ -448,6 +464,7 @@ def run(
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "seed": SEED,
         "mode": "quick" if sizes is QUICK else "standard",
+        "index_backend": _INDEX_BACKEND["name"],
         "environment": environment(),
         "results": results,
         "profile": profile_output,
@@ -501,7 +518,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", type=invocation_path, help="write the JSON report to this path")
     parser.add_argument("--profile", metavar="CASE", help="cProfile one case instead of timing it")
     parser.add_argument("--list", action="store_true", help="list benchmark groups and exit")
+    parser.add_argument(
+        "--index-backend",
+        choices=("chroma", "sqlite"),
+        default="chroma",
+        help="document index for the retrieval and pdf groups (SEC-2; chroma until S4)",
+    )
     args = parser.parse_args(argv)
+    _INDEX_BACKEND["name"] = args.index_backend
 
     if args.list:
         for benchmark in BENCHMARKS:

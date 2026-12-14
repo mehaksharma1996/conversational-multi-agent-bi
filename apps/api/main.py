@@ -54,6 +54,7 @@ from packages.retrieval import DocumentApplicationService
 from src.documents.embedding import SentenceTransformerEmbedder, TextEmbedder
 from src.documents.embedding_cache import EmbeddingVectorCache
 from src.documents.reranker import Reranker, SentenceTransformerReranker
+from src.documents.sqlite_index import configure_vector_cache
 from src.llm.base import LLMClient
 from src.llm.factory import build_llm_client
 from src.orchestration.investigation_telemetry import report_investigation_ended
@@ -79,8 +80,12 @@ def create_app(
     enforce_local_only_tracing()
     active_settings = settings or get_settings()
     active_settings.validate_identity_configuration()
+    active_settings.validate_encryption_configuration()
     active_settings.validate_document_index_configuration()
     active_settings.validate_investigation_model_configuration()
+    if active_settings.document_index_backend == "sqlite":
+        # The process-wide ceiling is fixed at start (contract section 5.1, item 4).
+        configure_vector_cache(active_settings.document_index_cache_max_mb)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -475,6 +480,8 @@ def _start(app: FastAPI) -> None:
         gemini_configured=settings.hosted_model_configured,
         local_only_mode=settings.local_only_mode,
         sqlite_encrypted=settings.sqlite_encryption_key is not None,
+        document_index_backend=settings.document_index_backend,
+        document_index_encrypted=settings.document_index_encrypted,
         sweep_enabled=settings.sweep_orphaned_workspaces,
         orphans_swept=swept_count,
         orphan_sweep_failures=failures,

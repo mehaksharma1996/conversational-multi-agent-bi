@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 from io import BytesIO
+from pathlib import Path
 
 import streamlit as st
 
@@ -17,8 +18,8 @@ from packages.analytics import (
 )
 from src.documents.chunker import chunk_document_pages
 from src.documents.embedding import EmbeddingError, SentenceTransformerEmbedder
+from src.documents.index_selection import DocumentIndexStore, index_directory, open_document_index
 from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
 from src.ingestion.pdf_loader import PDFLoadError, count_pdf_pages, load_pdf_file
 from src.ingestion.tabular_loader import TabularLoadError
 from src.memory.session_keys import (
@@ -47,7 +48,7 @@ def render_upload_panel(settings: Settings) -> None:
     st.header("Inputs")
     generation = int(st.session_state.get(UPLOADER_GENERATION, 0))
     if st.button("Reset session data", use_container_width=True):
-        _close_active_document_store()
+        _close_active_document_store(retire=True)
         clear_all_workflow_state(st.session_state)
         st.session_state[UPLOADER_GENERATION] = generation + 1
         try:
@@ -212,9 +213,9 @@ def _handle_pdf_uploads(
 ) -> None:
     """Index a PDF upload, preserving the previous good index on failure.
 
-    ChromaDocumentStore.replace_chunks() only swaps the new content into the
-    canonical collection after every chunk has been embedded and added
-    successfully, so a failure never leaves a partial index. If indexing
+    replace_chunks() (Chroma or the sqlite backend) only swaps the new content
+    in after every chunk has been embedded and stored successfully, so a
+    failure never leaves a partial index. If indexing
     fails, the previous index (if any) is reopened so RAG keeps working
     against the last known-good documents while a Retry option is shown.
     """
@@ -266,10 +267,7 @@ def _handle_pdf_uploads(
             raise ValueError(
                 f"Document indexing is limited to {settings.max_document_chunks:,} chunks."
             )
-        store = ChromaDocumentStore(
-            persist_dir=settings.chroma_persist_dir,
-            embedder=_get_embedder(settings.embedding_model),
-        )
+        store = _open_document_store(settings)
         store.replace_chunks(chunks)
     except (PDFLoadError, EmbeddingError, ValueError) as exc:
         st.session_state[DOCUMENT_ERROR] = str(exc)
@@ -303,10 +301,7 @@ def _restore_previous_document_retriever(settings: Settings) -> None:
     """Reopen a retriever for the last successfully indexed documents, if any."""
     if DOCUMENT_STATUS not in st.session_state:
         return
-    store = ChromaDocumentStore(
-        persist_dir=settings.chroma_persist_dir,
-        embedder=_get_embedder(settings.embedding_model),
-    )
+    store = _open_document_store(settings)
     st.session_state[DOCUMENT_RETRIEVER] = DocumentRetriever(
         store,
         max_distance=settings.retrieval_max_distance,
@@ -325,19 +320,53 @@ def _get_embedder(model_name: str) -> SentenceTransformerEmbedder:
     return SentenceTransformerEmbedder(model_name)
 
 
-def _reset_document_store(settings: Settings) -> None:
-    if not settings.chroma_persist_dir.exists():
-        return
-    store = ChromaDocumentStore(
-        persist_dir=settings.chroma_persist_dir,
+def _document_directory(settings: Settings) -> Path:
+    """The selected backend's directory: ``vectorstore`` (Chroma) or ``docindex`` (sqlite)."""
+    if settings.document_index_backend == "sqlite":
+        if settings.document_index_dir is None:
+            raise ValueError("DOCUMENT_INDEX_DIR is not configured.")
+        return settings.document_index_dir
+    return settings.chroma_persist_dir
+
+
+def _open_document_store(settings: Settings) -> DocumentIndexStore:
+    """Open the session's index through the shared selector (ADR 0027, SEC-2 S2).
+
+    The scope is ``streamlit/<session>``; the session directory and id are server-derived. A
+    sqlite index under ``API_AUTH_MODE=oidc`` would need a key, as in the API.
+    """
+    backend = settings.document_index_backend
+    if backend not in {"chroma", "sqlite"}:
+        raise ValueError("Streamlit supports the chroma and sqlite document index backends.")
+    directory = _document_directory(settings)
+    if backend == "sqlite" and settings.session_dir is not None:
+        directory = index_directory(settings.session_dir, backend)
+    return open_document_index(
+        backend,
+        directory=directory,
         embedder=_get_embedder(settings.embedding_model),
+        embedding_model=settings.embedding_model,
+        scope=f"streamlit/{settings.session_id or 'local'}",
+        encryption_key=settings.sqlite_encryption_key,
+        encryption_required=settings.document_index_encryption_required,
     )
+
+
+def _reset_document_store(settings: Settings) -> None:
+    if not _document_directory(settings).exists():
+        return
+    store = _open_document_store(settings)
     store.reset()
     store.close()
 
 
-def _close_active_document_store() -> None:
+def _close_active_document_store(*, retire: bool = False) -> None:
+    """Close the active index; ``retire=True`` first retires it (session reset removes it)."""
     retriever = st.session_state.get(DOCUMENT_RETRIEVER)
+    if retire:
+        retire_index = getattr(retriever, "retire", None)
+        if callable(retire_index):
+            retire_index()
     close = getattr(retriever, "close", None)
     if callable(close):
         close()

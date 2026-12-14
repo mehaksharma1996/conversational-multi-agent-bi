@@ -1219,6 +1219,106 @@ on top: allow about one review day per slice.
   directory instead of a file; the startup key check removed (a test fails).
 - **Effort:** 1.5–2 days (was 1–1.5).
 - **Rollback:** the backend value `chroma` still works.
+- **Implementation record (2026-12-13).** Details the contract left open, resolved within it, and
+  interpretations the owner should confirm at the S2 checkpoint:
+  - **Selector.** `src/documents/index_selection.py`: `open_document_index(backend, ...)` is the
+    only construction path for the API (upload and rehydration through
+    `packages/retrieval/service.py`), MCP, Streamlit, the evaluation environment, the benchmarks
+    and `scripts/mcp_tool_eval.py`. `index_directory(root, backend)` maps `chroma` to
+    `vectorstore/` and `sqlite` to `docindex/` (file `index.sqlite3`); the two never overlap, and a
+    resolved path that is not the expected direct child of the workspace (for example through a
+    symlink) is refused. An unknown backend raises; `sqlite` without a scope raises. The
+    rehydrator opens the backend recorded on the collection row, so an index is never read as
+    another backend's.
+  - **Key enforcement (section 8).** Layer 1: `Settings.validate_encryption_configuration()`
+    runs in `get_settings()` and again in `create_app()`. `API_AUTH_MODE=oidc` is the
+    confidential-production proxy and requires a 32-byte `APP_ENCRYPTION_KEY` whatever the
+    backend; a malformed key fails without echoing it. Layer 2: the selector passes
+    `encryption_required`, so a store refuses to create or open an unkeyed file. Layer 3: the file
+    itself (`index_key_mismatch` for a wrong, missing or unexpected key; the file is unchanged).
+    Authentication mode and deployment classification stay distinct settings; the proxy is
+    interim. **DEP-1 requirement:** the production profile must declare deployment classification
+    explicitly and make the key requirement follow it rather than `API_AUTH_MODE`. ADR 0021 is
+    neither extended nor retired. The Chroma backend is not refused under OIDC: the ADR 0021
+    waiver covers it until S4 (owner to confirm).
+  - **Renamed variables (interpretation).** `CHROMA_PERSIST_DIR` and `MCP_VECTORSTORE_DIR` fail
+    closed, with a message naming the replacement, when the backend is `sqlite`. With `chroma`
+    they keep working until S5, because the existing Chroma configuration must stay compatible;
+    section 11 says S2 makes `MCP_VECTORSTORE_DIR` fail outright. Owner to confirm.
+  - **MCP.** New `MCP_DOCUMENT_INDEX_WORKSPACE` (`ws_<32 hex>`) binds the read-only open to scope
+    `<MCP tenant>/<workspace>`, so another tenant's file fails as `index_scope_mismatch`. MCP
+    opens with `mode=ro`: writes raise `PermissionError`, and the file bytes are unchanged.
+  - **Hot journal (discrepancy, not changed).** In WAL mode a `mode=ro` open of a crash image
+    succeeds, reads only committed frames, and creates the `-shm` file. It does not "fail while a
+    hot journal exists" as the S2 acceptance line says; no uncommitted data is ever served. The
+    acceptance line needs restating for WAL, or a stricter check; owner to decide.
+  - **Generation consistency.** `DocumentRetriever.retrieve()` reads `current_generation()` once
+    and passes it as `expected_generation` to the dense query and the lexical search. On
+    `IndexGenerationChanged`, or a final generation check that differs, it retries once; a second
+    conflict returns no evidence with `generation_conflict=True`, and the RAG agent refuses before
+    any model call. Backends without generations (Chroma, pgvector) are unchanged.
+  - **Failure mapping.** `DocumentIndexError` reaches the API as `document_index_unavailable`
+    (503 for `index_resource_exhausted`, 422 otherwise) on upload, and as a fixed-text
+    `RAGAgentError` on questions; both map to the `retrieval_or_grounding` error category. No
+    message carries a path, filename or key.
+  - **Lifecycle.** Workspace deletion retires the index (cache entries dropped and the identity
+    barred), then removes the directory. Collection deletion keeps today's reset, because a
+    retired file blocks re-upload to the same path until S4 removes retired files. Streamlit's
+    reset retires the session's index; its periodic expiry cleanup removes other sessions'
+    directories without retiring them in this process (Streamlit is developer-only; recorded
+    limitation).
+  - **Telemetry.** Allowlisted, content-free: `document_index_backend`, `document_index_encrypted`,
+    `document_index_failure` (category token), `retrieval_generation_retries`,
+    `retrieval_generation_conflict`, and the `index_cache_*` counters and gauges (including one
+    counter per invalidation reason). `peak_bytes` is not exported. Nothing identifies a
+    workspace, file or path.
+  - **Evaluation and benchmarks.** `run_evaluations --index-backend sqlite` and `run_benchmarks
+    --index-backend sqlite` are report-only; `--update-baseline` is refused for any backend but
+    `chroma`, so the frozen baseline cannot be rewritten from the new backend.
+  - **Bounded profiling (owner brief B1) and two narrow optimisations (B2).** Windows,
+    Python 3.14, synthetic data, indicative only; S3 re-measures on Windows and Linux.
+    Harness and raw figures:
+    [`evidence/local-exact-document-index-s2/`](evidence/local-exact-document-index-s2/README.md).
+    - *P12 (C2, 32 × 384-d) attributed.*
+      - Accounted cache: 236.2 MB.
+      - Python and NumPy allocations (tracemalloc): 236.6 MB current, 240.3 MB peak.
+      - Allocator retention: none after GC.
+      - SQLite native page cache: about 2.5 MB per open connection. The open-time integrity scan
+        fills SQLite's default 2 MiB page cache, and that memory sits outside the vector cache
+        ceiling.
+      - Fix: each store connection sets `PRAGMA cache_size = -256` (KiB). Ranking reads the
+        vector cache, so warm queries and cache loads do not change. Keyed replacement is about
+        7–12% slower at 384-d.
+      - With the fix, on the S1 benchmark method, P12 passes:
+        - 254.6 MB at 32 × 384-d against the 294.4 MB bound;
+        - 278.7 MB at 32 × 1,024-d against 355.5 MB.
+
+        P9 and P5 still pass; keyed P5 at 1,024-d is 922.9 ms against 1,000 ms.
+    - *P13 (C4) attributed; not fixed.*
+      - The global cache lock is not a factor: acquisition wait p95 0.00 ms (max 0.04 ms) and
+        hold max 0.69 ms.
+      - SQLite locking on other files is not a factor: a keyed writer alone leaves the other
+        indexes at a p95 of 19.9 ms.
+      - The failure needs the full C4 pattern. A keyed replacement takes 1.2–1.7 s against a
+        0.5 s pause, so index 0's path lock is held about 70% of the time. All 8 query threads
+        queue behind it. When it is released, one thread runs the GIL-heavy cache reload while
+        the others burst onto unrelated indexes. Result: other-index p95 is about 100 ms keyed
+        and 16–59 ms plaintext.
+      - `sys.setswitchinterval(0.0005)` alone brings keyed to 16.8 ms. A pure-Python hog of
+        matched duration does not reproduce the p95. Together these locate the residual delay in
+        GIL scheduling during the post-replacement reload window.
+      - The reload is about 75% Python per-row work: digest framing, JSON parse and row checks.
+      - So yes, replacement on one workspace delays unrelated workspaces, through the interpreter
+        rather than through any lock they share.
+    - *Digest framing.* Each row's framed bytes are now hashed in one `update`. The byte stream
+      and the digest are identical, pinned by an independent-reference test with its own
+      negative control. Cache load is about 7–8% faster. P13 is not materially changed: the
+      threshold suite gives 49.3 ms plaintext and 57.2 ms keyed (S1: 139.9 / 174.4), with
+      0 errors and 0 mixed results. It is **still a miss**.
+    - *Not done (S3 or owner decision):* vectorised row validation; moving per-row work out of
+      the interpreter; a process-wide switch interval, which is a deployment knob rather than a
+      library change; any change to the C4 cadence. Thresholds are unchanged.
+  - Evidence: `tests/test_document_index_selection.py` and `tests/test_document_index_callers.py`.
 
 ### SEC-2 S3: parity, quality and benchmark evidence
 

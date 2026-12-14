@@ -172,11 +172,12 @@ def run_suite(
     extra_results: list[CaseResult] | None = None,
     provider: str = "scripted",
     model: str = "scripted-fixture-v1",
+    index_backend: str = "chroma",
 ) -> dict[str, Any]:
     cases = [case for case in fixtures.cases if case_filter is None or case_filter(case)]
     results: list[CaseResult] = []
     with TemporaryDirectory(prefix="conversational-bi-eval-", ignore_cleanup_errors=True) as tmp:
-        environment = EvaluationEnvironment(fixtures, Path(tmp))
+        environment = EvaluationEnvironment(fixtures, Path(tmp), index_backend=index_backend)
         retrieval_metrics: dict[str, Any] | None = None
         try:
             for case in cases:

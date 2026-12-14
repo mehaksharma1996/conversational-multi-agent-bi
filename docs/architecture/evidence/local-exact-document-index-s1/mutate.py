@@ -205,9 +205,10 @@ MUTATIONS = [
         "id": "M17",
         "control": "digest omits filename and metadata",
         "file": IDX,
-        "old": '    _frame(digest, b"\\x00" if filename is None else b"\\x01" + filename.encode("utf-8"))\n'
-        '    _frame(digest, content.encode("utf-8"))\n    _frame(digest, metadata.encode("utf-8"))\n',
-        "new": '    _frame(digest, content.encode("utf-8"))\n',
+        # The row framing is one ``update`` since SEC-2 S2; the mutation drops the same two fields.
+        "old": '        b"\\x00" if filename is None else b"\\x01" + filename.encode("utf-8"),\n'
+        '        content.encode("utf-8"),\n        metadata.encode("utf-8"),\n',
+        "new": '        content.encode("utf-8"),\n',
         "tests": [f"{T}::test_tampered_or_malformed_files_fail_closed_at_open"],
     },
     {

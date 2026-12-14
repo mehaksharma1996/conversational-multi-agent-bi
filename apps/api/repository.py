@@ -1343,6 +1343,8 @@ class LocalResourceRepository:
                 tenant_id,
                 "Document collection",
             )
+            # The sqlite backend commits an empty index with a new generation here, so no process
+            # serves the old rows; retirement plus file removal for collection delete is SEC-2 S4.
             record.retriever.clear()
             record.retriever.close()
             self._document_collections.pop(collection_id, None)
@@ -1758,6 +1760,9 @@ class LocalResourceRepository:
         ]
         for collection_id in collection_ids:
             retriever = self._document_collections.pop(collection_id).retriever
+            # Retirement first (sqlite backend, ADR 0027): once it returns, no store object in any
+            # process answers from the index, even where the OS keeps a removed file open.
+            retriever.retire()
             retriever.purge()  # a database-backed index is not removed with the workspace directory
             retriever.close()
 

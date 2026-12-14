@@ -51,8 +51,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Fixture error: {exc}", file=sys.stderr)
         return 2
 
+    if args.update_baseline and args.index_backend != "chroma":
+        # The frozen baseline was recorded on Chroma; an S3 parity diff needs owner approval.
+        print("Refusing to update the baseline from a non-default index backend.", file=sys.stderr)
+        return 2
     baseline = _read_baseline(args.baseline)
-    report = _run_deterministic(fixtures)
+    report = _run_deterministic(fixtures, args.index_backend)
     gates = evaluate_gates(report, fixtures.thresholds, baseline)
     report["gates"] = gates.as_dict()
 
@@ -68,8 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _run_deterministic(fixtures: Any) -> dict[str, Any]:
-    return run_suite(fixtures, extra_results=[*run_api_isolation_suite(), *run_mcp_tool_suite()])
+def _run_deterministic(fixtures: Any, index_backend: str = "chroma") -> dict[str, Any]:
+    return run_suite(
+        fixtures,
+        extra_results=[*run_api_isolation_suite(), *run_mcp_tool_suite()],
+        index_backend=index_backend,
+    )
 
 
 def _update_baseline(
@@ -194,6 +202,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default=None,
         metavar="REASON",
         help="Written justification required to baseline a check that passed before and now fails.",
+    )
+    parser.add_argument(
+        "--index-backend",
+        choices=("chroma", "sqlite"),
+        default="chroma",
+        help="Document index for the retrieval cases (SEC-2; chroma until the S4 cutover).",
     )
     parser.add_argument("--live", action="store_true", help=f"Also run live cases ({LIVE_FLAG}=1).")
     parser.add_argument("--live-max-cases", type=int, default=8)

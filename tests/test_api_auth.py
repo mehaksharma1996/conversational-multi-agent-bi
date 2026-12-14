@@ -29,6 +29,9 @@ def signing_key() -> RSAKey:
     return RSAKey.generate_key(auto_kid=True)
 
 
+TEST_ENCRYPTION_KEY = bytes.fromhex("3c" * 32)  # synthetic, test-only
+
+
 def _settings(root: Path, *, auth_mode: str = "oidc") -> Settings:
     return Settings(
         app_data_dir=root,
@@ -41,6 +44,8 @@ def _settings(root: Path, *, auth_mode: str = "oidc") -> Settings:
         oidc_issuer_url=ISSUER if auth_mode == "oidc" else None,
         oidc_audience=AUDIENCE if auth_mode == "oidc" else None,
         oidc_jwks_url=JWKS_URL if auth_mode == "oidc" else None,
+        # Confidential production (OIDC) refuses to start without a key (ADR 0027, SEC-2 S2).
+        sqlite_encryption_key=TEST_ENCRYPTION_KEY if auth_mode == "oidc" else None,
     )
 
 

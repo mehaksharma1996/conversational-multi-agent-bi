@@ -18,6 +18,7 @@ from packages.analytics.contracts import (
 )
 from packages.retrieval import DocumentApplicationService, IndexDocumentsCommand
 from src.analytics.pipeline import AnalysisBundle
+from src.documents.index_selection import index_directory
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.documents.retriever import DocumentRetriever
 from src.ingestion.tabular_loader import LoadedTable
@@ -76,10 +77,12 @@ class ApiRehydrator:
         settings = self._settings
         if self._documents is None:
             raise ValueError("Document recovery is not configured.")
+        # The row's recorded backend picks the directory and the store: an index is never read
+        # as another backend's (ADR 0027).
         return self._documents.open_existing(
             IndexDocumentsCommand(
                 documents=(),
-                persist_dir=workspace_dir / "vectorstore",
+                persist_dir=index_directory(workspace_dir, index_backend),
                 embedding_model=settings.embedding_model,
                 max_pages=settings.max_pdf_pages,
                 max_chunks=settings.max_document_chunks,
@@ -96,6 +99,8 @@ class ApiRehydrator:
                 pgvector_auto_migrate=False,
                 cache_tenant_id=tenant_id,
                 cache_workspace_id=workspace_id,
+                encryption_key=settings.sqlite_encryption_key,
+                encryption_required=settings.document_index_encryption_required,
             ),
             chunk_count,
         )

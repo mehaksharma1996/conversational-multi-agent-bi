@@ -15,6 +15,7 @@ enforce_local_only_tracing()
 import streamlit as st  # noqa: E402 - runtime dotenv must load before framework imports
 
 from config.settings import get_settings  # noqa: E402
+from src.documents.sqlite_index import configure_vector_cache  # noqa: E402
 from src.memory.session_keys import SESSION_ID  # noqa: E402
 from src.storage.session_cleanup import (  # noqa: E402
     maybe_run_periodic_cleanup,
@@ -84,6 +85,8 @@ def main() -> None:
         st.session_state[SESSION_ID] = uuid4().hex
     base_settings = get_settings()
     settings = base_settings.for_session(tenant_id, st.session_state[SESSION_ID])
+    if settings.document_index_backend == "sqlite":
+        configure_vector_cache(settings.document_index_cache_max_mb)
 
     if settings.session_dir is not None:
         touch_session_heartbeat(settings.session_dir)

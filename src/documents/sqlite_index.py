@@ -80,6 +80,8 @@ DEFAULT_CACHE_MAX_MB: Final = 256
 MIN_CACHE_MAX_MB: Final = 32
 MAX_CACHE_MAX_MB: Final = 4096
 SCAN_BLOCK_ROWS: Final = 512
+# SQLite page cache per store connection, in KiB (``PRAGMA cache_size`` takes it negated).
+PAGE_CACHE_KIB: Final = 256
 MAX_DIMENSIONS: Final = 8192
 _FETCH_BATCH: Final = 500
 _NORM_TOLERANCE: Final = 1e-3
@@ -215,13 +217,19 @@ def _digest_row(
     metadata: str,
     embedding: bytes,
 ) -> None:
-    _frame(digest, b"row")
-    _frame(digest, position.to_bytes(8, "big"))
-    _frame(digest, chunk_id.encode("utf-8"))
-    _frame(digest, b"\x00" if filename is None else b"\x01" + filename.encode("utf-8"))
-    _frame(digest, content.encode("utf-8"))
-    _frame(digest, metadata.encode("utf-8"))
-    _frame(digest, embedding)
+    # The same length-prefixed byte stream as ``_frame`` per field, hashed in one ``update``:
+    # identical digest, far fewer interpreter calls per row, and hashlib releases the GIL for
+    # buffers this size (SEC-2 S2 profiling of P13; contract section 2 framing unchanged).
+    parts = (
+        b"row",
+        position.to_bytes(8, "big"),
+        chunk_id.encode("utf-8"),
+        b"\x00" if filename is None else b"\x01" + filename.encode("utf-8"),
+        content.encode("utf-8"),
+        metadata.encode("utf-8"),
+        embedding,
+    )
+    digest.update(b"".join(len(part).to_bytes(8, "big") + part for part in parts))
 
 
 def canonical_metadata(metadata: object) -> str:
@@ -719,6 +727,10 @@ class SqliteDocumentStore:
         connection.execute("PRAGMA temp_store = MEMORY")
         if int(connection.execute("PRAGMA temp_store").fetchone()[0]) != 2:
             raise _failure("index_unreadable")
+        # Each open verifies the whole file, which would otherwise leave SQLite's default 2 MiB
+        # page cache full per connection, outside the vector cache's ceiling (SEC-2 S2 profiling
+        # of P12). Ranking reads the vector cache, so a small page cache costs no query time.
+        connection.execute(f"PRAGMA cache_size = -{PAGE_CACHE_KIB}")
 
     def _open(self) -> None:
         try:

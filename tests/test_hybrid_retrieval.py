@@ -228,8 +228,8 @@ def test_metadata_filters_restrict_dense_and_lexical_results() -> None:
 
 
 def test_filters_push_down_only_the_filename_and_match_page_spans_in_python() -> None:
-    assert RetrievalFilter().chroma_where() is None
-    assert RetrievalFilter(filename="a.pdf", page_min=2).chroma_where() == {"filename": "a.pdf"}
+    assert RetrievalFilter().index_where() is None
+    assert RetrievalFilter(filename="a.pdf", page_min=2).index_where() == {"filename": "a.pdf"}
     window = RetrievalFilter(page_min=5, page_max=7)
     spans = {"4": False, "5": True, "6-7": True, "7-9": True, "8-9": False, "2-4": False}
     for value, expected in spans.items():
