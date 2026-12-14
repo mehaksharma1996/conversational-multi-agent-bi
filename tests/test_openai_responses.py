@@ -391,6 +391,22 @@ def test_a_body_streaming_past_the_total_deadline_is_a_timeout() -> None:
     assert error.failure is TokenCountFailure.TIMEOUT and error.delivery is Delivery.RECEIVED
 
 
+def test_valid_body_with_late_end_of_stream_is_refused_without_retry() -> None:
+    now = 0.0
+
+    class LateEnd(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            nonlocal now
+            yield _count_response().content
+            # The final read can block waiting for EOF without yielding more bytes.
+            now = 31.0
+
+    wire = Wire(httpx.Response(200, stream=LateEnd()))
+    error = _count_error(wire, clock=lambda: now)
+    assert error.failure is TokenCountFailure.TIMEOUT and error.delivery is Delivery.RECEIVED
+    assert len(wire.requests) == 1
+
+
 def test_an_oversized_response_is_refused() -> None:
     wire = Wire(_count_response(padding="x" * 200))
     error = _count_error(wire, max_response_bytes=128)

@@ -12,9 +12,9 @@ adapter never touch ``httpx`` directly. Its posture:
   is ``redirect_rejected``;
 - **bounded**: a response-size cap and a total deadline. ``httpx`` timeouts are per phase, so the
   pool, connect, write, and read phases each get a fifth of ``timeout_seconds``, and the total is
-  re-checked when the headers arrive and after every body chunk. A request therefore ends within
-  ``timeout_seconds`` (four phases, plus at most one read wait after the last check). DNS
-  resolution is outside ``httpx`` timeouts and is unverified;
+  re-checked when the headers arrive, after every body chunk and after the stream closes.
+  A late response is refused even if the final read yields no bytes. These checks cannot
+  interrupt a blocking read, and DNS resolution is outside ``httpx`` timeouts and is unverified;
 - **explicit delivery**: every failure says whether the request was ``not_sent`` (provably never
   delivered), ``unknown`` (it may have reached the provider), or ``received`` (the provider
   answered). The later adapter must not release budget or send again on ``unknown``;
@@ -194,6 +194,9 @@ class ResponsesTransport:
             raise ResponsesTransportError(
                 TransportFailure.OUTCOME_UNKNOWN, delivery=Delivery.UNKNOWN
             ) from None
+        # Reading the end of a chunked response can wait without yielding a final body chunk.
+        if self._clock() > deadline:
+            raise ResponsesTransportError(TransportFailure.TIMEOUT, delivery=Delivery.RECEIVED)
         return _strict_json_object(payload)
 
     def _open(self) -> AbstractContextManager[httpx.BaseTransport]:
