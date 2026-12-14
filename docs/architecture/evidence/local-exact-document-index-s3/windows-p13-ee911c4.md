@@ -59,3 +59,29 @@ The smaller normalization slice alone merits a matched repeat. All missed 25 ms.
 | Same with default scan size | 66.675 | 1239 | 636.113 |
 | 8,192-value normalization slices only | 45.935 | 1304 | 642.099 |
 | Unmodified candidate | 61.641 | 1310 | 660.430 |
+
+## Scoring and normalization isolation
+
+At 41c4e17 the index implementation was still identical to ee911c4. Single
+plaintext runs with the same workload replaced the selection function with
+the base stable sort (48.164 ms), the scoring function with base einsum
+(45.019 ms), or both (44.828 ms). The unchanged control was 50.718 ms.
+These changes alone did not recover the 25 ms budget.
+
+| Normalization slice (values) | Other queries | Other p95 (ms) | Other maximum (ms) |
+|---|---:|---:|---:|
+| 2,000,000 (one slice) | 1542 | 90.859 | 408.427 |
+| 4,096 | 1601 | 46.205 | 561.280 |
+| 65,536 (current) | 1506 | 51.861 | 595.101 |
+
+All seven runs reported zero errors and zero mixed results. A separate
+instrumented run recorded 1,267 other-index reads that started and ended
+with no writer or cache load observed. Only one exceeded 25 ms. Of 24
+starting idle and ending during normalization, 22 exceeded 25 ms. These
+endpoint samples show overlap, not time spent holding the interpreter
+lock. The phase marker was shared and could be overwritten by overlapping
+operations. No production tuning follows from these measurements alone.
+
+Next, compare the combined locked path and original ranking functions
+against the base with identical normalization slices. Include P8 and keyed
+P13 in any candidate decision. The absolute threshold still applies.
