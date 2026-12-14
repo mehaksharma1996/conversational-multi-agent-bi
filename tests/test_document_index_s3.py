@@ -159,6 +159,12 @@ def test_a_replacement_while_scoring_is_redone_on_one_generation(
     assert landed
     generations = {chunk.text.split("-", 1)[0] for chunk in result}
     assert generations == {"g2"}, "the stale ranking must not be paired with new rows"
+    # Fetching old positions from the new file also yields only g2 labels. Check
+    # the ranking and distances against a fresh query on the committed replacement.
+    expected = writer.query("q", top_k=20)
+    assert [(c.metadata["_id"], c.distance) for c in result] == [
+        (c.metadata["_id"], c.distance) for c in expected
+    ]
 
 
 def test_a_replacement_while_scoring_raises_for_a_pinned_generation(
