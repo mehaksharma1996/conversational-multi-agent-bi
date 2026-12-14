@@ -81,6 +81,7 @@ an earlier state of the code: [modernization baseline](architecture/modernizatio
 | [Threat model](security/threat-model.md) | Threats and mitigations |
 | [Image scanning](security/image-scanning.md) | Image scanning, SBOMs, and base-image updates |
 | [License policy](security/license-policy.md) | Dependency license policy |
+| [LangGraph SDK advisory review](security/langgraph-sdk-259.md) | The #259 streaming advisory assessment (the issue stays open) |
 
 ## Evaluation evidence
 
