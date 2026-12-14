@@ -74,7 +74,7 @@ from src.agents.rag_agent import RAGAgentError
 from src.agents.report_agent import report_to_markdown
 from src.agents.sql_agent import SQLAgentError
 from src.documents.embedding import EmbeddingError
-from src.documents.index_selection import index_cache_attributes, index_directory
+from src.documents.index_selection import index_directory
 from src.documents.index_types import DocumentIndexError
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.ingestion.pdf_loader import PDFLoadError
@@ -1108,10 +1108,15 @@ def get_export_content(
 
 
 def _document_index_attributes(settings: Settings) -> dict[str, object]:
-    """The vector cache's content-free counters, only when the sqlite backend is selected."""
+    """The selected backend token, only for sqlite.
+
+    The process-wide vector cache counters aggregate every tenant's activity, so they are exposed
+    as service-level metrics (``bi_document_index_cache_*`` on ``/metrics``), not on this
+    tenant's request span.
+    """
     if settings.document_index_backend != "sqlite":
         return {}
-    return {"document_index_backend": "sqlite", **index_cache_attributes()}
+    return {"document_index_backend": "sqlite"}
 
 
 def _answer_attributes(result: OrchestratorResult) -> dict[str, object]:

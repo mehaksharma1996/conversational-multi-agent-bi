@@ -53,6 +53,7 @@ from packages.observability.metrics import Labels
 from packages.retrieval import DocumentApplicationService
 from src.documents.embedding import SentenceTransformerEmbedder, TextEmbedder
 from src.documents.embedding_cache import EmbeddingVectorCache
+from src.documents.index_selection import index_cache_metric_samples
 from src.documents.reranker import Reranker, SentenceTransformerReranker
 from src.documents.sqlite_index import configure_vector_cache
 from src.llm.base import LLMClient
@@ -176,6 +177,8 @@ def create_app(
         _register_runtime_gauges(
             metrics_registry, application.state.job_executor, active_settings.app_data_dir
         )
+        if active_settings.document_index_backend == "sqlite":
+            _register_document_index_gauges(metrics_registry)
     # INV-11: investigation records (content-free metadata, encrypted workspace content).
     application.state.investigation_records = InvestigationRecordStore(
         storage_root=application.state.repository.storage_root,
@@ -375,6 +378,45 @@ def _register_runtime_gauges(
         "Bytes on the volume that holds the application data directory, by state.",
         volume,
     )
+
+
+_DOCUMENT_INDEX_GAUGES: tuple[tuple[str, str, str], ...] = (
+    (
+        "bi_document_index_cache_operations",
+        "Vector cache operations since process start, by operation (all tenants).",
+        "operations",
+    ),
+    (
+        "bi_document_index_cache_invalidations",
+        "Vector cache invalidations since process start, by closed reason (all tenants).",
+        "invalidations",
+    ),
+    (
+        "bi_document_index_cache_bytes",
+        "Vector cache bytes in use and the process-wide ceiling, by state.",
+        "bytes",
+    ),
+    ("bi_document_index_cache_entries", "Vector cache resident entries.", "entries"),
+    (
+        "bi_document_index_cache_last_load_ms",
+        "Duration of the most recent vector cache load in milliseconds.",
+        "last_load_ms",
+    ),
+)
+
+
+def _register_document_index_gauges(registry: MetricsRegistry) -> None:
+    """Process-wide vector cache state as service-level metrics (SEC-2 S2; fixed labels only).
+
+    These values aggregate every tenant's activity, so they are read at scrape time instead of
+    being copied onto a tenant's request span. The process cache is looked up on every scrape.
+    """
+
+    def sample(family: str) -> Callable[[], dict[Labels, float]]:
+        return lambda: index_cache_metric_samples()[family]
+
+    for name, help_text, family in _DOCUMENT_INDEX_GAUGES:
+        registry.register_gauge(name, help_text, sample(family))
 
 
 def _build_reranker(settings: Settings) -> Reranker | None:

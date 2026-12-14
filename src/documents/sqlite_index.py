@@ -960,11 +960,14 @@ class SqliteDocumentStore:
             raise _failure(category, exc) from exc
 
     def _check_usable(self) -> None:
-        if self._closed:
-            raise RuntimeError("This document index store is closed.")
+        # Retirement is checked first: workspace deletion retires and then closes the store an
+        # in-flight retrieval may still hold, and that retrieval must fail as ``index_retired``
+        # (a deterministic refusal, contract section 6), not as a programming error.
         if self._retired or self._cache.is_retired(self._path_key, self._index_id):
             self._retired = True
             raise _failure("index_retired")
+        if self._closed:
+            raise RuntimeError("This document index store is closed.")
         if self._connection is None:  # discarded after a failed rollback: reopen to continue
             raise _failure("index_unreadable")
 

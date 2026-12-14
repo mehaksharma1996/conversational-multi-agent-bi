@@ -116,7 +116,7 @@ def _ask(client: TestClient, workspace_id: str, collection_id: str) -> dict[str,
 
 @pytest.mark.parametrize("key", [None, KEY], ids=["plaintext", "keyed"])
 def test_api_indexes_into_docindex_answers_and_retires_on_delete(key: bytes | None) -> None:
-    deployment = Deployment(f"s2_api_{'keyed' if key else 'plain'}", key)
+    deployment = Deployment(f"s2_api_{'keyed' if key else 'plain'}", key, metrics_enabled=True)
     app = deployment.app()
     with TestClient(app) as client:
         started = dict(deployment.telemetry.named("service.started")[-1].attributes)
@@ -138,6 +138,15 @@ def test_api_indexes_into_docindex_answers_and_retires_on_delete(key: bytes | No
 
         cache = sqlite_index.get_vector_cache()
         assert cache.stats()["entries"] >= 1
+        # Process-wide cache state is a service-level metric with fixed labels only.
+        scraped = client.get("/metrics").text
+        assert 'bi_document_index_cache_operations{operation="misses"}' in scraped
+        assert 'bi_document_index_cache_bytes{state="ceiling"}' in scraped
+        assert "bi_document_index_cache_entries" in scraped
+        assert "peak" not in scraped
+        for canary in CANARIES:
+            assert canary not in scraped
+        assert workspace_id not in scraped and str(deployment.root) not in scraped
 
         deleted = client.delete(f"/api/v1/workspaces/{workspace_id}")
         assert deleted.status_code == 204
@@ -150,12 +159,12 @@ def test_api_indexes_into_docindex_answers_and_retires_on_delete(key: bytes | No
     for canary in CANARIES:
         assert canary not in recorded
     assert str(deployment.root) not in recorded
-    # The answer and indexing operations carry the cache state, never content.
-    assert any(
-        "index_cache_misses" in event.attributes
-        for event in deployment.telemetry.events
-        if event.name != "service.started"
-    )
+    # Request spans carry the backend token only: the process-wide, cross-tenant cache counters
+    # never ride on a tenant's request (they are scraped from /metrics instead).
+    operations = [e for e in deployment.telemetry.events if e.name != "service.started"]
+    assert any(e.attributes.get("document_index_backend") == "sqlite" for e in operations)
+    attribute_names = {name for e in deployment.telemetry.events for name in e.attributes}
+    assert not any(name.startswith("index_cache_") for name in attribute_names)
 
 
 def test_api_sqlite_index_survives_a_restart_with_durable_metadata() -> None:

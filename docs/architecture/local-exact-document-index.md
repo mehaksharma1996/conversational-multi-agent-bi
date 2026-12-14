@@ -345,7 +345,11 @@ DEP-1 (#159), not part of SEC-2.
     - A query vector of the wrong dimension, or with a non-finite value, fails before the cache is
       touched.
 13. **Content-free observability.**
-    - Through the existing allowlisted telemetry (ADR 0007), the cache reports only:
+    - Through the existing content-free observability (ADR 0007), the cache reports only the
+      values below. They are process-wide aggregates across tenants, so (owner S2 review,
+      2026-12-13) they are service-level metrics sampled at scrape time
+      (`bi_document_index_cache_*` on `/metrics`, fixed label values), not request-span
+      attributes:
       - counters: `hits`, `misses`, `loads`, `evictions`, `admission_rejected`;
       - `invalidations`, with a closed `reason` enum (`replace`, `reset`, `retire`,
         `commit_unknown`, `integrity`, `close`);
@@ -353,9 +357,10 @@ DEP-1 (#159), not part of SEC-2.
       - gauges: `bytes_in_use`, `entries`, `ceiling_bytes`.
     - Never reported: path, scope, tenant or workspace id, filename, chunk id, text, vector values,
       digest, `index_id` or key.
-    - Adding these fields updates the allowlist and its tests. A test feeds canary filenames and
-      text through a load, an eviction and a retirement, and asserts that the canaries are absent
-      from telemetry, logs and audit.
+    - Adding these fields updates the metric families and their tests; the telemetry allowlist
+      admits none of them. A test feeds canary filenames and text through a load, an eviction
+      and a retirement, and asserts that the canaries are absent from telemetry, logs, audit and
+      the scraped metrics.
 14. **Peak-memory and concurrency benchmarks** (measured in SEC-2 S1; gated in S3; section 10
     gives the thresholds):
     - **C1:** accounted bytes never exceed the ceiling. This is a test, not a benchmark: ceiling
@@ -1269,8 +1274,10 @@ on top: allow about one review day per slice.
     limitation).
   - **Telemetry.** Allowlisted, content-free: `document_index_backend`, `document_index_encrypted`,
     `document_index_failure` (category token), `retrieval_generation_retries`,
-    `retrieval_generation_conflict`, and the `index_cache_*` counters and gauges (including one
-    counter per invalidation reason). `peak_bytes` is not exported. Nothing identifies a
+    `retrieval_generation_conflict` on request spans. The vector cache counters and gauges
+    (including one series per invalidation reason) are `bi_document_index_cache_*` service-level
+    metrics, registered only with the `sqlite` backend and only when `METRICS_ENABLED`; MCP and
+    Streamlit expose no metrics endpoint. `peak_bytes` is not exported. Nothing identifies a
     workspace, file or path.
   - **Evaluation and benchmarks.** `run_evaluations --index-backend sqlite` and `run_benchmarks
     --index-backend sqlite` are report-only; `--update-baseline` is refused for any backend but

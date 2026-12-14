@@ -26,7 +26,7 @@ from src.documents.chunker import DocumentChunk
 from src.documents.index_selection import (
     CHROMA_DIRECTORY,
     SQLITE_DIRECTORY,
-    index_cache_attributes,
+    index_cache_metric_samples,
     index_directory,
     open_document_index,
     sqlite_index_path,
@@ -656,7 +656,7 @@ def test_a_generation_conflict_refuses_without_a_model_call() -> None:
 # --- telemetry allowlist (C5) ----------
 
 
-def test_cache_telemetry_is_allowlisted_and_content_free(tmp_path: Path) -> None:
+def test_cache_metrics_are_content_free_with_fixed_labels(tmp_path: Path) -> None:
     cache = VectorCache(32)
     embedder = LookupEmbedder()
     canary_file = "CANARY-FILE-9d41.pdf"
@@ -669,16 +669,33 @@ def test_cache_telemetry_is_allowlisted_and_content_free(tmp_path: Path) -> None
     store.query(canary_text, top_k=1)  # a load
     store.retire()  # a retirement
 
-    attributes = index_cache_attributes(cache)
-    kept, dropped = sanitize_attributes(dict[str, object](attributes))
+    samples = index_cache_metric_samples(cache)
 
-    assert dropped == 0 and set(kept) == {k for k, v in attributes.items() if v is not None}
-    assert all(ALLOWED_ATTRIBUTES[name] in {"int", "float"} for name in kept)
-    assert kept["index_cache_loads"] == 1 and kept["index_cache_invalidations_retire"] == 1
-    rendered = repr(kept)
+    assert set(samples) == {"operations", "invalidations", "bytes", "entries", "last_load_ms"}
+    assert samples["operations"][(("operation", "loads"),)] == 1
+    assert samples["invalidations"][(("reason", "retire"),)] == 1
+    assert set(samples["bytes"]) == {(("state", "in_use"),), (("state", "ceiling"),)}
+    allowed_labels = {
+        "operation": {"hits", "misses", "loads", "evictions", "admission_rejected"},
+        "reason": {"replace", "reset", "retire", "commit_unknown", "integrity", "close"},
+        "state": {"in_use", "ceiling"},
+    }
+    for family in samples.values():
+        for labels, value in family.items():
+            assert isinstance(value, float)
+            for label, token in labels:
+                assert token in allowed_labels[label]
+    rendered = repr(samples)
     for canary in (canary_file, canary_text, "canary-id", SCOPE, str(tmp_path)):
         assert canary not in rendered
-    assert "peak_bytes" not in rendered
+    assert "peak" not in rendered
+
+
+def test_cache_counters_are_not_request_attributes() -> None:
+    """Process-wide, cross-tenant aggregates never ride on a tenant's request span."""
+    assert not any(name.startswith("index_cache_") for name in ALLOWED_ATTRIBUTES)
+    kept, dropped = sanitize_attributes({"index_cache_hits": 3, "index_cache_entries": 1})
+    assert kept == {} and dropped == 2
 
 
 @pytest.mark.parametrize(

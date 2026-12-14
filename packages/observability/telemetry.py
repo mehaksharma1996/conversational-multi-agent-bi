@@ -129,29 +129,15 @@ ALLOWED_ATTRIBUTES: dict[str, str] = {
     "cache_hits": "int",
     "cache_misses": "int",
     "cache_entries": "int",
-    # SEC-2 S2 (ADR 0027, contract section 5.1 item 13): document index state and the vector
-    # cache's counters and gauges. Never a path, scope, tenant or workspace id, filename, chunk
-    # id, text, vector value, digest, index_id or key.
+    # SEC-2 S2 (ADR 0027, contract section 5.1 item 13): per-request document index state. Never
+    # a path, scope, tenant or workspace id, filename, chunk id, text, vector value, digest,
+    # index_id or key. The process-wide vector cache counters aggregate every tenant's activity,
+    # so they are service-level metrics (``bi_document_index_cache_*``), not event attributes.
     "document_index_backend": "token",
     "document_index_encrypted": "bool",
     "document_index_failure": "token",
     "retrieval_generation_retries": "int",
     "retrieval_generation_conflict": "bool",
-    "index_cache_hits": "int",
-    "index_cache_misses": "int",
-    "index_cache_loads": "int",
-    "index_cache_evictions": "int",
-    "index_cache_admission_rejected": "int",
-    "index_cache_load_ms": "float",
-    "index_cache_bytes_in_use": "int",
-    "index_cache_entries": "int",
-    "index_cache_ceiling_bytes": "int",
-    "index_cache_invalidations_replace": "int",
-    "index_cache_invalidations_reset": "int",
-    "index_cache_invalidations_retire": "int",
-    "index_cache_invalidations_commit_unknown": "int",
-    "index_cache_invalidations_integrity": "int",
-    "index_cache_invalidations_close": "int",
     "job_operation": "token",
     "job_status": "token",
     "job_attempt": "int",

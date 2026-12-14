@@ -54,27 +54,39 @@ def sqlite_index_path(directory: Path) -> Path:
     return directory / SQLITE_FILENAME
 
 
-def index_cache_attributes(cache: VectorCache | None = None) -> dict[str, int | float | None]:
-    """The vector cache's counters and gauges as allowlisted telemetry attributes.
+CacheMetricLabels = tuple[tuple[str, str], ...]
 
-    Only the content-free values of ``VectorCache.stats()`` (contract section 5.1, item 13) are
-    mapped; ``peak_bytes`` and anything else the stats might gain are not reported.
+# Process-wide, cross-tenant aggregates: exposed as service-level metrics (``/metrics``), never on
+# a tenant's request span. Every label value is a code-defined token.
+INDEX_CACHE_OPERATIONS: Final = ("hits", "misses", "loads", "evictions", "admission_rejected")
+
+
+def index_cache_metric_samples(
+    cache: VectorCache | None = None,
+) -> dict[str, dict[CacheMetricLabels, float]]:
+    """The vector cache's content-free counters and gauges as scrape-time metric samples.
+
+    Only the values of ``VectorCache.stats()`` named in contract section 5.1, item 13 are mapped,
+    with fixed label values; ``peak_bytes`` and anything else the stats might gain are not
+    reported. The cache is read at call time, so a reconfigured process cache is followed.
     """
     stats = (cache or get_vector_cache()).stats()
-    attributes: dict[str, int | float | None] = {
-        "index_cache_hits": stats["hits"],
-        "index_cache_misses": stats["misses"],
-        "index_cache_loads": stats["loads"],
-        "index_cache_evictions": stats["evictions"],
-        "index_cache_admission_rejected": stats["admission_rejected"],
-        "index_cache_load_ms": stats["load_ms"],
-        "index_cache_bytes_in_use": stats["bytes_in_use"],
-        "index_cache_entries": stats["entries"],
-        "index_cache_ceiling_bytes": stats["ceiling_bytes"],
+    samples: dict[str, dict[CacheMetricLabels, float]] = {
+        "operations": {
+            (("operation", name),): float(stats[name]) for name in INDEX_CACHE_OPERATIONS
+        },
+        "invalidations": {
+            (("reason", reason),): float(count)
+            for reason, count in sorted(stats["invalidations"].items())
+        },
+        "bytes": {
+            (("state", "in_use"),): float(stats["bytes_in_use"]),
+            (("state", "ceiling"),): float(stats["ceiling_bytes"]),
+        },
+        "entries": {(): float(stats["entries"])},
+        "last_load_ms": {} if stats["load_ms"] is None else {(): float(stats["load_ms"])},
     }
-    for reason, count in stats["invalidations"].items():
-        attributes[f"index_cache_invalidations_{reason}"] = count
-    return attributes
+    return samples
 
 
 def open_document_index(
