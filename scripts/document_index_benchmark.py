@@ -477,6 +477,61 @@ def child_memory(backend: str, dim: int, count: int, workdir: Path) -> dict:
     }
 
 
+CONTROL_KINDS = ("numpy", "sqlite", "sqlcipher")
+
+
+def child_memory_control(kind: str, mib: int, workdir: Path) -> dict:
+    """Positive control for the P9/P12 metric: allocate ``mib`` MiB natively after the baseline.
+
+    ``numpy`` touches an ndarray; ``sqlite`` and ``sqlcipher`` write blobs through a page cache
+    large enough to hold them (the SQLCipher case through a keyed file, so codec buffers are
+    included). The allocation is released before the peak is read, as in P9, so only the peak
+    can show it. A metric that misses native allocations, or reports an inherited peak, fails.
+    """
+    gc.collect()
+    inherited = legacy_peak_mb()
+    peak_before, _ = memory_mb()
+    reset = reset_peak()
+    _, baseline = memory_mb()
+    size = mib * 2**20
+    if kind == "numpy":
+        block: np.ndarray = np.ones(size // 8, dtype=np.float64)
+        touched = float(block[:: 4096 // 8].sum())
+        del block
+    elif kind in ("sqlite", "sqlcipher"):
+        directory = workdir / f"control-{kind}-{os.getpid()}"
+        directory.mkdir(parents=True, exist_ok=True)
+        if kind == "sqlcipher":
+            from sqlcipher3 import dbapi2 as driver
+        else:
+            driver = sqlite3
+        connection = driver.connect(str(directory / "control.sqlite3"))
+        if kind == "sqlcipher":
+            connection.execute(f"PRAGMA key = \"x'{KEY.hex()}'\"")
+        connection.execute(f"PRAGMA cache_size = -{2 * mib * 1024}")
+        connection.execute("CREATE TABLE blobs (data BLOB)")
+        chunk = 2**20
+        connection.executemany(
+            "INSERT INTO blobs VALUES (randomblob(?))", [(chunk,)] * (size // chunk)
+        )
+        connection.commit()
+        touched = float(connection.execute("SELECT count(*) FROM blobs").fetchone()[0])
+        connection.close()
+        shutil.rmtree(directory, ignore_errors=True)
+    else:
+        raise ValueError(f"Unknown control kind {kind!r}.")
+    gc.collect()
+    peak, _ = memory_mb()
+    legacy = legacy_peak_mb()
+    return {
+        "kind": kind,
+        "allocated_mb": mib,
+        "peak_delta_mb": round(peak - baseline, 1),
+        "touched": touched,
+        **_memory_attribution(baseline, peak, peak_before, reset, inherited, legacy),
+    }
+
+
 def _memory_attribution(
     baseline: float,
     peak: float,
@@ -755,14 +810,24 @@ def run_group(workdir: Path, *, quick: bool) -> dict:
 def p13_matrix(workdir: Path, args: list[str]) -> dict:
     """Matched, interleaved P13 and replacement rounds across interfaces (never a gate).
 
-    ``p13-matrix ROUNDS SECONDS DIMS BACKENDS INTERFACES`` with comma-separated lists, e.g.
-    ``p13-matrix 4 8 384,1024 sqlite,sqlite-keyed list,production-list,array,array-cached``.
+    ``p13-matrix ROUNDS SECONDS DIMS BACKENDS INTERFACES [replace|no-replace]`` with
+    comma-separated lists, e.g. ``p13-matrix 4 8 384,1024 sqlite,sqlite-keyed list,array``.
+    Each child's result is appended to ``WORKDIR/p13-matrix.jsonl`` as it finishes, so an
+    interrupted run keeps its completed cases.
     Every round runs every case once, each in a fresh child process, in an order rotated by one
     case per round, so drift on the machine spreads evenly across cases. Run it on a quiet machine
     on AC power with nothing else running; a loaded machine's figures are not P13 evidence.
     """
     rounds, seconds = int(args[0]), args[1]
     dims, backends, interfaces = (value.split(",") for value in args[2:5])
+    with_replace = (args[5] if len(args) > 5 else "replace") == "replace"
+    log = workdir / "p13-matrix.jsonl"
+
+    def record(round_: int, case: str, kind: str, result: dict) -> dict:
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"round": round_, "case": case, "kind": kind, **result}) + "\n")
+        return result
+
     cases = [(b, d, i) for d in dims for b in backends for i in interfaces]
     results: dict[str, dict[str, list]] = {
         f"{b}/{d}/{i}": {"p13": [], "replace": []} for b, d, i in cases
@@ -771,12 +836,13 @@ def p13_matrix(workdir: Path, args: list[str]) -> dict:
         offset = round_ % len(cases)
         for backend, dim, interface in cases[offset:] + cases[:offset]:
             key = f"{backend}/{dim}/{interface}"
-            results[key]["p13"].append(
-                _child(workdir, "concurrency", backend, dim, str(MAX_CHUNKS), seconds, interface)
+            concurrency = _child(
+                workdir, "concurrency", backend, dim, str(MAX_CHUNKS), seconds, interface
             )
-            results[key]["replace"].append(
-                _child(workdir, "replace", backend, dim, str(MAX_CHUNKS), interface)
-            )
+            results[key]["p13"].append(record(round_, key, "p13", concurrency))
+            if with_replace:
+                replaced = _child(workdir, "replace", backend, dim, str(MAX_CHUNKS), interface)
+                results[key]["replace"].append(record(round_, key, "replace", replaced))
     summary = {}
     for key, runs in results.items():
         p95s = [run["P13_other_indexes_ms"]["p95"] for run in runs["p13"]]
@@ -787,13 +853,14 @@ def p13_matrix(workdir: Path, args: list[str]) -> dict:
             "errors": sum(run["errors"] for run in runs["p13"]),
             "mixed_results": sum(run["mixed_results"] for run in runs["p13"]),
             "replacements": [run["replacements"] for run in runs["p13"]],
-            "replace_p50_ms_median": round(
-                statistics.median(run["replace_ms"]["p50"] for run in runs["replace"]), 1
-            ),
-            "replace_p95_ms_median": round(
-                statistics.median(run["replace_ms"]["p95"] for run in runs["replace"]), 1
-            ),
         }
+        if runs["replace"]:
+            summary[key]["replace_p50_ms_median"] = round(
+                statistics.median(run["replace_ms"]["p50"] for run in runs["replace"]), 1
+            )
+            summary[key]["replace_p95_ms_median"] = round(
+                statistics.median(run["replace_ms"]["p95"] for run in runs["replace"]), 1
+            )
     return {"environment": environment(), "rounds": rounds, "summary": summary, "raw": results}
 
 
@@ -974,6 +1041,8 @@ def _main(argv: list[str]) -> int:
         output = child_concurrency(
             args[0], int(args[1]), int(args[2]), float(args[3]), root, interface
         )
+    elif mode == "memory-control":
+        output = child_memory_control(args[0], int(args[1]), root)
     elif mode == "replace":
         output = child_replace(args[0], int(args[1]), int(args[2]), args[3], root)
     elif mode == "p13-matrix":

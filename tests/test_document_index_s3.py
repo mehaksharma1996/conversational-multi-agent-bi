@@ -400,3 +400,28 @@ def test_a_benchmark_child_peak_excludes_the_parent_high_water_mark(tmp_path: Pa
     assert result["peak_reset_at_baseline"] is True
     assert result["peak_mb"] < 512, result
     assert result["P9_peak_delta_mb"] < 100, result
+
+
+@pytest.mark.parametrize("kind", ["numpy", "sqlite", "sqlcipher"])
+def test_the_peak_metric_sees_a_controlled_native_allocation(tmp_path: Path, kind: str) -> None:
+    """Positive control: 64 MiB allocated natively after the baseline shows in the P9 metric.
+
+    The parent holds 256 MiB of ballast, so on Linux an inherited high-water mark would also
+    break the upper bound. NumPy, the stdlib SQLite page cache and the SQLCipher keyed page
+    cache (codec included) are each counted; the allocation is freed before the peak is read.
+    """
+    ballast = b"\x01" * (256 * 2**20)
+    completed = run_offline_python(
+        [sys.executable, "-m", "scripts.document_index_benchmark", str(tmp_path)]
+        + ["memory-control", kind, "64"],
+        capture_output=True,
+    )
+    assert completed.returncode == 0, completed.stderr[-1_500:]
+    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert len(ballast) == 256 * 2**20
+    assert result["touched"] > 0
+    assert 0.8 * 64 <= result["peak_delta_mb"] <= 3 * 64, result
+    if sys.platform == "linux":
+        assert result["peak_source"] == "VmHWM"
+        assert result["peak_reset_at_baseline"] is True
+        assert result["peak_mb"] < 256, result
