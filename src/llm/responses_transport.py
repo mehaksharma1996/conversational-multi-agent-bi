@@ -11,10 +11,15 @@ adapter never touch ``httpx`` directly. Its posture:
 - **no retry, no redirect**: exactly one request per call, ``follow_redirects=False``, and a 3xx
   is ``redirect_rejected``;
 - **bounded**: a response-size cap and a total deadline. ``httpx`` timeouts are per phase, so the
-  pool, connect, write, and read phases each get a fifth of ``timeout_seconds``, and the total is
-  re-checked when the headers arrive, after every body chunk and after the stream closes.
-  A late response is refused even if the final read yields no bytes. These checks cannot
-  interrupt a blocking read, and DNS resolution is outside ``httpx`` timeouts and is unverified;
+  pool, connect, write, and read phases each get a fifth of ``timeout_seconds``. A check cannot
+  interrupt a blocking read, so no read may *start* after the read cut-off (the deadline less one
+  read phase): the time is checked against it when the headers arrive and after every body chunk,
+  and the next read would otherwise begin. The final read (for example, the end of a chunked
+  body) therefore ends by the deadline, and the whole exchange is re-checked against the deadline
+  after the stream closes, so a late response is refused even if that read yields no bytes. The
+  bound assumes each phase is one socket operation. Not bounded by these checks: DNS resolution
+  (outside ``httpx`` timeouts), and a peer that trickles the TLS handshake or the response headers
+  across several reads, each within the phase timeout; both are unverified;
 - **explicit delivery**: every failure says whether the request was ``not_sent`` (provably never
   delivered), ``unknown`` (it may have reached the provider), or ``received`` (the provider
   answered). The later adapter must not release budget or send again on ``unknown``;
@@ -172,11 +177,13 @@ class ResponsesTransport:
             extensions={"timeout": httpx.Timeout(float(timeout_seconds) / _PHASES).as_dict()},
         )
         deadline = self._clock() + float(timeout_seconds)
+        # The last moment a read may begin: a read started later could block past the deadline.
+        read_cutoff = deadline - float(timeout_seconds) / _PHASES
         try:
             with self._open() as transport:
                 response = transport.handle_request(request)
                 try:
-                    payload = self._read(response, deadline)
+                    payload = self._read(response, read_cutoff)
                 finally:
                     response.close()
         except ResponsesTransportError:
@@ -205,7 +212,8 @@ class ResponsesTransport:
             return nullcontext(self._transport)
         return httpx.HTTPTransport()
 
-    def _read(self, response: httpx.Response, deadline: float) -> bytes:
+    def _read(self, response: httpx.Response, read_cutoff: float) -> bytes:
+        """The body, refusing to start another read after ``read_cutoff``."""
         status = response.status_code
         if 300 <= status < 400:
             raise ResponsesTransportError(
@@ -215,7 +223,7 @@ class ResponsesTransport:
             raise ResponsesTransportError(
                 TransportFailure.HTTP_STATUS, delivery=Delivery.RECEIVED, status=status
             )
-        if self._clock() > deadline:
+        if self._clock() > read_cutoff:
             raise ResponsesTransportError(TransportFailure.TIMEOUT, delivery=Delivery.RECEIVED)
         payload = bytearray()
         for chunk in response.iter_bytes():
@@ -224,7 +232,7 @@ class ResponsesTransport:
                 raise ResponsesTransportError(
                     TransportFailure.RESPONSE_TOO_LARGE, delivery=Delivery.RECEIVED
                 )
-            if self._clock() > deadline:
+            if self._clock() > read_cutoff:
                 raise ResponsesTransportError(TransportFailure.TIMEOUT, delivery=Delivery.RECEIVED)
         return bytes(payload)
 

@@ -407,6 +407,66 @@ def test_valid_body_with_late_end_of_stream_is_refused_without_retry() -> None:
     assert len(wire.requests) == 1
 
 
+class _TimedBody(httpx.SyncByteStream):
+    """A body whose reads end at scripted times: each item is (clock after the read, bytes).
+
+    ``reads`` counts the reads the transport *started*, so a test can prove that no read began
+    after the cut-off (a real read blocks for up to one phase, which no check can interrupt).
+    """
+
+    def __init__(self, clock: list[float], *reads: tuple[float, bytes]) -> None:
+        self.clock = clock
+        self.script = list(reads)
+        self.reads = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        for moment, chunk in self.script:
+            self.reads += 1
+            self.clock[0] = moment
+            if chunk:
+                yield chunk
+
+
+# The counter's timeout is 5 s, so the deadline is t=5 and the read cut-off t=4 (one phase earlier).
+
+
+def test_no_read_starts_after_the_cut_off_so_a_slow_body_cannot_end_past_the_deadline() -> None:
+    body = _count_response().content
+    now = [0.0]
+    # The second chunk lands at 4.5 s: before the deadline, but after the read cut-off. A further
+    # read could block for a whole phase (1 s) and end at 5.5 s, past the deadline.
+    stream = _TimedBody(now, (0.1, body[:5]), (4.5, body[5:]), (5.5, b""))
+    wire = Wire(httpx.Response(200, stream=stream))
+    error = _count_error(wire, clock=lambda: now[0])
+    assert error.failure is TokenCountFailure.TIMEOUT and error.delivery is Delivery.RECEIVED
+    assert stream.reads == 2 and now[0] <= 5.0  # the read that would end at 5.5 never started
+    assert len(wire.requests) == 1
+
+
+def test_headers_after_the_cut_off_are_refused_before_any_body_read() -> None:
+    now = [0.0]
+    stream = _TimedBody(now, (4.9, _count_response().content))
+    wire = Wire(httpx.Response(200, stream=stream))
+
+    def clock() -> float:
+        # Pool, connect, write, and the header read used 4.2 s once the request has gone.
+        return max(now[0], 4.2) if wire.requests else now[0]
+
+    error = _count_error(wire, clock=clock)
+    assert error.failure is TokenCountFailure.TIMEOUT and error.delivery is Delivery.RECEIVED
+    assert stream.reads == 0
+
+
+def test_a_final_read_started_before_the_cut_off_may_end_before_the_deadline() -> None:
+    body = _count_response(tokens=7).content
+    now = [0.0]
+    # The last data arrives at 3.9 s; the end-of-stream read then waits until 4.9 s (< 5 s).
+    stream = _TimedBody(now, (0.1, body[:5]), (3.9, body[5:]), (4.9, b""))
+    wire = Wire(httpx.Response(200, stream=stream))
+    count = _counter(wire, clock=lambda: now[0]).count(_request())
+    assert count.input_tokens == 7 and stream.reads == 3
+
+
 def test_an_oversized_response_is_refused() -> None:
     wire = Wire(_count_response(padding="x" * 200))
     error = _count_error(wire, max_response_bytes=128)
