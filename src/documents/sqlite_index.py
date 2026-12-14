@@ -60,7 +60,12 @@ import numpy as np
 import numpy.typing as npt
 
 from src.documents.chunker import DocumentChunk
-from src.documents.embedding import TextEmbedder
+from src.documents.embedding import (
+    ArrayTextEmbedder,
+    TextEmbedder,
+    embedding_matrix,
+    is_array_native,
+)
 from src.documents.index_types import (
     DEFAULT_EMBEDDING_BATCH_SIZE,
     DocumentIndexError,
@@ -75,6 +80,7 @@ logger = logging.getLogger(__name__)
 
 FORMAT_VERSION: Final = 1
 DTYPE: Final = "float32"
+_ONE_QUERY_VECTOR: Final = "The embedder must return exactly one query vector."
 BYTE_ORDER: Final = "little"
 METRIC: Final = "cosine"
 NORMALIZATION: Final = "l2"
@@ -1174,23 +1180,12 @@ class SqliteDocumentStore:
             seen.add(chunk.id)
         if not chunks:
             return _Prepared(rows=[], dimensions=0)
-        vectors: list[list[float]] = []
-        for start in range(0, len(chunks), batch_size):
-            batch = chunks[start : start + batch_size]
-            embedded = self.embedder.embed_texts([chunk.text for chunk in batch])
-            if len(embedded) != len(batch):
-                raise ValueError("Embedding count did not match the number of document chunks.")
-            vectors.extend(embedded)
-        widths = {len(vector) for vector in vectors}
-        if len(widths) != 1:
-            raise ValueError("Embeddings in one replacement must share one dimension.")
-        dimensions = widths.pop()
-        if not 1 <= dimensions <= MAX_DIMENSIONS:
-            raise ValueError("Embedding dimension is out of range.")
-        # One call, deliberately. It holds the GIL for the whole conversion (~120 ms at 5,000 x
-        # 384), but slicing it spread the same work across many more concurrent queries and raised
-        # the other-index p95 by ~5-9 ms in matched P13 rounds (SEC-2 S3 diagnostic, 2026-12-14).
-        matrix = normalize_rows(vectors)
+        embedder = self.embedder
+        if is_array_native(embedder):
+            matrix = normalize_rows(_embed_arrays(embedder, chunks, batch_size))
+        else:
+            matrix = normalize_rows(self._embed_lists(chunks, batch_size))
+        dimensions = int(matrix.shape[1])
         rows = []
         for position, (chunk, vector) in enumerate(zip(chunks, matrix, strict=True)):
             metadata = canonical_metadata(dict(chunk.metadata))
@@ -1201,6 +1196,23 @@ class SqliteDocumentStore:
                 raise ValueError("Chunk text must be a string.")
             rows.append((position, chunk.id, filename, chunk.text, metadata, vector.tobytes()))
         return _Prepared(rows=rows, dimensions=dimensions)
+
+    def _embed_lists(self, chunks: list[DocumentChunk], batch_size: int) -> list[list[float]]:
+        """The ``TextEmbedder`` path: Python float lists, converted later in one call.
+
+        One call, deliberately. It holds the GIL for the whole conversion (~120 ms at 5,000 x
+        384), but slicing it spread the same work across many more concurrent queries and raised
+        the other-index p95 by ~5-9 ms in matched P13 rounds (SEC-2 S3 diagnostic, 2026-12-14).
+        """
+        vectors: list[list[float]] = []
+        for start in range(0, len(chunks), batch_size):
+            batch = chunks[start : start + batch_size]
+            embedded = self.embedder.embed_texts([chunk.text for chunk in batch])
+            if len(embedded) != len(batch):
+                raise ValueError("Embedding count did not match the number of document chunks.")
+            vectors.extend(embedded)
+        _check_width({len(vector) for vector in vectors})
+        return vectors
 
     def replace_chunks(
         self, chunks: list[DocumentChunk], batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE
@@ -1294,7 +1306,14 @@ class SqliteDocumentStore:
         filename = _parse_where(where)
         if not question.strip() or top_k < 1:
             return []
-        query_vector = _query_vector(self.embedder.embed_texts([question]))
+        embedder = self.embedder
+        if is_array_native(embedder):
+            embedded: npt.NDArray[Any] | list[list[float]] = embedding_matrix(
+                embedder, [question], count_error=_ONE_QUERY_VECTOR
+            )
+        else:
+            embedded = embedder.embed_texts([question])
+        query_vector = _query_vector(embedded)
         ranked = self._query_unlocked_scoring(
             query_vector, filename, int(top_k), expected_generation
         )
@@ -1691,9 +1710,41 @@ def _parse_where(where: dict | None) -> str | None:
     return filename
 
 
-def _query_vector(embedded: list[list[float]]) -> npt.NDArray[np.float32]:
+def _embed_arrays(
+    embedder: ArrayTextEmbedder, chunks: list[DocumentChunk], batch_size: int
+) -> npt.NDArray[Any]:
+    """The ``ArrayTextEmbedder`` path: no Python float objects between model and index.
+
+    ``embedding_matrix`` copies each batch as it returns, so the embedder may reuse or mutate
+    its buffers afterwards. The values equal the list path's bit for bit, because widening
+    float16/32 to float64 is exact either way (``tests/test_document_index_array_embedder``).
+    """
+    blocks: list[npt.NDArray[Any]] = []
+    for start in range(0, len(chunks), batch_size):
+        batch = chunks[start : start + batch_size]
+        blocks.append(
+            embedding_matrix(
+                embedder,
+                [chunk.text for chunk in batch],
+                count_error="Embedding count did not match the number of document chunks.",
+            )
+        )
+    _check_width({block.shape[1] for block in blocks})
+    return np.concatenate(blocks) if len(blocks) > 1 else blocks[0]
+
+
+def _check_width(widths: set[int]) -> None:
+    if len(widths) != 1:
+        raise ValueError("Embeddings in one replacement must share one dimension.")
+    if not 1 <= next(iter(widths)) <= MAX_DIMENSIONS:
+        raise ValueError("Embedding dimension is out of range.")
+
+
+def _query_vector(
+    embedded: Sequence[Sequence[float]] | npt.NDArray[Any],
+) -> npt.NDArray[np.float32]:
     if len(embedded) != 1:
-        raise ValueError("The embedder must return exactly one query vector.")
+        raise ValueError(_ONE_QUERY_VECTOR)
     vector: npt.NDArray[np.float64] = np.asarray(embedded[0], dtype=np.float64)
     if vector.ndim != 1 or vector.size == 0:
         raise ValueError("The query vector must be one-dimensional.")

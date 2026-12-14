@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from threading import Lock
+from typing import Any
 
-from src.documents.embedding import TextEmbedder
+import numpy as np
+import numpy.typing as npt
+
+from src.documents.embedding import (
+    TextEmbedder,
+    embedding_matrix,
+    is_array_native,
+)
 from src.utils.hashing import sha256_bytes
 
 CacheObserver = Callable[[int, int, int], None]
@@ -18,6 +26,10 @@ class EmbeddingVectorCache:
 
     Source text is never retained. Workspace scope is stricter than tenant-only scope and lets
     deletion/expiry remove every derived vector without affecting another workspace.
+
+    Each vector is held as its own read-only float64 array: widening float16/32 to float64 and
+    Python floats to float64 is exact, so ``get`` returns the numbers that were ``put``. Nothing
+    outside the cache can write to a stored array, and callers always receive a copy.
     """
 
     def __init__(self, max_entries: int = 10_000) -> None:
@@ -25,19 +37,28 @@ class EmbeddingVectorCache:
             raise ValueError("Embedding cache size must be positive.")
         self._max_entries = max_entries
         self._lock = Lock()
-        self._vectors: OrderedDict[CacheKey, tuple[float, ...]] = OrderedDict()
+        self._vectors: OrderedDict[CacheKey, npt.NDArray[np.float64]] = OrderedDict()
 
     def get(self, key: CacheKey) -> list[float] | None:
+        stored = self._get_stored(key)
+        return None if stored is None else stored.tolist()
+
+    def _get_stored(self, key: CacheKey) -> npt.NDArray[np.float64] | None:
+        """The stored read-only array itself (no copy): only for copying into a result."""
         with self._lock:
             vector = self._vectors.get(key)
             if vector is None:
                 return None
             self._vectors.move_to_end(key)
-            return list(vector)
+            return vector
 
-    def put(self, key: CacheKey, vector: list[float]) -> None:
+    def put(self, key: CacheKey, vector: Sequence[float] | npt.NDArray[Any]) -> None:
+        stored = np.array(vector, dtype=np.float64, order="C")
+        if stored.ndim != 1:
+            raise ValueError("A cached embedding must be one-dimensional.")
+        stored.setflags(write=False)
         with self._lock:
-            self._vectors[key] = tuple(float(value) for value in vector)
+            self._vectors[key] = stored
             self._vectors.move_to_end(key)
             while len(self._vectors) > self._max_entries:
                 self._vectors.popitem(last=False)
@@ -55,7 +76,11 @@ class EmbeddingVectorCache:
 
 
 class CachingTextEmbedder:
-    """TextEmbedder decorator that stores vectors but never input text."""
+    """TextEmbedder decorator that stores vectors but never input text.
+
+    It is array-native exactly when the embedder it wraps is (``ArrayTextEmbedder``), so wrapping
+    never turns a list embedder's output into per-batch array conversions.
+    """
 
     def __init__(
         self,
@@ -74,17 +99,37 @@ class CachingTextEmbedder:
         self._model_identity = model_identity
         self._observer = observer
 
+    @property
+    def array_native(self) -> bool:
+        return is_array_native(self._inner)
+
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        return [vector.tolist() for vector in self._resolve(texts, array=False)]
 
-        results: list[list[float] | None] = [None] * len(texts)
+    def embed_array(self, texts: list[str]) -> npt.NDArray[np.float64]:
+        if not self.array_native:
+            raise TypeError("The wrapped embedder is not array-native.")
+        if not texts:
+            return np.empty((0, 0), dtype=np.float64)
+        rows = self._resolve(texts, array=True)
+        widths = {row.shape[0] for row in rows}
+        if len(widths) != 1:
+            raise ValueError("Embeddings in one replacement must share one dimension.")
+        matrix: npt.NDArray[np.float64] = np.empty((len(rows), widths.pop()), dtype=np.float64)
+        for position, row in enumerate(rows):
+            matrix[position] = row
+        return matrix
+
+    def _resolve(self, texts: list[str], *, array: bool) -> list[npt.NDArray[np.float64]]:
+        """Stored read-only rows, one per text; misses are generated once per distinct text."""
+        results: list[npt.NDArray[np.float64] | None] = [None] * len(texts)
         missing: OrderedDict[str, tuple[str, list[int]]] = OrderedDict()
         hits = 0
         for position, text in enumerate(texts):
             digest = sha256_bytes(text.encode("utf-8"))
-            key = self._key(digest)
-            cached = self._cache.get(key)
+            cached = self._cache._get_stored(self._key(digest))
             if cached is not None:
                 results[position] = cached
                 hits += 1
@@ -95,13 +140,24 @@ class CachingTextEmbedder:
                 missing[digest] = (text, [position])
 
         if missing:
-            generated = self._inner.embed_texts([text for text, _ in missing.values()])
+            wanted = [text for text, _ in missing.values()]
+            generated: Sequence[Any]
+            inner = self._inner
+            if array and is_array_native(inner):
+                generated = embedding_matrix(inner, wanted)
+            else:
+                generated = self._inner.embed_texts(wanted)
             if len(generated) != len(missing):
                 raise ValueError("Embedding provider returned an unexpected vector count.")
             for (digest, (_, positions)), vector in zip(missing.items(), generated, strict=True):
-                self._cache.put(self._key(digest), vector)
+                key = self._key(digest)
+                self._cache.put(key, vector)
+                stored = self._cache._get_stored(key)
+                if stored is None:  # evicted at once by a concurrent put: keep a private copy
+                    stored = np.array(vector, dtype=np.float64, order="C")
+                    stored.setflags(write=False)
                 for position in positions:
-                    results[position] = list(vector)
+                    results[position] = stored
 
         if self._observer is not None:
             self._observer(hits, len(missing), self._cache.entry_count)

@@ -43,6 +43,10 @@ import numpy as np  # noqa: E402 - offline boundary must run first
 
 from packages.evaluation.fakes import HashingEmbedder  # noqa: E402
 from src.documents.chunker import DocumentChunk  # noqa: E402
+from src.documents.embedding_cache import (  # noqa: E402
+    CachingTextEmbedder,
+    EmbeddingVectorCache,
+)
 from src.documents.index_types import DocumentIndexError  # noqa: E402
 from src.documents.retriever import DocumentRetriever  # noqa: E402
 from src.documents.sqlite_index import SqliteDocumentStore, VectorCache  # noqa: E402
@@ -139,6 +143,59 @@ class _LookupEmbedder:
         return [self.table[text] if text in self.table else self.fallback(text) for text in texts]
 
 
+#: Embedder-to-index interfaces (SEC-2 S3 array-native amendment). The vectors are the same
+#: workload in every case; only how they reach the index differs.
+#:
+#: * ``list``: the original benchmark embedder, float64 Python lists. Kept unchanged as the
+#:   regression comparison with every earlier S1-S3 figure.
+#: * ``production-list``: a model-like embedder holding float32 rows (what
+#:   ``SentenceTransformer.encode`` returns), handed over as ``.tolist()``. This is the production
+#:   path before the amendment, and the compatibility path list-only consumers still use.
+#: * ``array``: the same float32 rows through ``embed_array`` (``ArrayTextEmbedder``): the
+#:   production MCP/Streamlit path after the amendment.
+#: * ``array-cached``: ``array`` behind the production ``CachingTextEmbedder`` (the API path).
+INTERFACES = ("list", "production-list", "array", "array-cached")
+
+
+class _ModelLikeEmbedder:
+    """Row lookup in one float32 matrix: a fresh array per call, like ``model.encode``.
+
+    Embedding cost stays excluded (it is a lookup), but the result has the production type and
+    dtype, so the index does exactly the conversion work it does in production.
+    """
+
+    def __init__(self, table: dict[str, list[float]], *, array_native: bool) -> None:
+        self.rows = {text: row for row, text in enumerate(table)}
+        self.matrix: np.ndarray = np.asarray(list(table.values()), dtype=np.float32)
+        self.array_native = array_native
+
+    def embed_array(self, texts: list[str]) -> np.ndarray:
+        result: np.ndarray = self.matrix[[self.rows[text] for text in texts]]
+        return result
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = self.embed_array(texts).tolist()
+        return vectors
+
+
+def interface_embedder(base: _LookupEmbedder, interface: str) -> Any:
+    """The embedder for ``interface`` over ``base``'s complete table (fill the table first)."""
+    if interface == "list":
+        return base
+    if interface not in INTERFACES:
+        raise ValueError(f"Unknown embedder interface {interface!r}.")
+    model = _ModelLikeEmbedder(base.table, array_native=interface != "production-list")
+    if interface == "array-cached":
+        return CachingTextEmbedder(
+            model,
+            EmbeddingVectorCache(),
+            tenant_id="bench",
+            workspace_id="ws",
+            model_identity="bench-lookup",
+        )
+    return model
+
+
 def make_chunks(count: int, seed: int) -> list[DocumentChunk]:
     rng = random.Random(seed)
     return [
@@ -183,7 +240,7 @@ def workload(dim: int, count: int) -> tuple[list[DocumentChunk], _LookupEmbedder
 
 
 def open_store(
-    backend: str, path: Path, embedder: _LookupEmbedder, cache: VectorCache | None = None
+    backend: str, path: Path, embedder: Any, cache: VectorCache | None = None
 ) -> SqliteDocumentStore:
     return SqliteDocumentStore(
         path,
@@ -481,9 +538,7 @@ def child_many(dim: int, count: int, chunks_per_index: int, workdir: Path) -> di
     }
 
 
-def child_concurrency(backend: str, dim: int, count: int, seconds: float, workdir: Path) -> dict:
-    """C4/P13: 8 query threads over 4 indexes; one index is replaced every 500 ms."""
-    _, embedder, _ = workload(dim, count)
+def _generations(count: int, embedder: _LookupEmbedder) -> list[list[DocumentChunk]]:
     generations = []
     for generation in range(8):
         generations.append(
@@ -499,6 +554,37 @@ def child_concurrency(backend: str, dim: int, count: int, seconds: float, workdi
         for chunk in generations[-1]:
             if chunk.text not in embedder.table:
                 embedder.table[chunk.text] = embedder.fallback(chunk.text)
+    return generations
+
+
+def child_replace(backend: str, dim: int, count: int, interface: str, workdir: Path) -> dict:
+    """End-to-end replacement (embedder call, conversion, validation, write, commit) per interface.
+
+    Unlike P6 the embedder call is included; it is a lookup, so the difference between
+    interfaces is the conversion work. Alone in a fresh process, no concurrent readers.
+    """
+    _, base, _ = workload(dim, count)
+    generations = _generations(count, base)
+    embedder = interface_embedder(base, interface)
+    path = workdir / f"replace-{backend}-{dim}-{interface}-{os.getpid()}" / "index.sqlite3"
+    store = open_store(backend, path, embedder)
+    store.replace_chunks(generations[0])
+    samples = []
+    for round_ in range(1, 9):
+        started = perf_counter()
+        store.replace_chunks(generations[round_ % len(generations)])
+        samples.append((perf_counter() - started) * 1_000)
+    store.close()
+    return {"replace_ms": percentiles(samples), "interface": interface}
+
+
+def child_concurrency(
+    backend: str, dim: int, count: int, seconds: float, workdir: Path, interface: str = "list"
+) -> dict:
+    """C4/P13: 8 query threads over 4 indexes; one index is replaced every 500 ms."""
+    _, base, _ = workload(dim, count)
+    generations = _generations(count, base)
+    embedder = interface_embedder(base, interface)
     cache = VectorCache(DEFAULT_CEILING_MB)
     writers, readers = [], []
     for index in range(4):
@@ -534,11 +620,14 @@ def child_concurrency(backend: str, dim: int, count: int, seconds: float, workdi
                     mixed["count"] += 1
             step += 1
 
+    replacements = {"count": 0}
+
     def replace_loop() -> None:
         generation = 1
         while not stop.is_set():
             writers[0].replace_chunks(generations[generation % len(generations)])
             generation += 1
+            replacements["count"] += 1
             time.sleep(0.5)
 
     threads = [threading.Thread(target=query_loop, args=(thread,)) for thread in range(8)]
@@ -556,6 +645,8 @@ def child_concurrency(backend: str, dim: int, count: int, seconds: float, workdi
         "replaced_index_ms_including_lock_wait": percentiles(replaced) if replaced else None,
         "errors": len(errors),
         "mixed_results": mixed["count"],
+        "interface": interface,
+        "replacements": replacements["count"],
     }
 
 
@@ -642,20 +733,68 @@ def run_group(workdir: Path, *, quick: bool) -> dict:
             peaks = [run["P9_peak_delta_mb"] for run in runs]
             report["memory"][f"{backend}/{dim}"] = round(statistics.median(peaks), 1)
             report["memory_attribution"][f"{backend}/{dim}"] = runs
-            report["concurrency"][f"{backend}/{dim}"] = _child(
-                workdir,
-                "concurrency",
-                backend,
-                str(dim),
-                str(largest),
-                str(profile.concurrency_seconds),
-            )
+            for interface in ("list", "array"):
+                key = f"{backend}/{dim}" if interface == "list" else f"{backend}/{dim}/array"
+                report["concurrency"][key] = _child(
+                    workdir,
+                    "concurrency",
+                    backend,
+                    str(dim),
+                    str(largest),
+                    str(profile.concurrency_seconds),
+                    interface,
+                )
         for count in profile.many_counts:
             report["many"][f"{dim}/{count}"] = _child(
                 workdir, "many", str(dim), str(count), str(largest)
             )
     report["verdicts"] = [] if quick else verdicts(report, profile)
     return report
+
+
+def p13_matrix(workdir: Path, args: list[str]) -> dict:
+    """Matched, interleaved P13 and replacement rounds across interfaces (never a gate).
+
+    ``p13-matrix ROUNDS SECONDS DIMS BACKENDS INTERFACES`` with comma-separated lists, e.g.
+    ``p13-matrix 4 8 384,1024 sqlite,sqlite-keyed list,production-list,array,array-cached``.
+    Every round runs every case once, each in a fresh child process, in an order rotated by one
+    case per round, so drift on the machine spreads evenly across cases. Run it on a quiet machine
+    on AC power with nothing else running; a loaded machine's figures are not P13 evidence.
+    """
+    rounds, seconds = int(args[0]), args[1]
+    dims, backends, interfaces = (value.split(",") for value in args[2:5])
+    cases = [(b, d, i) for d in dims for b in backends for i in interfaces]
+    results: dict[str, dict[str, list]] = {
+        f"{b}/{d}/{i}": {"p13": [], "replace": []} for b, d, i in cases
+    }
+    for round_ in range(rounds):
+        offset = round_ % len(cases)
+        for backend, dim, interface in cases[offset:] + cases[:offset]:
+            key = f"{backend}/{dim}/{interface}"
+            results[key]["p13"].append(
+                _child(workdir, "concurrency", backend, dim, str(MAX_CHUNKS), seconds, interface)
+            )
+            results[key]["replace"].append(
+                _child(workdir, "replace", backend, dim, str(MAX_CHUNKS), interface)
+            )
+    summary = {}
+    for key, runs in results.items():
+        p95s = [run["P13_other_indexes_ms"]["p95"] for run in runs["p13"]]
+        summary[key] = {
+            "p13_other_p95_ms_per_round": p95s,
+            "p13_other_p95_ms_median": round(statistics.median(p95s), 2),
+            "p13_other_p95_ms_max": round(max(p95s), 2),
+            "errors": sum(run["errors"] for run in runs["p13"]),
+            "mixed_results": sum(run["mixed_results"] for run in runs["p13"]),
+            "replacements": [run["replacements"] for run in runs["p13"]],
+            "replace_p50_ms_median": round(
+                statistics.median(run["replace_ms"]["p50"] for run in runs["replace"]), 1
+            ),
+            "replace_p95_ms_median": round(
+                statistics.median(run["replace_ms"]["p95"] for run in runs["replace"]), 1
+            ),
+        }
+    return {"environment": environment(), "rounds": rounds, "summary": summary, "raw": results}
 
 
 def _row(check: str, case: str, value: object, threshold: str, passed: bool) -> dict:
@@ -766,21 +905,27 @@ def verdicts(report: dict, profile: _Profile) -> list[dict]:
                     interactive <= INTERACTIVE_BUDGET_MS,
                 )
             )
-            concurrency = report["concurrency"][f"{backend}/{dim}"]
-            other = concurrency["P13_other_indexes_ms"]
-            p13 = other["p95"] if other else float("inf")
-            rows.append(
-                _row(
-                    "P13",
-                    case,
-                    f"{p13} ms; {concurrency['errors']} errors; "
-                    f"{concurrency['mixed_results']} mixed",
-                    "0 errors; 0 mixed; other-index p95 <= 25",
-                    concurrency["errors"] == 0
-                    and concurrency["mixed_results"] == 0
-                    and p13 <= 25.0,
+            # Two rows, never merged: the original list workload (regression comparison) and the
+            # production array path. Which row the S3 owner checkpoint accepts is the owner's call.
+            for suffix, label in (
+                ("", "P13 (original list workload)"),
+                ("/array", "P13 (array path)"),
+            ):
+                concurrency = report["concurrency"][f"{backend}/{dim}{suffix}"]
+                other = concurrency["P13_other_indexes_ms"]
+                p13 = other["p95"] if other else float("inf")
+                rows.append(
+                    _row(
+                        label,
+                        case,
+                        f"{p13} ms; {concurrency['errors']} errors; "
+                        f"{concurrency['mixed_results']} mixed",
+                        "0 errors; 0 mixed; other-index p95 <= 25",
+                        concurrency["errors"] == 0
+                        and concurrency["mixed_results"] == 0
+                        and p13 <= 25.0,
+                    )
                 )
-            )
         single = report["memory"][f"sqlite/{dim}"]
         for count in profile.many_counts:
             many = report["many"][f"{dim}/{count}"]
@@ -825,7 +970,14 @@ def _main(argv: list[str]) -> int:
     elif mode == "many":
         output = child_many(int(args[0]), int(args[1]), int(args[2]), root)
     elif mode == "concurrency":
-        output = child_concurrency(args[0], int(args[1]), int(args[2]), float(args[3]), root)
+        interface = args[4] if len(args) > 4 else "list"
+        output = child_concurrency(
+            args[0], int(args[1]), int(args[2]), float(args[3]), root, interface
+        )
+    elif mode == "replace":
+        output = child_replace(args[0], int(args[1]), int(args[2]), args[3], root)
+    elif mode == "p13-matrix":
+        output = p13_matrix(root, args)
     else:
         raise SystemExit(f"Unknown mode {mode!r}.")
     print(json.dumps(output))
