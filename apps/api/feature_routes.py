@@ -35,6 +35,7 @@ from apps.api.dependencies import (
     get_repository,
 )
 from apps.api.errors import STANDARD_ERROR_RESPONSES, ApiError, ResourceConflictError
+from apps.api.evidence_dispatch import DispatchRetriever
 from apps.api.http_semantics import DOWNLOAD_SEMANTICS, NON_IDEMPOTENT_CREATE_SEMANTICS
 from apps.api.models import (
     ConsentNoticeResponse,
@@ -328,8 +329,11 @@ def _question_client(
     conversation: ConversationRecord,
     tenant_id: str,
     settings: Settings,
+    retriever: DispatchRetriever | None,
 ) -> AuthorizedClient:
     def authorize() -> None:
+        if retriever is not None and not retriever.is_current():
+            raise LLMConfigurationError("The document index changed.")
         workspace = repository.workspace_for_dispatch(
             conversation.workspace_id, tenant_id, conversation.document_collection_id
         )
@@ -692,12 +696,13 @@ def create_message(
 
     message_id = f"msg_{uuid4().hex}"
     thread_id = f"{identity.tenant_id}:{conversation.workspace_id}:{message_id}"
+    retriever = DispatchRetriever(documents.retriever) if documents is not None else None
     orchestrator = QuestionOrchestrator(
         llm_client=_question_client(
-            llm_client, repository, conversation, identity.tenant_id, settings
+            llm_client, repository, conversation, identity.tenant_id, settings, retriever
         ),
         stored_table=dataset.stored_table if dataset is not None else None,
-        document_retriever=documents.retriever if documents is not None else None,
+        document_retriever=retriever,
         session_memory=conversation.memory,
         debug_log_raw_content=settings.debug_log_raw_content,
         checkpointer=approval_checkpoints.saver,
@@ -849,12 +854,13 @@ def decide_sql_approval(
         if conversation.document_collection_id is not None
         else None
     )
+    retriever = DispatchRetriever(documents.retriever) if documents is not None else None
     orchestrator = QuestionOrchestrator(
         llm_client=_question_client(
-            llm_client, repository, conversation, identity.tenant_id, settings
+            llm_client, repository, conversation, identity.tenant_id, settings, retriever
         ),
         stored_table=dataset.stored_table if dataset is not None else None,
-        document_retriever=documents.retriever if documents is not None else None,
+        document_retriever=retriever,
         session_memory=conversation.memory,
         debug_log_raw_content=settings.debug_log_raw_content,
         checkpointer=approval_checkpoints.saver,

@@ -203,7 +203,7 @@ def test_deletion_during_retrieval_refuses_before_the_model_call(
     [("sqlite", None, False), ("sqlite", KEY, True), ("chroma", None, False)],
     ids=["plaintext", "encrypted-durable", "chroma"],
 )
-@pytest.mark.parametrize("change", ["withdraw", "delete", "expire", "unavailable"])
+@pytest.mark.parametrize("change", ["withdraw", "delete", "expire", "unavailable", "collection"])
 def test_dispatch_rechecks_after_retrieval(
     backend: str, key: bytes | None, durable: bool, change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -239,6 +239,14 @@ def test_dispatch_rechecks_after_retrieval(
                 )
             elif change == "delete":
                 assert client.delete(f"/api/v1/workspaces/{workspace_id}").status_code == 204
+            elif change == "collection":
+                collection_id = repository.get_conversation(
+                    conversation_id, LOCAL_DEV_TENANT_ID
+                ).document_collection_id
+                assert (
+                    client.delete(f"/api/v1/document-collections/{collection_id}").status_code
+                    == 204
+                )
             elif change == "expire":
                 workspace = repository._workspaces[workspace_id]
                 repository._workspaces[workspace_id] = replace(
@@ -253,3 +261,26 @@ def test_dispatch_rechecks_after_retrieval(
         assert response.status_code == 422, response.text
         assert "private repository failure" not in response.text
         assert all(text not in response.text for text in INDEXED_TEXT)
+
+
+@pytest.mark.parametrize("key", [None, KEY], ids=["plaintext", "encrypted"])
+def test_generation_change_before_dispatch_with_collection_still_bound(
+    key: bytes | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment = Deployment("dispatch_reset", key)
+    llm = RecordingLLM()
+    retrieve = DocumentRetriever.retrieve
+
+    def reset_after_retrieval(self: DocumentRetriever, **kwargs: Any) -> Any:
+        result = retrieve(self, **kwargs)
+        assert result.chunks
+        self.clear()
+        return result
+
+    with TestClient(_app(deployment, llm)) as client:
+        _, conversation_id = _prepared(client)
+        monkeypatch.setattr(DocumentRetriever, "retrieve", reset_after_retrieval)
+        response = _ask(client, conversation_id)
+        assert response.status_code == 422
+        assert response.json()["error"]["message"] == "Model dispatch is not authorized."
+        assert not llm.evidence_sent()
