@@ -13,13 +13,16 @@ Summary of the guarantees:
   someone able to rewrite the file can rewrite the digest too. On keyed files SQLCipher's page
   HMAC is what resists tampering.
 * **Search (section 3).** ``distance = 1 - dot(q̂, v̂)`` in float32, computed by a per-row kernel
-  (``einsum``) whose result for a row does not depend on its neighbours, so identical vectors
-  tie bitwise and the cached and streamed paths agree bitwise. Ties are broken by position. The
-  filename filter is applied before ranking.
+  (``vecdot``: one dot product per row, never a blocked BLAS product) whose result for a row does
+  not depend on its neighbours, block or buffer alignment, so identical vectors tie bitwise and
+  the cached and streamed paths agree bitwise. Ties are broken by position. The filename filter
+  is applied before ranking.
 * **Transactions (section 5).** A replacement embeds and validates first, then deletes and inserts
   every row and rewrites the header in one ``BEGIN IMMEDIATE`` transaction. Readers see a whole
-  generation or the previous one. Every operation on a file runs under one process-wide lock per
-  file.
+  generation or the previous one. Every operation that touches a file runs under one
+  process-wide lock per file. Scoring a pinned cache entry touches no file, so it runs outside
+  that lock; the rows are then fetched in a new read transaction that must see the same index
+  identity and generation, or the call is redone entirely under the lock (S3, P8).
 * **Cache (section 5.1).** Decoded matrices are cached under an exact key that includes the file's
   random ``index_id`` and ``generation``, inside one accounted byte ceiling. The writer never
   inserts; a reader inserts only committed data it loaded itself, and only if the file was not
@@ -48,6 +51,8 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import chain, repeat
+from json.scanner import make_scanner
 from pathlib import Path
 from typing import Any, Final
 
@@ -84,6 +89,10 @@ SCAN_BLOCK_ROWS: Final = 512
 PAGE_CACHE_KIB: Final = 256
 MAX_DIMENSIONS: Final = 8192
 _FETCH_BATCH: Final = 500
+# Values normalised per NumPy call during a replacement. Converting Python float lists is one C
+# call that holds the GIL; all 5,000 rows at once held it for ~120 ms and stalled queries on every
+# other index (SEC-2 S3, P13). About 64k values keeps each hold to a few milliseconds.
+NORMALIZE_SLICE_VALUES: Final = 65_536
 _NORM_TOLERANCE: Final = 1e-3
 _SQLITE_MAGIC: Final = b"SQLite format 3\x00"
 _SCOPE = re.compile(r"[A-Za-z0-9_./:-]{1,200}")
@@ -232,6 +241,96 @@ def _digest_row(
     digest.update(b"".join(len(part).to_bytes(8, "big") + part for part in parts))
 
 
+_LENGTH_PREFIX: Final = np.dtype(">u8")
+_ROW_HEAD: Final = np.dtype([("position", ">u8"), ("id_length", ">u8")])
+_ROW_TAG: Final = (3).to_bytes(8, "big") + b"row" + (8).to_bytes(8, "big")
+_NO_FILENAME: Final = (1).to_bytes(8, "big") + b"\x00"
+
+
+def _length_prefixes(lengths: list[int]) -> list[bytes]:
+    """8-byte big-endian prefixes as bytes objects, built in NumPy (``V8`` keeps NUL bytes)."""
+    prefixes: list[bytes] = np.asarray(lengths, dtype=_LENGTH_PREFIX).view("V8").tolist()
+    return prefixes
+
+
+def _digest_block(
+    digest: Any,
+    positions: Sequence[int],
+    chunk_ids: Sequence[str],
+    filenames: Sequence[str | None],
+    contents: Sequence[str],
+    metadatas: Sequence[str],
+    embeddings: Sequence[bytes],
+    width: int,
+) -> None:
+    """Feed a block of rows to the digest: the exact ``_digest_row`` stream, built column-wise.
+
+    Every field is produced by C-level ``map``/``zip`` over a column and hashed in one ``update``
+    (hashlib releases the GIL for it), so a cache reload spends little time holding the GIL
+    (SEC-2 S3, P13). ``test_the_stored_digest_matches_an_independent_framing`` pins the bytes.
+    """
+    ids = list(map(str.encode, chunk_ids))
+    bodies = list(map(str.encode, contents))
+    metas = list(map(str.encode, metadatas))
+    head: npt.NDArray[np.void] = np.empty(len(ids), dtype=_ROW_HEAD)
+    head["position"] = positions
+    head["id_length"] = list(map(len, ids))
+    named: dict[str | None, bytes] = {}
+    for name in set(filenames):
+        if name is None:
+            named[None] = _NO_FILENAME
+        else:
+            raw = name.encode("utf-8")
+            named[name] = (len(raw) + 1).to_bytes(8, "big") + b"\x01" + raw
+    digest.update(
+        b"".join(
+            chain.from_iterable(
+                zip(
+                    repeat(_ROW_TAG),
+                    head.view("V16").tolist(),
+                    ids,
+                    map(named.__getitem__, filenames),
+                    _length_prefixes(list(map(len, bodies))),
+                    bodies,
+                    _length_prefixes(list(map(len, metas))),
+                    metas,
+                    repeat(width.to_bytes(8, "big")),
+                    embeddings,
+                )
+            )
+        )
+    )
+
+
+# The C scanner behind ``json.loads`` (typeshed types its argument as the scanner context).
+_SCAN_JSON: Final[Callable[[str, int], tuple[Any, int]]] = make_scanner(
+    json.JSONDecoder()  # type: ignore[arg-type]
+)
+
+
+def _metadata_matches(metadatas: Sequence[str], filenames: Sequence[str | None]) -> bool:
+    """Every metadata is one JSON object whose ``filename`` equals the column (section 5.1, item 8).
+
+    The fast path runs the C JSON scanner over the column and accepts only a value that spans the
+    whole string. Anything else (whitespace, extra data, a decode error) is decided row by row by
+    ``json.loads``, so the accepted and rejected inputs are exactly those of ``json.loads``. A
+    ``ValueError`` propagates to the caller, which maps it to ``index_unreadable``.
+    """
+    try:
+        scanned = list(map(_SCAN_JSON, metadatas, repeat(0)))
+    except (StopIteration, ValueError):
+        scanned = None
+    if scanned is not None:
+        objects, ends = zip(*scanned, strict=True)
+        if ends == tuple(map(len, metadatas)) and set(map(type, objects)) <= {dict}:
+            return list(map(dict.get, objects, repeat("filename"))) == list(filenames)
+    for text, filename in zip(metadatas, filenames, strict=True):
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict) or parsed.get("filename") != filename:
+            return False
+    return True
+
+
 def canonical_metadata(metadata: object) -> str:
     """Sorted-key compact JSON; rejects non-string keys, NaN, infinity and non-JSON values."""
     if not isinstance(metadata, dict) or not all(isinstance(key, str) for key in metadata):
@@ -259,8 +358,13 @@ def normalize_rows(vectors: npt.ArrayLike) -> npt.NDArray[np.float32]:
 def score_rows(
     rows: npt.NDArray[np.float32], query: npt.NDArray[np.float32]
 ) -> npt.NDArray[np.float32]:
-    """Cosine distance per row: a per-row kernel, so a row's result never depends on its block."""
-    dots = np.einsum("ij,j->i", rows, query)
+    """Cosine distance per row: a per-row kernel, so a row's result never depends on its block.
+
+    ``vecdot`` computes one dot product per row. A BLAS matrix-vector product is faster but its
+    result for a row depends on the block and alignment it is computed in (measured in SEC-2 S3),
+    which would break bitwise agreement between the cached and streamed paths.
+    """
+    dots = np.vecdot(rows, query)
     return np.subtract(np.float32(1.0), dots, dtype=np.float32)
 
 
@@ -381,6 +485,10 @@ class _Reservation:
     path_key: str
     nbytes: int
     invalidations: int
+
+
+_Ranked = tuple[npt.NDArray[np.int64], npt.NDArray[np.float32], dict[int, tuple[str, dict]]]
+_EMPTY_RANKED: Final[_Ranked] = (np.empty(0, np.int64), np.empty(0, np.float32), {})
 
 
 def validate_cache_max_mb(max_mb: int) -> int:
@@ -1083,7 +1191,11 @@ class SqliteDocumentStore:
         dimensions = widths.pop()
         if not 1 <= dimensions <= MAX_DIMENSIONS:
             raise ValueError("Embedding dimension is out of range.")
-        matrix = normalize_rows(vectors)
+        matrix: npt.NDArray[np.float32] = np.empty((len(vectors), dimensions), dtype="<f4")
+        slice_rows = max(1, NORMALIZE_SLICE_VALUES // dimensions)
+        for start in range(0, len(vectors), slice_rows):
+            stop = start + slice_rows
+            matrix[start:stop] = normalize_rows(vectors[start:stop])  # per row: slice-invariant
         rows = []
         for position, (chunk, vector) in enumerate(zip(chunks, matrix, strict=True)):
             metadata = canonical_metadata(dict(chunk.metadata))
@@ -1188,20 +1300,12 @@ class SqliteDocumentStore:
         if not question.strip() or top_k < 1:
             return []
         query_vector = _query_vector(self.embedder.embed_texts([question]))
-        with self._lock:
-            self._check_usable()
-            with self._read_transaction() as meta:
-                if expected_generation is not None and meta.generation != expected_generation:
-                    raise IndexGenerationChanged()
-                if meta.chunk_count == 0:
-                    return []
-                if query_vector.shape[0] != meta.dimensions:
-                    raise _failure("index_model_mismatch")
-                positions, distances = self._rank(meta, query_vector, filename, int(top_k))
-                if positions.size == 0:
-                    return []
-                with self._guard():
-                    rows = self._fetch_rows(positions)
+        ranked = self._query_unlocked_scoring(
+            query_vector, filename, int(top_k), expected_generation
+        )
+        if ranked is None:  # the generation moved between scoring and fetching: redo, locked
+            ranked = self._query_locked(query_vector, filename, int(top_k), expected_generation)
+        positions, distances, rows = ranked
         chunks: list[RetrievedChunk] = []
         for position, distance in zip(positions.tolist(), distances.tolist(), strict=True):
             if max_distance is not None and distance > max_distance:
@@ -1217,14 +1321,17 @@ class SqliteDocumentStore:
             )
         return chunks
 
-    def _rank(
-        self,
-        meta: _Meta,
-        query_vector: npt.NDArray[np.float32],
-        filename: str | None,
-        top_k: int,
-    ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]:
-        key: CacheKey = (
+    def _snapshot(
+        self, meta: _Meta, query_vector: npt.NDArray[np.float32], expected_generation: int | None
+    ) -> CacheKey | None:
+        """Check one read transaction's header for a query; ``None`` means an empty index."""
+        if expected_generation is not None and meta.generation != expected_generation:
+            raise IndexGenerationChanged()
+        if meta.chunk_count == 0:
+            return None
+        if query_vector.shape[0] != meta.dimensions:
+            raise _failure("index_model_mismatch")
+        return (
             self._path_key,
             meta.index_id,
             meta.scope,
@@ -1233,30 +1340,111 @@ class SqliteDocumentStore:
             meta.dimensions,
             meta.format_version,
         )
+
+    def _query_unlocked_scoring(
+        self,
+        query_vector: npt.NDArray[np.float32],
+        filename: str | None,
+        top_k: int,
+        expected_generation: int | None,
+    ) -> _Ranked | None:
+        """Pin the cache entry under the file lock, score it outside, fetch rows under it again.
+
+        Scoring a pinned entry reads only immutable NumPy arrays, so concurrent queries on one
+        index score in parallel (NumPy releases the GIL) instead of queueing on the file lock
+        (SEC-2 S3, P8). The rows are fetched in a new read transaction, which must see the same
+        cache key (index identity and generation); otherwise ``None`` tells the caller to redo the
+        whole call under the lock, so a result never mixes generations. A missing entry (the
+        cache cannot admit the index) streams the file under the lock, as before.
+        """
+        with self._lock:
+            self._check_usable()
+            with self._read_transaction() as meta:
+                key = self._snapshot(meta, query_vector, expected_generation)
+                if key is None:
+                    return _EMPTY_RANKED
+                entry = self._entry(meta, key)
+                if entry is None:
+                    positions, distances = self._rank_streaming(meta, query_vector, filename, top_k)
+                    return self._with_rows(positions, distances)
+        try:
+            positions, distances = self._rank_entry(entry, key, query_vector, filename, top_k)
+        finally:
+            self._cache.release(entry)
+        if positions.size == 0:
+            return _EMPTY_RANKED
+        with self._lock:
+            self._check_usable()
+            with self._read_transaction() as meta:
+                if self._snapshot(meta, query_vector, expected_generation) != key:
+                    return None
+                return self._with_rows(positions, distances)
+
+    def _query_locked(
+        self,
+        query_vector: npt.NDArray[np.float32],
+        filename: str | None,
+        top_k: int,
+        expected_generation: int | None,
+    ) -> _Ranked:
+        """The whole call in one read transaction under the file lock (the S1/S2 behaviour)."""
+        with self._lock:
+            self._check_usable()
+            with self._read_transaction() as meta:
+                key = self._snapshot(meta, query_vector, expected_generation)
+                if key is None:
+                    return _EMPTY_RANKED
+                entry = self._entry(meta, key)
+                if entry is None:
+                    positions, distances = self._rank_streaming(meta, query_vector, filename, top_k)
+                else:
+                    try:
+                        positions, distances = self._rank_entry(
+                            entry, key, query_vector, filename, top_k
+                        )
+                    finally:
+                        self._cache.release(entry)
+                return self._with_rows(positions, distances)
+
+    def _with_rows(
+        self, positions: npt.NDArray[np.int64], distances: npt.NDArray[np.float32]
+    ) -> _Ranked:
+        if positions.size == 0:
+            return _EMPTY_RANKED
+        with self._guard():
+            return positions, distances, self._fetch_rows(positions)
+
+    def _entry(self, meta: _Meta, key: CacheKey) -> CacheEntry | None:
+        """A referenced cache entry for this committed generation, loading it if needed."""
         entry = self._cache.lookup(key)
         if entry is None:
             entry = self._load(meta, key)
-        if entry is None:
-            return self._rank_streaming(meta, query_vector, filename, top_k)
+        return entry
+
+    def _rank_entry(
+        self,
+        entry: CacheEntry,
+        key: CacheKey,
+        query_vector: npt.NDArray[np.float32],
+        filename: str | None,
+        top_k: int,
+    ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]:
+        if entry.key != key or entry.keyed != (self._key is not None):
+            raise _failure("index_scope_mismatch")  # pragma: no cover - exact-key lookup
         try:
-            if entry.key != key or entry.keyed != (self._key is not None):
-                raise _failure("index_scope_mismatch")  # pragma: no cover - exact-key lookup
-            try:
-                distances = score_rows(entry.matrix, query_vector)
-                if filename is None:
-                    candidates = entry.positions
-                else:
-                    code = entry.filenames.get(filename)
-                    if code is None:
-                        return np.empty(0, np.int64), np.empty(0, np.float32)
-                    mask = entry.codes == code
-                    candidates = entry.positions[mask]
-                    distances = distances[mask]
-                return _select(candidates, distances, top_k)
-            except MemoryError as exc:
-                raise _failure("index_resource_exhausted", exc) from exc
-        finally:
-            self._cache.release(entry)
+            distances = score_rows(entry.matrix, query_vector)
+            if filename is None:
+                candidates = entry.positions
+            else:
+                code = entry.filenames.get(filename)
+                if code is None:
+                    return np.empty(0, np.int64), np.empty(0, np.float32)
+                mask = entry.codes == code
+                candidates = entry.positions[mask]
+                distances = distances[mask]
+            return _select(candidates, distances, top_k)
+        except MemoryError as exc:
+            raise _failure("index_resource_exhausted", exc) from exc
 
     def _load(self, meta: _Meta, key: CacheKey) -> CacheEntry | None:
         """Load one committed generation into the cache, inside the caller's read transaction."""
@@ -1451,6 +1639,9 @@ class SqliteDocumentStore:
 # --- helpers ----------
 
 
+_NONE_TYPE: Final = type(None)
+
+
 def _validate_block(
     rows: Sequence[tuple[Any, ...]],
     start: int,
@@ -1458,35 +1649,39 @@ def _validate_block(
     dimensions: int,
     digest: Any,
 ) -> tuple[npt.NDArray[np.float32], list[str | None]]:
-    """Check one block of rows (section 5.1, item 8), feed the digest and decode the vectors."""
-    block: npt.NDArray[np.float32] = np.empty((len(rows), dimensions), dtype="<f4")
-    names: list[str | None] = []
-    for offset, (position, chunk_id, filename, content, metadata, embedding) in enumerate(rows):
-        if (
-            position != start + offset
-            or not isinstance(chunk_id, str)
-            or not (filename is None or isinstance(filename, str))
-            or not isinstance(content, str)
-            or not isinstance(metadata, str)
-            or not isinstance(embedding, bytes)
-            or len(embedding) != width
-        ):
+    """Check one block of rows (section 5.1, item 8), feed the digest and decode the vectors.
+
+    Column-wise (SEC-2 S3): the checks are the per-row checks of S1, applied to whole columns with
+    C-level ``map``/``zip`` and one NumPy decode, so a cache reload holds the GIL far less.
+    """
+    count = len(rows)
+    positions, chunk_ids, filenames, contents, metadatas, embeddings = zip(*rows, strict=True)
+    if (
+        not set(map(type, positions)) <= {int}
+        or positions != tuple(range(start, start + count))
+        or not set(map(type, chunk_ids)) <= {str}
+        or not set(map(type, filenames)) <= {str, _NONE_TYPE}
+        or not set(map(type, contents)) <= {str}
+        or not set(map(type, metadatas)) <= {str}
+        or not set(map(type, embeddings)) <= {bytes}
+        or set(map(len, embeddings)) != {width}
+    ):
+        raise _failure("index_unreadable")
+    try:
+        if not _metadata_matches(metadatas, filenames):
             raise _failure("index_unreadable")
-        try:
-            parsed = json.loads(metadata)
-        except ValueError as exc:
-            raise _failure("index_unreadable", exc) from exc
-        if not isinstance(parsed, dict) or parsed.get("filename") != filename:
-            raise _failure("index_unreadable")
-        _digest_row(digest, position, chunk_id, filename, content, metadata, embedding)
-        block[offset] = np.frombuffer(embedding, dtype="<f4")
-        names.append(filename)
+    except ValueError as exc:
+        raise _failure("index_unreadable", exc) from exc
+    _digest_block(digest, positions, chunk_ids, filenames, contents, metadatas, embeddings, width)
+    block: npt.NDArray[np.float32] = np.frombuffer(b"".join(embeddings), dtype="<f4").reshape(
+        count, dimensions
+    )
     if not np.isfinite(block).all():
         raise _failure("index_unreadable")
     norms = np.sqrt(np.einsum("ij,ij->i", block, block, dtype=np.float64))
     if not np.all((norms == 0.0) | (np.abs(norms - 1.0) <= _NORM_TOLERANCE)):
         raise _failure("index_unreadable")
-    return block, names
+    return block, list(filenames)
 
 
 def _parse_where(where: dict | None) -> str | None:
@@ -1518,6 +1713,17 @@ def _query_vector(embedded: list[list[float]]) -> npt.NDArray[np.float32]:
 def _select(
     positions: npt.NDArray[np.int64], distances: npt.NDArray[np.float32], top_k: int
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]:
-    """Full stable sort by (distance, position); ``positions`` must be ascending."""
-    order = np.argsort(distances, kind="stable")[:top_k]
+    """The first ``top_k`` of a full stable sort by (distance, position); ``positions`` ascending.
+
+    A partition finds the k-th smallest distance, every candidate at or below it is kept (so ties
+    straddling the k-th place are all present, in position order), and only those are stably
+    sorted. The result equals the full stable sort's prefix exactly (SEC-2 S3; pinned by
+    ``test_partition_selection_equals_the_full_stable_sort``).
+    """
+    if top_k >= distances.size:
+        order = np.argsort(distances, kind="stable")
+        return positions[order], distances[order]
+    kth = np.partition(distances, top_k - 1)[top_k - 1]
+    candidates = np.flatnonzero(distances <= kth)
+    order = candidates[np.argsort(distances[candidates], kind="stable")][:top_k]
     return positions[order], distances[order]

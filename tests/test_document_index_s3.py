@@ -1,0 +1,383 @@
+"""SEC-2 S3: the performance changes keep every S1/S2 guarantee (contract sections 3, 5 and 7).
+
+- Partition selection equals the full stable sort's prefix, ties included.
+- The ``vecdot`` kernel keeps cached and streamed results bitwise equal at 1,024-d and stays within
+  τ of the float64 reference (R1); identical rows tie bitwise (R2).
+- Scoring outside the file lock never mixes generations: a replacement or retirement that lands
+  while a query scores is detected before rows are fetched.
+- The column-wise block validator accepts and rejects exactly what the S1 per-row validator did,
+  and its digest stream equals the writer's per-row framing.
+
+Offline, seeded and deterministic.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import src.documents.sqlite_index as module
+from src.documents.chunker import DocumentChunk
+from src.documents.index_types import DocumentIndexError, IndexGenerationChanged
+from src.documents.sqlite_index import VectorCache, _select, canonical_metadata
+from tests.document_index_support import (
+    LookupEmbedder,
+    check_r1,
+    chunks_for,
+    open_store,
+    reference,
+)
+
+
+def _build(path: Path, cache: VectorCache, vectors: np.ndarray, tag: str = "") -> tuple:
+    embedder = LookupEmbedder()
+    chunks = [
+        DocumentChunk(
+            id=f"{tag}{c.id}", text=f"{tag}{c.text}", metadata={**c.metadata, "_id": c.id}
+        )
+        for c in chunks_for(vectors, embedder)
+    ]
+    for chunk, vector in zip(chunks, vectors, strict=True):
+        embedder.vectors[chunk.text] = list(vector)
+    store = open_store(path, embedder, cache=cache)
+    store.replace_chunks(chunks)
+    return store, embedder, [c.metadata["_id"] for c in chunks], chunks
+
+
+# --- partition selection ----------
+
+
+def _full_sort_prefix(positions: np.ndarray, distances: np.ndarray, top_k: int) -> tuple:
+    order = np.argsort(distances, kind="stable")[:top_k]
+    return positions[order], distances[order]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_partition_selection_equals_the_full_stable_sort(seed: int) -> None:
+    rng = np.random.default_rng(seed)
+    count = int(rng.integers(1, 400))
+    # Few distinct values: ties everywhere, including across the k-th place.
+    distances = rng.integers(0, 7, count).astype(np.float32) / np.float32(7)
+    positions = np.sort(rng.choice(10_000, count, replace=False)).astype(np.int64)
+    for top_k in sorted({1, 2, 3, count - 1, count, count + 1, *rng.integers(1, count + 2, 20)}):
+        if top_k < 1:
+            continue
+        got_positions, got_distances = _select(positions, distances, int(top_k))
+        want_positions, want_distances = _full_sort_prefix(positions, distances, int(top_k))
+        assert np.array_equal(got_positions, want_positions)
+        assert np.array_equal(got_distances, want_distances)
+
+
+# --- kernel: R1, R2 and the streamed path at 1,024-d ----------
+
+
+def test_r1_and_streamed_equality_at_1024_dimensions(tmp_path: Path) -> None:
+    rng = np.random.default_rng(1024)
+    stored = rng.standard_normal((1_500, 1_024))
+    for position in (3, 511, 512, 1_234, 1_499):  # R2 duplicates across block boundaries
+        stored[position] = stored[3]
+    path = tmp_path / "docindex" / "index.sqlite3"
+    store, embedder, ids, _ = _build(path, VectorCache(256), stored)
+    queries = {
+        f"q{trial}": stored[(trial * 97) % 1_500] + 0.3 * rng.standard_normal(1_024)
+        for trial in range(12)
+    }
+    queries["tie"] = stored[3] + 0.001
+    embedder.vectors.update({name: list(vector) for name, vector in queries.items()})
+    cached = {name: store.query(name, top_k=40) for name in queries}
+    store.close()
+    tiny = VectorCache(32)
+    tiny.reserve("blocker", tiny.ceiling_bytes)  # every call streams 512-row blocks
+    streamed_store = open_store(path, embedder, cache=tiny)
+
+    for name, vector in queries.items():
+        streamed = streamed_store.query(name, top_k=40)
+        assert [(c.metadata["_id"], c.distance) for c in streamed] == [
+            (c.metadata["_id"], c.distance) for c in cached[name]
+        ]
+        check_r1(
+            [(c.metadata["_id"], c.distance) for c in cached[name]],
+            reference(stored, vector, ids),
+            40,
+        )
+    ties = [
+        c
+        for c in cached["tie"]
+        if c.metadata["_id"] in {ids[p] for p in (3, 511, 512, 1_234, 1_499)}
+    ]
+    assert len({c.distance for c in ties}) == 1
+    assert [c.metadata["_id"] for c in ties] == [ids[p] for p in (3, 511, 512, 1_234, 1_499)]
+    assert tiny.stats()["admission_rejected"] >= 1
+    streamed_store.close()
+
+
+# --- scoring outside the file lock ----------
+
+
+def _two_generations(tmp_path: Path) -> tuple:
+    rng = np.random.default_rng(5)
+    first = rng.standard_normal((300, 32))
+    second = rng.standard_normal((300, 32))
+    path = tmp_path / "docindex" / "index.sqlite3"
+    cache = VectorCache(64)
+    store, embedder, _, _ = _build(path, cache, first, tag="g1-")
+    embedder.vectors["q"] = list(first[7])
+    second_chunks = [
+        DocumentChunk(
+            id=f"g2-{c.id}", text=f"g2-{c.text}", metadata={**c.metadata, "_id": f"g2-{c.id}"}
+        )
+        for c in chunks_for(second, embedder)
+    ]
+    for chunk, vector in zip(second_chunks, second, strict=True):
+        embedder.vectors[chunk.text] = list(vector)
+    writer = open_store(path, embedder, cache=cache)
+    return store, writer, second_chunks
+
+
+def test_a_replacement_while_scoring_is_redone_on_one_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, writer, second_chunks = _two_generations(tmp_path)
+    original = module.score_rows
+    landed: list[bool] = []
+
+    def score_then_replace(rows: Any, query: Any) -> Any:
+        if not landed:
+            landed.append(True)
+            writer.replace_chunks(second_chunks)  # the file lock is free while scoring
+        return original(rows, query)
+
+    monkeypatch.setattr(module, "score_rows", score_then_replace)
+    result = store.query("q", top_k=20)
+
+    assert landed
+    generations = {chunk.text.split("-", 1)[0] for chunk in result}
+    assert generations == {"g2"}, "the stale ranking must not be paired with new rows"
+
+
+def test_a_replacement_while_scoring_raises_for_a_pinned_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, writer, second_chunks = _two_generations(tmp_path)
+    generation = store.current_generation()
+    original = module.score_rows
+
+    def score_then_replace(rows: Any, query: Any) -> Any:
+        writer.replace_chunks(second_chunks)
+        return original(rows, query)
+
+    monkeypatch.setattr(module, "score_rows", score_then_replace)
+    with pytest.raises(IndexGenerationChanged):
+        store.query("q", top_k=20, expected_generation=generation)
+
+
+def test_a_retirement_while_scoring_fails_as_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, writer, _ = _two_generations(tmp_path)
+    original = module.score_rows
+
+    def score_then_retire(rows: Any, query: Any) -> Any:
+        writer.retire()
+        return original(rows, query)
+
+    monkeypatch.setattr(module, "score_rows", score_then_retire)
+    with pytest.raises(DocumentIndexError) as raised:
+        store.query("q", top_k=20)
+    assert raised.value.category == "index_retired"
+
+
+def test_queries_on_one_index_score_concurrently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While one query is inside scoring, another query on the same file completes (P8)."""
+    store, _, _ = _two_generations(tmp_path)
+    store.query("q", top_k=5)  # load the cache entry
+    original = module.score_rows
+    inside, release = threading.Event(), threading.Event()
+
+    def blocking_score(rows: Any, query: Any) -> Any:
+        if threading.current_thread().name == "first":
+            inside.set()
+            release.wait(30)
+        return original(rows, query)
+
+    monkeypatch.setattr(module, "score_rows", blocking_score)
+    answers: list[int] = []
+    first = threading.Thread(target=lambda: store.query("q", top_k=5), name="first")
+    second = threading.Thread(target=lambda: answers.append(len(store.query("q", top_k=5))))
+    first.start()
+    assert inside.wait(10)
+    second.start()
+    second.join(5)
+    completed_while_first_scored = not second.is_alive()
+    release.set()
+    first.join(10)
+    second.join(10)
+    # Checked in this thread: the second query finished while the first was still scoring, which
+    # is impossible if scoring held the file lock.
+    assert completed_while_first_scored
+    assert answers == [5]
+
+
+def test_concurrent_queries_and_replacements_never_mix_generations(tmp_path: Path) -> None:
+    store, writer, second_chunks = _two_generations(tmp_path)
+    first_chunks = [
+        DocumentChunk(
+            id=c.id.replace("g2-", "g1-"),
+            text=c.text.replace("g2-", "g1-", 1),
+            metadata={**c.metadata, "_id": c.id.replace("g2-", "g1-")},
+        )
+        for c in second_chunks
+    ]
+    for chunk, twin in zip(first_chunks, second_chunks, strict=True):
+        writer.embedder.vectors[chunk.text] = writer.embedder.vectors[twin.text]
+    stop = threading.Event()
+    problems: list[str] = []
+
+    def reader() -> None:
+        while not stop.is_set():
+            try:
+                result = store.query("q", top_k=12)
+            except DocumentIndexError as exc:
+                problems.append(exc.category)
+                return
+            if len({chunk.text.split("-", 1)[0] for chunk in result}) > 1:
+                problems.append("mixed")
+                return
+
+    threads = [threading.Thread(target=reader) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for round_ in range(12):
+        writer.replace_chunks(second_chunks if round_ % 2 == 0 else first_chunks)
+    stop.set()
+    for thread in threads:
+        thread.join(10)
+    assert problems == []
+
+
+# --- column-wise block validation ----------
+
+
+def _reference_validate(rows: list[tuple], start: int, width: int, dimensions: int, digest: Any):
+    """The S1 per-row validator, kept here as the behavioural reference."""
+    block: np.ndarray = np.empty((len(rows), dimensions), dtype="<f4")
+    names = []
+    for offset, (position, chunk_id, filename, content, metadata, embedding) in enumerate(rows):
+        if (
+            position != start + offset
+            or not isinstance(chunk_id, str)
+            or not (filename is None or isinstance(filename, str))
+            or not isinstance(content, str)
+            or not isinstance(metadata, str)
+            or not isinstance(embedding, bytes)
+            or len(embedding) != width
+        ):
+            raise module._failure("index_unreadable")
+        try:
+            parsed = json.loads(metadata)
+        except ValueError as exc:
+            raise module._failure("index_unreadable", exc) from exc
+        if not isinstance(parsed, dict) or parsed.get("filename") != filename:
+            raise module._failure("index_unreadable")
+        module._digest_row(digest, position, chunk_id, filename, content, metadata, embedding)
+        block[offset] = np.frombuffer(embedding, dtype="<f4")
+        names.append(filename)
+    if not np.isfinite(block).all():
+        raise module._failure("index_unreadable")
+    norms = np.sqrt(np.einsum("ij,ij->i", block, block, dtype=np.float64))
+    if not np.all((norms == 0.0) | (np.abs(norms - 1.0) <= module._NORM_TOLERANCE)):
+        raise module._failure("index_unreadable")
+    return block, names
+
+
+DIMENSIONS = 16
+
+
+def _rows(count: int = 24) -> list[tuple]:
+    rng = np.random.default_rng(16)
+    vectors = rng.standard_normal((count, DIMENSIONS)).astype("<f4")
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    rows = []
+    for index in range(count):
+        filename = None if index % 7 == 0 else f"fïle{index % 3}.pdf"
+        metadata = canonical_metadata({"filename": filename, "page_number": index, "t": "é∑"})
+        rows.append(
+            (index, f"id-{index}", filename, f"Text ✓ {index}", metadata, vectors[index].tobytes())
+        )
+    return rows
+
+
+def _outcome(validate: Any, rows: list[tuple]) -> tuple:
+    digest = hashlib.sha256()
+    try:
+        block, names = validate(rows, 0, DIMENSIONS * 4, DIMENSIONS, digest)
+    except DocumentIndexError as exc:
+        return ("refused", exc.category)
+    return ("accepted", digest.hexdigest(), block.tobytes(), names)
+
+
+def _changed(index: int, field: int, value: object) -> list[tuple]:
+    rows = [list(row) for row in _rows()]
+    rows[index][field] = value
+    return [tuple(row) for row in rows]
+
+
+_GOOD = _rows()
+_CASES = {
+    "valid": _GOOD,
+    "position gap": _changed(3, 0, 99),
+    "id not text": _changed(2, 1, b"x"),
+    "filename not text": _changed(4, 2, 7),
+    "content missing": _changed(5, 3, None),
+    "metadata bytes": _changed(6, 4, b"{}"),
+    "metadata not json": _changed(6, 4, "{"),
+    "metadata a list": _changed(6, 4, "[]"),
+    "metadata trailing space": _changed(6, 4, _GOOD[6][4] + " "),
+    "metadata leading space": _changed(6, 4, " " + _GOOD[6][4]),
+    "metadata extra value": _changed(6, 4, _GOOD[6][4] + "{}"),
+    "metadata other filename": _changed(8, 4, canonical_metadata({"filename": "other.pdf"})),
+    "metadata NaN": _changed(8, 4, '{"filename":"fïle2.pdf","x":NaN}'),
+    "metadata duplicate key": _changed(8, 4, '{"filename":"x","filename":"fïle2.pdf"}'),
+    "vector short": _changed(9, 5, _GOOD[9][5][:-4]),
+    "vector long": _changed(9, 5, _GOOD[9][5] + bytes(4)),
+    "vector empty": _changed(9, 5, b""),
+    "vector text": _changed(9, 5, "x" * DIMENSIONS * 4),
+    "vector bytearray": _changed(9, 5, bytearray(_GOOD[9][5])),
+    "vector NaN": _changed(10, 5, np.full(DIMENSIONS, np.nan, "<f4").tobytes()),
+    "vector not unit": _changed(10, 5, np.ones(DIMENSIONS, "<f4").tobytes()),
+    "vector zero": _changed(10, 5, bytes(DIMENSIONS * 4)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CASES))
+def test_column_validation_decides_exactly_like_the_per_row_reference(case: str) -> None:
+    rows = _CASES[case]
+    assert _outcome(module._validate_block, rows) == _outcome(_reference_validate, rows)
+
+
+def test_a_non_integer_position_is_refused_as_unreadable() -> None:
+    """Stricter than S1, which raised an unclassified error. Unreachable: INTEGER PRIMARY KEY."""
+    with pytest.raises(DocumentIndexError) as raised:
+        module._validate_block(_changed(3, 0, 3.0), 0, DIMENSIONS * 4, DIMENSIONS, hashlib.sha256())
+    assert raised.value.category == "index_unreadable"
+
+
+def test_slice_wise_normalisation_is_bitwise_identical() -> None:
+    """Replacement normalises in slices to bound GIL holds (P13); the stored bytes are unchanged."""
+    rng = np.random.default_rng(64)
+    vectors = rng.standard_normal((1_000, 1_024)).tolist()
+    vectors[17] = [0.0] * 1_024
+    whole = module.normalize_rows(vectors)
+    step = max(1, module.NORMALIZE_SLICE_VALUES // 1_024)
+    sliced = np.concatenate(
+        [module.normalize_rows(vectors[start : start + step]) for start in range(0, 1_000, step)]
+    )
+    assert sliced.tobytes() == whole.tobytes()

@@ -136,6 +136,19 @@ class Benchmark:
     name: str
     description: str
     build: Callable[[Sizes, Path], Iterator[Case]]
+    # A group with its own report section (percentiles, child processes, verdicts) instead of
+    # median-timed cases; ``run`` stores its result under ``report[name]``.
+    section: Callable[[Path, bool], dict[str, object]] | None = None
+
+
+def _no_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
+    return iter(())
+
+
+def _document_index_section(workdir: Path, quick: bool) -> dict[str, object]:
+    from scripts.document_index_benchmark import run_group
+
+    return run_group(workdir, quick=quick)
 
 
 def synthetic_transactions(rows: int, seed: int = SEED) -> pd.DataFrame:
@@ -366,6 +379,12 @@ BENCHMARKS = (
     Benchmark(
         "pdf", "PDF extraction, chunking, embedding+storage, and end-to-end indexing", _pdf_cases
     ),
+    Benchmark(
+        "document_index",
+        "SEC-2 exact document index: contract section 10 P1-P13 (sqlite, plaintext and keyed)",
+        _no_cases,
+        section=_document_index_section,
+    ),
 )
 
 
@@ -445,10 +464,13 @@ def run(
     profile_case: str | None = None,
 ) -> dict[str, object]:
     results: list[dict[str, object]] = []
+    sections: dict[str, dict[str, object]] = {}
     profile_output = ""
     with tempfile.TemporaryDirectory(prefix="bench-", ignore_cleanup_errors=True) as directory:
         workdir = Path(directory)
         for benchmark in selected_benchmarks(only):
+            if benchmark.section is not None and profile_case is None:
+                sections[benchmark.name] = benchmark.section(workdir, sizes is QUICK)
             for case in benchmark.build(sizes, workdir):
                 try:
                     if profile_case is None:
@@ -467,6 +489,7 @@ def run(
         "index_backend": _INDEX_BACKEND["name"],
         "environment": environment(),
         "results": results,
+        **sections,
         "profile": profile_output,
     }
 
@@ -504,6 +527,11 @@ def render_markdown(report: dict[str, object]) -> str:
             f"{row['median_ms']:,.2f} | {row['min_ms']:,.2f} | {row['max_ms']:,.2f} | "
             f"{row['ms_per_unit']:.4f} |"
         )
+    document_index = report.get("document_index")
+    if isinstance(document_index, dict):
+        from scripts.document_index_benchmark import render
+
+        lines += ["", render(document_index)]
     return "\n".join(lines)
 
 
@@ -513,7 +541,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--quick", action="store_true", help="tiny sizes for a fast sanity run")
     parser.add_argument(
-        "--only", action="append", help="benchmark group (analysis|sql|retrieval|pdf)"
+        "--only",
+        action="append",
+        help="benchmark group (analysis|sql|retrieval|pdf|document_index)",
     )
     parser.add_argument("--output", type=invocation_path, help="write the JSON report to this path")
     parser.add_argument("--profile", metavar="CASE", help="cProfile one case instead of timing it")

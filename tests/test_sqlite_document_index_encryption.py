@@ -429,7 +429,7 @@ def test_a_numpy_memory_error_inside_a_keyed_scan_never_reaches_the_probe(
         raise MemoryError
 
     monkeypatch.setattr(sqlite_index, "classify_sqlcipher_memory_error", probe)
-    monkeypatch.setattr(sqlite_index, "_digest_row", out_of_memory)  # NumPy-side work in a scan
+    monkeypatch.setattr(sqlite_index, "_digest_block", out_of_memory)  # work in a scan
 
     with pytest.raises(DocumentIndexError) as caught:
         store.query("q", top_k=1)
