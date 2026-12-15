@@ -24,5 +24,12 @@ workspace/model can avoid recomputation, while changed content/model/scope misse
 or expiry purges both rate-limit counters and cached vectors. Telemetry reports only hit/miss/entry
 counts and limit decisions, never keys, vectors, document text, or other user content.
 
+If the embedding provider raises, returns the wrong number of vectors, or returns a list with
+a row that cannot be converted, the call raises and adds no new vectors. Before batching, a
+malformed later list row could leave earlier rows cached. A retry now recomputes those misses.
+Lookups can still refresh existing entries, and successful earlier provider batches remain
+cached. This guarantee covers provider calls and row conversion. Later index validation or
+transaction rollback does not undo a successful cache insertion.
+
 Provider-side 429 handling, backoff, and accounting under threads (EVAL-3, #148) are described in
 [concurrency and rate limits](concurrency-and-rate-limits.md).

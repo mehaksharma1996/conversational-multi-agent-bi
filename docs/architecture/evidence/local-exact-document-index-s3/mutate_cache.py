@@ -49,7 +49,7 @@ M = {
 results = {}
 try:
     for name, (a, b) in M.items():
-        text = original.decode()
+        text = original.decode().replace("\r\n", "\n")
         assert text.count(a) == 1, name
         SRC.write_text(text.replace(a, b), encoding="utf-8", newline="\n")
         r = subprocess.run(
@@ -70,6 +70,8 @@ try:
             text=True,
         )
         last = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-200:]
+        if r.returncode not in (0, 1) or (r.returncode == 1 and " failed" not in last):
+            raise RuntimeError(f"{name} did not produce a valid test result: {last}")
         results[name] = ("KILLED" if r.returncode else "SURVIVED", last)
         print(name, results[name], flush=True)
 finally:

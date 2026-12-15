@@ -1,4 +1,4 @@
-"""SEC-2 S3: the batched embedding cache behaves exactly like the per-text version it replaced.
+"""SEC-2 S3: compare successful cache calls with the per-text version and pin failure semantics.
 
 ``_ReferenceCache`` below is the pre-batching algorithm (one locked lookup per input text, misses
 generated once per distinct text in first-occurrence order, one locked store per miss) kept as an
@@ -278,6 +278,35 @@ def test_a_failed_provider_call_stores_nothing_and_raises() -> None:
         bad.embed_texts = lambda texts: [[1.0, None]]  # type: ignore[method-assign, list-item]
         _caching(bad, cache, workspace="malformed").embed_texts(["x"])
     assert not [key for key in cache._vectors if key[1] == "malformed"]
+
+
+def test_malformed_later_list_row_does_not_publish_a_valid_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = EmbeddingVectorCache(2)
+    observed: list[tuple[int, int, int]] = []
+    inner = _ListInner()
+    embedder = _caching(inner, cache, observed=observed)
+    embedder.embed_texts(["keep", "other"])
+    before = dict(cache._vectors)
+
+    def malformed(texts: list[str]) -> Any:
+        assert texts == ["first", "bad"]
+        return [_vector("first").tolist(), [None]]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inner, "embed_texts", malformed)
+        with pytest.raises(TypeError):
+            embedder.embed_texts(["keep", "first", "bad", "first"])
+    # The hit still refreshes recency. Neither miss may evict an existing entry.
+    assert dict(cache._vectors) == before
+    assert list(cache._vectors) == list(reversed(before))
+    assert observed == [(0, 2, 2)]
+
+    texts = ["keep", "first", "bad", "first"]
+    assert embedder.embed_texts(texts) == [_vector(text).tolist() for text in texts]
+    assert inner.calls == [["keep", "other"], ["first", "bad"]]
+    assert observed == [(0, 2, 2), (1, 2, 2)]
 
 
 def test_array_and_list_paths_agree_and_share_entries() -> None:
