@@ -12,6 +12,8 @@ is a CI gate, approves S3, or changes a threshold. AI-produced; not a human revi
 | `0cff234` | Test: the production composition (`SentenceTransformerEmbedder`, alone and behind `CachingTextEmbedder`) never calls `embed_texts` on the sqlite index |
 | `6d155e7` | P13 diagnostic: `array-interface` ablation and `prepare.embed_arrays` stage |
 | `ddbe3d0` | P9/P12 positive-control child and test; incremental `p13-matrix` (JSONL per child, optional replacement child) |
+| `723e1f9` | This evidence folder |
+| `17e1a3e` | Fixes from the separate technical review (section 10): cache refuses non-numeric list values as before, provider count message kept on the cached array path, matrix run id and missing-p95 handling, three-row P13 verdict |
 
 **Interface** (`src/documents/embedding.py`). `ArrayTextEmbedder` extends `TextEmbedder`;
 `embed_texts` stays mandatory, so list-only consumers are unchanged. An embedder opts in with the
@@ -43,7 +45,7 @@ its inner embedder is, so a list-only inner embedder is never converted per batc
 
 | Caller | Embedder | Path after `a8fcc20` |
 |---|---|---|
-| API (default factory, with and without the embedding cache) | `SentenceTransformerEmbedder` (± `CachingTextEmbedder`) | array |
+| API | `SentenceTransformerEmbedder` behind `CachingTextEmbedder` (`apps/api/main.py` always creates the cache; `feature_routes.py` and `rehydration.py` always pass tenant and workspace, so `packages/retrieval/service.py` always wraps) | array, through the cache (`array-cached` workload) |
 | MCP | `SentenceTransformerEmbedder` | array |
 | Streamlit (developer only) | `SentenceTransformerEmbedder` | array |
 | Offline evaluation (`packages/evaluation`), eval scripts, `run_benchmarks` PDF cases | `HashingEmbedder` (pure Python lists) | list (unchanged); converting its lists per batch would re-introduce the sliced conversion `62363b6` removed |
@@ -82,7 +84,7 @@ python -m scripts.document_index_benchmark <workdir> p13-matrix 4 8 384,1024 sql
 Commit `ddbe3d0`, 2026-12-14 21:30–21:48 UTC, four rounds, each case a fresh child process in an
 order rotated by one case per round. Raw: [`p13-matrix-windows-ddbe3d0.json`](p13-matrix-windows-ddbe3d0.json).
 
-| Other-index p95 (ms), median of 4 rounds [per round] | List (original) | Array (production) |
+| Other-index p95 (ms), median of 4 rounds [per round] | List (original) | Array (MCP, Streamlit) |
 |---|---|---|
 | Plaintext 384 | 13.3 [13.2, 12.8, 13.3, 81.7] pass | 13.3 [13.6, 13.0, 12.8, 14.2] pass |
 | Keyed 384 | 83.9 [84.3, 82.3, 83.5, 89.7] **fail** | 15.5 [14.4, 15.8, 19.5, 15.2] pass |
@@ -99,6 +101,45 @@ stopped after about 11 cases because each child rebuilds the workload (about 4.5
 results were held in memory and lost, which is why the matrix now writes JSONL per child. During
 that aborted run the benchmark file was edited additively (a new mode only); no result from that run
 is used.
+
+### 4b. API path: array behind the embedding cache
+
+The API always embeds through `CachingTextEmbedder` (section 2), so its real P13 workload is
+`array-cached`, which the section 4 matrix did not cover (separate review, finding 1). Matched
+matrix, same environment, commit `17e1a3e`, 2026-12-15 02:20–02:37 UTC, four rotated rounds, CPU
+4–6 % before the start, other agent sessions present and idle:
+
+```text
+python -m scripts.document_index_benchmark <workdir> p13-matrix 4 8 384,1024 sqlite,sqlite-keyed array,array-cached no-replace
+```
+
+Raw: [`p13-matrix-cached-windows-17e1a3e.json`](p13-matrix-cached-windows-17e1a3e.json).
+
+| Other-index p95 (ms), median of 4 rounds [per round] | Array (MCP, Streamlit) | Array cached (API) |
+|---|---|---|
+| Plaintext 384 | 12.9 [13.4, 13.0, 12.7, 12.6] pass | 30.3 [29.2, 32.6, 24.1, 31.4] **fail** |
+| Keyed 384 | 18.3 [18.5, 18.1, 15.6, 20.7] pass | 55.3 [63.8, 57.9, 52.7, 52.4] **fail** |
+| Plaintext 1,024 | 15.1 [14.9, 15.0, 15.3, 15.1] pass | 19.9 [19.6, 20.6, 20.0, 19.7] pass |
+| Keyed 1,024 | 21.1 [31.7, 18.6, 23.6, 18.7] pass | 22.4 [24.3, 22.3, 22.4, 21.5] pass |
+
+Every case: 0 errors, 0 mixed-generation results. Replacements per window, array / cached:
+8 / 8 (one round 7), 5 / 5, 7 / 5, 4 / 4.
+
+- **The API path fails P13 at the production dimension (384) on this machine**, plaintext and
+  keyed, in all four rounds. This is a new finding against the API workload; the MCP and
+  Streamlit array path passes.
+- Keyed 1,024-d on the uncached array path passes in this run (21.1 ms) where section 4 gave
+  50.3 ms; the case is highly variable (section 6) and neither run is quieter by a recorded measure.
+- Cost of the cache, isolated (5,000 rows, best of 5, single thread): plain `embed_array` 3.8 ms
+  (384) / 8.7 ms (1,024); all-hit cached `embed_array` 34.2 / 44.5 ms, of which per-text SHA-256
+  is about 15 ms; all-miss 77 / 126 ms; one-text query 12–14 µs. The cached path therefore adds
+  about 30–35 ms of fine-grained, GIL-holding Python per replacement (per-row hashing, lock,
+  lookup and row copy).
+- **Working explanation, not proven**: the same GIL contention as section 6, with the cache's
+  per-row Python as the extra work. It does not explain why 384-d is worse than 1,024-d with the
+  cache; that ordering is unexplained. No fix is applied; candidates (owner decision): hash and
+  look up in bulk under one lock acquisition, build the matrix with one `np.stack`, or skip the
+  cache lookup for replacement batches whose texts are already indexed.
 
 ## 5. Linux CI (indicative; 4-CPU runner, Python 3.12.16)
 
@@ -152,6 +193,9 @@ Python work in keyed reload; moving the row loop and digest framing out of the i
   asserts `VmHWM`, a successful `clear_refs` reset and no inherited parent peak (256 MiB ballast);
   the Linux result needs a CI run of `ddbe3d0`.
 - P9 is measured with the list workload; an array-path P9 figure is not yet produced.
+- Windows limitation: `PeakWorkingSetSize` cannot be reset, so on Windows a child's peak includes
+  its own setup (workload build, imports) before the baseline. Windows P9/P12 figures are therefore
+  upper bounds; the Linux `clear_refs` measurement is the one compared with the thresholds.
 
 ## 8. Correctness, parity and suite
 
@@ -171,7 +215,22 @@ Python work in keyed reload; moving the row loop and digest framing out of the i
 
 ## 9. Not done
 
-- Keyed 1,024-d P13 on the Windows reference machine fails (section 6).
+- P13 on the API path (`array-cached`) fails at 384-d, plaintext and keyed (section 4b).
+- Keyed 1,024-d P13 on the uncached array path is variable: fail in section 4, pass in section 4b.
+- Linux figures for `array-cached` (the standard group reports it from `17e1a3e`; needs a push).
 - Python 3.12 on Windows: covered by CI quality jobs only, no local benchmark.
 - Linux run of the positive control (needs a push of `ddbe3d0`).
-- Separate technical review (contract section 16) has not been run.
+- Owner decisions listed in section 6 (warm-up, keyed reload work).
+
+## 10. Separate technical review (contract section 16)
+
+A fresh read-only session reviewed `a8fcc20`..`723e1f9` (AI review, not a human review). Nothing
+blocking. Findings and disposition:
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | The API's real path (`array-cached`) was not in the controlled matrix | Measured, section 4b: it fails P13 at 384-d |
+| 2 | `EmbeddingVectorCache.put` turned `None` into NaN instead of refusing non-numeric values | Fixed in `17e1a3e` (list values go through `float()` as before; nested lists raise `TypeError`, two-dimensional arrays `ValueError`) |
+| 3 | A short inner array on the cached path reported the index's count message, not the provider's | Fixed in `17e1a3e` (`count_error` parameter) |
+| 4 | The matrix summary failed on a missing p95 and its JSONL had no run id | Fixed in `17e1a3e` |
+| 5 | Windows peak working set cannot be reset, so setup is included | Documented, section 7 |

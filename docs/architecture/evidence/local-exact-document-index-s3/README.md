@@ -6,15 +6,18 @@ Evidence for the mandatory SEC-2 S3 owner checkpoint of
 threshold change. Measurements are indicative (`docs/operations/benchmarks.md`). All of it is
 AI-produced; no human review is recorded here.
 
-**Status at `ddbe3d0` (2026-12-14): S3 is not accepted.** On the Windows reference machine,
-the keyed 1,024-d P13 case misses 25 ms on the array path. All other P1–P13 rows pass on that
-path, and on Linux CI every row passes. The separate technical review has not run. Start with
+**Status at `17e1a3e` (2026-12-15): S3 is not accepted.** On the Windows reference machine the
+API's real path (array behind the embedding cache) misses P13's 25 ms at 384-d, plaintext and
+keyed; the uncached array path (MCP, Streamlit) passes there except a variable keyed 1,024-d case.
+On Linux CI the uncached array path passes every row; the cached path has no Linux run yet. The
+separate technical review has run (record section 10). Start with
 [array-interface-2026-12-14.md](array-interface-2026-12-14.md).
 
 | File | What it is |
 |---|---|
 | [array-interface-2026-12-14.md](array-interface-2026-12-14.md) | Current record: array-native interface, caller audit, workload decision, controlled Windows P13 matrix, Linux runs, keyed 1,024-d root-cause evidence, memory, suite, parity and mutation results |
 | `p13-matrix-windows-ddbe3d0.json` | Raw controlled Windows P13 matrix (4 rotated rounds, list and array, plaintext and keyed, 384 and 1,024) |
+| `p13-matrix-cached-windows-17e1a3e.json` | Raw matched Windows P13 matrix, array against array cached (API path), 4 rotated rounds |
 | `p13-keyed1024-ddbe3d0/` | Keyed 1,024-d stage diagnostic (list and array, GIL probe), one fine-instrumented round, and three isolated experiment scripts |
 | [`mutate_s3.py`](mutate_s3.py) | S3 negative-control runner: S1 controls re-anchored, N1–N8, A1–A8; run only in a disposable copy |
 | `mutation_log_s3-ddbe3d0.json` | Its output at `ddbe3d0`: 38 of 39 killed, M7 survives by design |
