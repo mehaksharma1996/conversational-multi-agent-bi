@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from threading import Lock
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -21,15 +21,49 @@ CacheObserver = Callable[[int, int, int], None]
 CacheKey = tuple[str, str, str, str]
 
 
+# Keys handled per lock acquisition by the batched operations. A whole 5,000-text replacement
+# under one acquisition would hold the lock for milliseconds while every query's single lookup
+# waits; per-key acquisition costs ~0.4 us each. 512 keys hold it for well under 1 ms (SEC-2 S3).
+LOCK_BATCH_KEYS: Final = 512
+
+
+def _row_bytes(vector: Sequence[float] | npt.NDArray[Any]) -> bytes:
+    """One embedding as native float64 bytes, converted as ``put`` always has.
+
+    A list is converted value by value with ``float`` as before SEC-2 S3, so a malformed provider
+    value (``None``, a nested list) still raises instead of becoming NaN.
+    """
+    values = vector if isinstance(vector, np.ndarray) else [float(value) for value in vector]
+    stored = np.array(values, dtype=np.float64, order="C")
+    if stored.ndim != 1:
+        raise ValueError("A cached embedding must be one-dimensional.")
+    return stored.tobytes()
+
+
+def _matrix_row_bytes(matrix: npt.NDArray[np.float64]) -> list[bytes]:
+    """Each row of a C-contiguous float64 matrix as its own ``bytes``, in one C-level call."""
+    rows, width = matrix.shape
+    if width == 0:
+        return [b""] * rows
+    row_bytes: list[bytes] = matrix.view(np.dtype((np.void, width * 8))).ravel().tolist()
+    return row_bytes
+
+
+def _vector(stored: bytes) -> npt.NDArray[np.float64]:
+    """A read-only float64 view of stored bytes (``bytes`` cannot be written through)."""
+    return np.frombuffer(stored, dtype=np.float64)
+
+
 class EmbeddingVectorCache:
     """LRU of vectors keyed by workspace, immutable model identity, and text digest.
 
     Source text is never retained. Workspace scope is stricter than tenant-only scope and lets
     deletion/expiry remove every derived vector without affecting another workspace.
 
-    Each vector is held as its own read-only float64 array: widening float16/32 to float64 and
-    Python floats to float64 is exact, so ``get`` returns the numbers that were ``put``. Nothing
-    outside the cache can write to a stored array, and callers always receive a copy.
+    Each vector is held as an immutable ``bytes`` object of native float64 values: widening
+    float16/32 and Python floats to float64 is exact, so ``get`` returns the numbers that were
+    ``put``. Nothing can write to a stored vector, and callers always receive a copy. The bound is
+    ``max_entries`` vectors, as before; every entry owns only its own bytes.
     """
 
     def __init__(self, max_entries: int = 10_000) -> None:
@@ -37,34 +71,49 @@ class EmbeddingVectorCache:
             raise ValueError("Embedding cache size must be positive.")
         self._max_entries = max_entries
         self._lock = Lock()
-        self._vectors: OrderedDict[CacheKey, npt.NDArray[np.float64]] = OrderedDict()
+        self._vectors: OrderedDict[CacheKey, bytes] = OrderedDict()
 
     def get(self, key: CacheKey) -> list[float] | None:
-        stored = self._get_stored(key)
-        return None if stored is None else stored.tolist()
+        stored = self._get_many([key])[0]
+        return None if stored is None else _vector(stored).tolist()
 
     def _get_stored(self, key: CacheKey) -> npt.NDArray[np.float64] | None:
-        """The stored read-only array itself (no copy): only for copying into a result."""
-        with self._lock:
-            vector = self._vectors.get(key)
-            if vector is None:
-                return None
-            self._vectors.move_to_end(key)
-            return vector
+        """A read-only view of the stored vector (no copy): only for copying into a result."""
+        stored = self._get_many([key])[0]
+        return None if stored is None else _vector(stored)
+
+    def _get_many(self, keys: Sequence[CacheKey]) -> list[bytes | None]:
+        """Look up ``keys`` in order; every hit becomes most recently used, as ``get`` does."""
+        found: list[bytes | None] = []
+        vectors = self._vectors
+        for start in range(0, len(keys), LOCK_BATCH_KEYS):
+            with self._lock:
+                for key in keys[start : start + LOCK_BATCH_KEYS]:
+                    stored = vectors.get(key)
+                    if stored is not None:
+                        vectors.move_to_end(key)
+                    found.append(stored)
+        return found
 
     def put(self, key: CacheKey, vector: Sequence[float] | npt.NDArray[Any]) -> None:
-        # A list is converted value by value with ``float`` as before SEC-2 S3, so a malformed
-        # provider value (``None``, a nested list) still raises instead of becoming NaN.
-        values = vector if isinstance(vector, np.ndarray) else [float(value) for value in vector]
-        stored = np.array(values, dtype=np.float64, order="C")
-        if stored.ndim != 1:
-            raise ValueError("A cached embedding must be one-dimensional.")
-        stored.setflags(write=False)
-        with self._lock:
-            self._vectors[key] = stored
-            self._vectors.move_to_end(key)
-            while len(self._vectors) > self._max_entries:
-                self._vectors.popitem(last=False)
+        self._put_many([key], [_row_bytes(vector)])
+
+    def _put_many(self, keys: Sequence[CacheKey], rows: Sequence[bytes]) -> None:
+        """Store each key's bytes in order, evicting least recently used beyond the bound."""
+        if len(keys) != len(rows):
+            raise ValueError("Embedding cache keys and vectors must pair up.")
+        vectors = self._vectors
+        for start in range(0, len(keys), LOCK_BATCH_KEYS):
+            with self._lock:
+                for key, stored in zip(
+                    keys[start : start + LOCK_BATCH_KEYS],
+                    rows[start : start + LOCK_BATCH_KEYS],
+                    strict=True,
+                ):
+                    vectors[key] = stored
+                    vectors.move_to_end(key)
+                while len(vectors) > self._max_entries:
+                    vectors.popitem(last=False)
 
     def delete_workspace(self, tenant_id: str, workspace_id: str) -> None:
         with self._lock:
@@ -83,6 +132,11 @@ class CachingTextEmbedder:
 
     It is array-native exactly when the embedder it wraps is (``ArrayTextEmbedder``), so wrapping
     never turns a list embedder's output into per-batch array conversions.
+
+    Both paths resolve a call in bulk: identical texts are hashed once, lookups and stores take
+    the cache lock once per ``LOCK_BATCH_KEYS`` keys, misses go to the inner embedder in one call,
+    and the array result is assembled by NumPy rather than row by row (SEC-2 S3, P13 on the API
+    path). Keys, scope, eviction and the values returned are those of the per-text version.
     """
 
     def __init__(
@@ -109,68 +163,91 @@ class CachingTextEmbedder:
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        return [vector.tolist() for vector in self._resolve(texts, array=False)]
+        unique_rows, inverse, _ = self._resolve(texts, array=False)
+        return [_vector(unique_rows[index]).tolist() for index in inverse]
 
     def embed_array(self, texts: list[str]) -> npt.NDArray[np.float64]:
         if not self.array_native:
             raise TypeError("The wrapped embedder is not array-native.")
         if not texts:
             return np.empty((0, 0), dtype=np.float64)
-        rows = self._resolve(texts, array=True)
-        widths = {row.shape[0] for row in rows}
+        unique_rows, inverse, generated = self._resolve(texts, array=True)
+        if generated is not None and len(inverse) == len(unique_rows) == generated.shape[0]:
+            # Every text was a distinct miss: ``generated`` is already this call's own copy, in
+            # input order (the cache holds separate ``bytes``), so it is returned as it is.
+            return generated
+        widths = set(map(len, unique_rows))
         if len(widths) != 1:
             raise ValueError("Embeddings in one replacement must share one dimension.")
-        matrix: npt.NDArray[np.float64] = np.empty((len(rows), widths.pop()), dtype=np.float64)
-        for position, row in enumerate(rows):
-            matrix[position] = row
-        return matrix
+        width = widths.pop() // 8
+        if width == 0:
+            return np.empty((len(inverse), 0), dtype=np.float64)
+        # One copy, in input order, into a buffer only this result references: writable and
+        # private to the caller; the stored ``bytes`` are never exposed.
+        buffer = bytearray().join([unique_rows[index] for index in inverse])
+        result: npt.NDArray[np.float64] = np.frombuffer(buffer, dtype=np.float64).reshape(-1, width)
+        return result
 
-    def _resolve(self, texts: list[str], *, array: bool) -> list[npt.NDArray[np.float64]]:
-        """Stored read-only rows, one per text; misses are generated once per distinct text."""
-        results: list[npt.NDArray[np.float64] | None] = [None] * len(texts)
-        missing: OrderedDict[str, tuple[str, list[int]]] = OrderedDict()
-        hits = 0
-        for position, text in enumerate(texts):
-            digest = sha256_bytes(text.encode("utf-8"))
-            cached = self._cache._get_stored(self._key(digest))
-            if cached is not None:
-                results[position] = cached
-                hits += 1
-                continue
-            if digest in missing:
-                missing[digest][1].append(position)
-            else:
-                missing[digest] = (text, [position])
+    def _resolve(
+        self, texts: list[str], *, array: bool
+    ) -> tuple[list[bytes], list[int], npt.NDArray[np.float64] | None]:
+        """Stored bytes per distinct text, each input's index into them, and any new matrix.
 
+        Misses are generated once per distinct text, in first-occurrence order. The matrix is
+        returned only on the array path when every distinct text was a miss.
+        """
+        positions: dict[str, int] = {}
+        inverse = [positions.setdefault(text, len(positions)) for text in texts]
+        distinct = list(positions)
+        keys = [
+            (self._tenant_id, self._workspace_id, self._model_identity, digest)
+            for digest in map(_text_digest, distinct)
+        ]
+        if len(distinct) == len(texts):
+            found = self._cache._get_many(keys)
+        else:
+            # Repeated texts: look up in order of last occurrence, so recency (and therefore LRU
+            # eviction order) is exactly that of one lookup per input text.
+            recency = [positions[text] for text in reversed(dict.fromkeys(reversed(texts)))]
+            found = [None] * len(distinct)
+            for index, stored in zip(
+                recency, self._cache._get_many([keys[index] for index in recency]), strict=True
+            ):
+                found[index] = stored
+        missing = [index for index, stored in enumerate(found) if stored is None]
+        generated: npt.NDArray[np.float64] | None = None
         if missing:
-            wanted = [text for text, _ in missing.values()]
-            generated: Sequence[Any]
+            wanted = [distinct[index] for index in missing]
             inner = self._inner
             if array and is_array_native(inner):
-                generated = embedding_matrix(
+                matrix = embedding_matrix(
                     inner,
                     wanted,
                     count_error="Embedding provider returned an unexpected vector count.",
                 )
+                generated = np.ascontiguousarray(matrix, dtype=np.float64)
+                new_rows = _matrix_row_bytes(generated)
             else:
-                generated = self._inner.embed_texts(wanted)
-            if len(generated) != len(missing):
-                raise ValueError("Embedding provider returned an unexpected vector count.")
-            for (digest, (_, positions)), vector in zip(missing.items(), generated, strict=True):
-                key = self._key(digest)
-                self._cache.put(key, vector)
-                stored = self._cache._get_stored(key)
-                if stored is None:  # evicted at once by a concurrent put: keep a private copy
-                    stored = np.array(vector, dtype=np.float64, order="C")
-                    stored.setflags(write=False)
-                for position in positions:
-                    results[position] = stored
-
+                vectors = inner.embed_texts(wanted)
+                if len(vectors) != len(wanted):
+                    raise ValueError("Embedding provider returned an unexpected vector count.")
+                new_rows = list(map(_row_bytes, vectors))
+            self._cache._put_many([keys[index] for index in missing], new_rows)
+            for index, stored in zip(missing, new_rows, strict=True):
+                found[index] = stored
+            if len(missing) != len(distinct):
+                generated = None
+        if missing:
+            generated_set = set(missing)
+            hits = sum(1 for index in inverse if index not in generated_set)
+        else:
+            hits = len(texts)
         if self._observer is not None:
             self._observer(hits, len(missing), self._cache.entry_count)
-        if any(vector is None for vector in results):
+        unique_rows = [stored for stored in found if stored is not None]
+        if len(unique_rows) != len(distinct):
             raise RuntimeError("Embedding cache failed to resolve every input.")
-        return [vector for vector in results if vector is not None]
+        return unique_rows, inverse, generated
 
     def _key(self, digest: str) -> CacheKey:
         return (
@@ -179,3 +256,7 @@ class CachingTextEmbedder:
             self._model_identity,
             digest,
         )
+
+
+def _text_digest(text: str) -> str:
+    return sha256_bytes(text.encode("utf-8"))
