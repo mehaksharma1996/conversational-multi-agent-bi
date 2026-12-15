@@ -148,8 +148,9 @@ Every case: 0 errors, 0 mixed-generation results. Replacements per window, array
 | 49380390478 | `d65e73d` | list only: 10.1, 11.8, 15.8, 17.7 |
 | 49392402575 | `a8fcc20` | list 14.5, 15.3, 21.7, **41.2**; array 14.5, 15.3, 17.4, 20.7 |
 | 49395927456 | `6d155e7` | list 15.4, 16.2, 18.5, **43.8**; array 14.1, 15.1, 16.8, 19.9 |
+| 49453032311 | `f926cde` | list 15.5, 16.0, 19.5, 21.8; array 14.7, 15.1, 17.4, 19.6; array cached (API, before `ee32069`) 17.4, 22.9, 23.4, **27.8** |
 
-All other P1–P12 rows pass in all three runs. One run per head; CI variability applies.
+All other P1–P12 rows pass in all four runs (at `f926cde`: P9 39.1 / 99.0 MB; P12 6.0 / 68.6 / 254.8 and 19.6 / 172.6 / 281.2 MB). The positive-control test passed in the `f926cde` quality jobs (assertions only; values not logged). One run per head; CI variability applies.
 
 ## 6. Keyed 1,024-d (array path): root-cause evidence
 
@@ -215,12 +216,14 @@ Python work in keyed reload; moving the row loop and digest framing out of the i
 
 ## 9. Not done
 
-- P13 on the API path (`array-cached`) fails at 384-d, plaintext and keyed (section 4b).
-- Keyed 1,024-d P13 on the uncached array path is variable: fail in section 4, pass in section 4b.
-- Linux figures for `array-cached` (the standard group reports it from `17e1a3e`; needs a push).
+- P13 on the API path (`array-cached`) fails on Windows in every configuration after the cache
+  change (section 11); on Linux it failed keyed 1,024-d before it (section 5).
+- Keyed 1,024-d P13 on the uncached array path is variable: fail in sections 4 and 11, pass in 4b.
+- Linux figures after the cache change (needs a push of `ee32069` and later).
 - Python 3.12 on Windows: covered by CI quality jobs only, no local benchmark.
-- Linux run of the positive control (needs a push of `ddbe3d0`).
-- Owner decisions listed in section 6 (warm-up, keyed reload work).
+- Array-path P9 and a measured cached-path memory figure.
+- `mutate_s3.py` re-run after the cache change; a direct R4 cross-platform distance comparison.
+- Owner decisions: writer-side Python work (section 11), warm-up methodology (section 6).
 
 ## 10. Separate technical review (contract section 16)
 
@@ -266,7 +269,8 @@ acquisition would make every query's single lookup wait for milliseconds); misse
 embedder in one call; each vector is stored as its own immutable native-float64 `bytes` (one C-level
 call creates them; no entry shares a buffer, so the entry bound still bounds memory); the result is
 built with one copy into a private `bytearray` (or, when every text was a distinct miss, the
-validated matrix itself). Unchanged: key `(tenant, workspace, model identity, SHA-256)`, scope and
+float64 matrix `embedding_matrix` already copied for this call: the widened copy for float16/32
+providers, the validated copy itself for float64). Unchanged: key `(tenant, workspace, model identity, SHA-256)`, scope and
 workspace purge, the entry bound and LRU order (repeated texts refresh recency by last occurrence,
 exactly as one lookup per text did), returned values (float64 widening is exact), validation through
 `embedding_matrix`, `float()` semantics on the list path, observer counts, error messages. A failed
@@ -288,7 +292,9 @@ exceeds it, and a cached/new width disagreement. Focused run (lock venv): 110 pa
 twice. Negative controls [`mutate_cache.py`](mutate_cache.py): 8 of 8 killed (recency by first
 occurrence, a key dropped at a lock-batch boundary, no LRU refresh on hit, key without workspace,
 one eviction per batch, fast path ignoring duplicates, hits counted per distinct text, entries sharing
-the batch buffer).
+the batch buffer); log [`mutation_log_cache.json`](mutation_log_cache.json) at `f905952`. A further
+manual control (`embedding_matrix` returning a view instead of a copy) fails
+`test_the_fast_path_never_returns_a_float64_providers_reused_buffer`.
 
 **Controlled Windows P13 matrix at `49a0c49`** (cache change plus diagnostic tooling; 2026-12-15
 03:32-03:58 UTC; 4 rotated rounds; AC power; CPU 9 % before the start; other Claude and Codex
@@ -313,7 +319,8 @@ from its commit (`before` = `f926cde`, `after` = `1dfd211`), 2026-12-15 07:45-07
 CPU 6 % before the start. DIAGNOSTIC ONLY: stage wrappers add overhead, so absolute values are
 higher than the benchmark's and are not P13 evidence. `after-nometa` adds the existing
 `preserialised-metadata` ablation (canonical metadata JSON answered from a table built in setup),
-to size one writer-side cost; it is not a proposed change. Raw: `work/sprint3/matched-cache-*`.
+to size one writer-side cost; it is not a proposed change. Raw: `work/sprint3/matched-cache-*`
+(local and git-ignored, like the other diagnostic outputs; the summary is reproduced here).
 
 | Other-index p95 (ms) | before [rounds] | after [rounds] | after-nometa [rounds] |
 |---|---|---|---|
@@ -350,3 +357,32 @@ per-row tuple creation). The reload was already column-wise in S3; no remaining 
 enough to justify a change that touches integrity verification, so none was made. The ~100-140 ms
 native stalls of other indexes' `_read_meta`/`_fetch_rows` while index 0's keyed write runs (section 6)
 remain unexplained.
+
+## 12. Separate technical review of the final implementation (contract section 16)
+
+A fresh read-only session reviewed `f926cde..73a1232` on 2026-12-15 (AI review, not a human review).
+Nothing blocking. It confirmed against `f926cde`: identical deduplication, recency, hit/miss counts
+and store order; eviction equivalence across lock batches; row-byte creation (contiguity, byte
+order, zero width); private, writable results and immutable stored vectors; width-mismatch refusal;
+stricter failure handling; no stored text; no other caller depending on the old stored type; test
+count 48; the matrix medians and the matched arithmetic; no overstatement. Findings and disposition:
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | README cited a review section that did not exist | This section |
+| 2 | README cited Linux `f926cde` figures absent from the record; section 9 contradicted it | Section 5 row and section 9 updated |
+| 3 | The fast path's privacy was only true because `embedding_matrix` copies, and no test pinned it | `f905952`: float64 reused-buffer test (fails under a no-copy control) and a comment at the fast path |
+| 4 | Matched raw data and the cache-control result were not reproducible from the repository | Raw data stated as local only; `mutation_log_cache.json` committed |
+| 5 | Cache key built in two places | `f905952`: only `_key` builds it |
+| 6 | "The validated matrix itself" was inexact for float16/32 providers | Section 11 wording corrected |
+| 7 | `_put_many` may exceed the bound by up to 511 entries inside one lock hold | Kept: not observable (`entry_count` takes the lock); final contents and order equal per-put eviction |
+| 8 | Non-`str` input now fails with `TypeError` and equal non-`str` values merge | Kept: only input that already violates `list[str]` |
+
+Full suite in the lock venv at `73a1232` (clean tree): 5,759 passed, 25 skipped, 0 failed
+(20 min 24 s). `f905952` changes only the key helper call, a comment and tests (focused 111 passed,
+1 skipped).
+
+Evaluation parity (R7/R8) at `f905952`, lock venv, `python -m scripts.run_evaluations` and
+`--index-backend sqlite`: 85/85 on both, gates passed against the frozen baseline (unchanged). Per-case
+`precision_at_k` identical on both backends (1/3, 1/3, 1/3, 1, refused, 1); aggregate precision 0.6,
+recall 1.0, MRR 0.8 on both, as at `ddbe3d0`.
