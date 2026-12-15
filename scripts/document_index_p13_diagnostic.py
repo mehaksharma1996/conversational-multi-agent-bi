@@ -511,7 +511,11 @@ def _prepare_context(
 
         setattr(module, "canonical_metadata", memoised)  # noqa: B010 - ModuleType attribute
         if hasattr(module, "_metadata_block"):
-            module._metadata_block = lambda records: map(memoised, records)
+
+            def memoised_block(records: Any) -> Any:
+                return map(memoised, records)
+
+            setattr(module, "_metadata_block", memoised_block)  # noqa: B010 - ModuleType attribute
 
 
 def _environment() -> dict[str, Any]:
