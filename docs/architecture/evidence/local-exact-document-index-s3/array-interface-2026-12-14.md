@@ -234,3 +234,119 @@ blocking. Findings and disposition:
 | 3 | A short inner array on the cached path reported the index's count message, not the provider's | Fixed in `17e1a3e` (`count_error` parameter) |
 | 4 | The matrix summary failed on a missing p95 and its JSONL had no run id | Fixed in `17e1a3e` |
 | 5 | Windows peak working set cannot be reset, so setup is included | Documented, section 7 |
+
+## 11. Embedding-cache optimization for the API path (`ee32069`, owner-authorized 2026-12-14)
+
+**Why it was slow.** The P13 workload rotates 8 generations of 5,000 distinct texts while the
+cache holds 10,000 entries (`embedding_cache_max_entries`), so in steady state every cached
+replacement misses on all 5,000 texts and evicts 5,000 entries. The per-text loop did, per text: a
+SHA-256, a locked lookup, a float64 copy, a locked store with eviction, a second locked lookup and a
+row-by-row copy into the result. Single-threaded stage profile at `f926cde` (5,000 texts, best of 7,
+lock venv):
+
+| Stage | 384-d (ms) | 1,024-d (ms) |
+|---|---:|---:|
+| SHA-256 of UTF-8 text | 14.0 | 14.5 |
+| Key tuples | 0.7 | 0.8 |
+| 5,000 locked lookups (one acquisition each) | 3.1 | 3.3 |
+| of which lock acquire/release alone | 1.0 | 1.0 |
+| Inner `embed_array` + `embedding_matrix` | 8.2 | 13.6 |
+| Per-row float64 copies for storage | 14.2 | 18.3 |
+| 5,000 stores into an empty cache | 21.0 | 24.9 |
+| Row-by-row result assembly | 10.0 | 21.6 |
+| **All-miss, steady state (full cache, evicting)** | **76.6** | **95.9** |
+| All-hit | 33.1 | 42.7 |
+| Uncached `embed_array` | 4.8 | 8.6 |
+
+Locking itself was cheap; copies and per-text Python work were not.
+
+**Change.** `CachingTextEmbedder` now resolves each call in bulk: identical texts are hashed once;
+lookups and stores take the lock once per `LOCK_BATCH_KEYS = 512` keys (a whole batch under one
+acquisition would make every query's single lookup wait for milliseconds); misses go to the inner
+embedder in one call; each vector is stored as its own immutable native-float64 `bytes` (one C-level
+call creates them; no entry shares a buffer, so the entry bound still bounds memory); the result is
+built with one copy into a private `bytearray` (or, when every text was a distinct miss, the
+validated matrix itself). Unchanged: key `(tenant, workspace, model identity, SHA-256)`, scope and
+workspace purge, the entry bound and LRU order (repeated texts refresh recency by last occurrence,
+exactly as one lookup per text did), returned values (float64 widening is exact), validation through
+`embedding_matrix`, `float()` semantics on the list path, observer counts, error messages. A failed
+provider call now stores nothing (previously the list path could store the vectors before a
+malformed one).
+
+**After** (same profile, `ee32069`/`1dfd211`): all-miss steady state 41.5 ms (384-d) and 60.4 ms
+(1,024-d); in batches of 64 as the index calls it, 34.5 and 41.8 ms; all-hit 26.2 and 35.5 ms. What
+remains is inherent to keeping the cache's guarantees: SHA-256 (about 14 ms; hashlib holds the GIL
+below 2 KiB per input) and per-entry copies (9-28 ms, memory bandwidth).
+
+**Tests.** `tests/test_embedding_cache_batched.py` (48 cases) compares every call against a copy of
+the per-text algorithm (results, output order, inner calls, observer counts, exact LRU order, stored
+values) for all-miss, all-hit, mixed, duplicates, duplicate-hit recency and in-call eviction, on the
+list and array paths, at cache sizes 3/5/100, and randomised over lock batches 1/2/3/512; plus
+scope isolation (model, tenant, workspace, purge), concurrent callers with a small evicting cache,
+caller and provider buffer mutation, provider failure, list/array agreement, the bound when one call
+exceeds it, and a cached/new width disagreement. Focused run (lock venv): 110 passed, 1 skipped,
+twice. Negative controls [`mutate_cache.py`](mutate_cache.py): 8 of 8 killed (recency by first
+occurrence, a key dropped at a lock-batch boundary, no LRU refresh on hit, key without workspace,
+one eviction per batch, fast path ignoring duplicates, hits counted per distinct text, entries sharing
+the batch buffer).
+
+**Controlled Windows P13 matrix at `49a0c49`** (cache change plus diagnostic tooling; 2026-12-15
+03:32-03:58 UTC; 4 rotated rounds; AC power; CPU 9 % before the start; other Claude and Codex
+sessions present and idle; a comment-only edit to `embedding_cache.py`, committed afterwards as
+`1dfd211`, was made during the run). Raw:
+[`p13-matrix-windows-49a0c49.json`](p13-matrix-windows-49a0c49.json).
+
+| Other-index p95 (ms), median [rounds] | List (original) | Array (MCP, Streamlit) | Array cached (API) |
+|---|---|---|---|
+| Plaintext 384 | 17.1 [14.8, 12.6, 68.6, 19.3] | 16.1 [13.9, 13.0, 18.2, 18.9] pass | 25.9 [27.7, 24.0, 23.9, 40.1] **fail** |
+| Keyed 384 | 83.0 [83.4, 82.6, 82.1, 93.3] **fail** | 16.2 [16.9, 14.9, 15.4, 22.6] pass | 34.6 [35.4, 33.5, 33.8, 51.6] **fail** |
+| Plaintext 1,024 | 98.3 [98.9, 18.1, 97.8, 123.1] **fail** | 16.5 [17.8, 15.2, 14.9, 21.5] pass | 29.3 [37.7, 24.2, 25.0, 33.5] **fail** |
+| Keyed 1,024 | 201.6 [120.6, 98.2, 317.7, 282.7] **fail** | 70.0 [21.4, 38.3, 111.0, 101.8] **fail** | 68.3 [63.6, 51.3, 73.1, 111.6] **fail** |
+
+0 errors and 0 mixed-generation results in all 48 cases. This run was noisier than section 4b
+(rounds 3 and 4 are high across interfaces, and the uncached array paths measured 16 ms where 4b
+measured 13-15 ms), so it is not compared with 4b directly; the matched comparison below is.
+
+**Matched before/after (the acceptance-independent comparison).** `scripts.document_index_p13_diagnostic run`, 384-d,
+`array-cached-interface` workload, 4 rotated rounds, each case a fresh process with `src` exported
+from its commit (`before` = `f926cde`, `after` = `1dfd211`), 2026-12-15 07:45-07:55 UTC, AC power,
+CPU 6 % before the start. DIAGNOSTIC ONLY: stage wrappers add overhead, so absolute values are
+higher than the benchmark's and are not P13 evidence. `after-nometa` adds the existing
+`preserialised-metadata` ablation (canonical metadata JSON answered from a table built in setup),
+to size one writer-side cost; it is not a proposed change. Raw: `work/sprint3/matched-cache-*`.
+
+| Other-index p95 (ms) | before [rounds] | after [rounds] | after-nometa [rounds] |
+|---|---|---|---|
+| Plaintext 384 | 52.9 [55.4, 54.3, 48.9, 51.5] | 32.2 [34.2, 23.9, 33.4, 31.0] | 32.1 [32.9, 37.1, 31.3, 30.1] |
+| Keyed 384 | 71.0 [64.2, 83.3, 75.2, 66.7] | 48.7 [47.7, 45.5, 57.8, 49.7] | 34.3 [34.1, 34.5, 33.9, 34.7] |
+
+0 errors and 0 mixed results. The cache change lowers the API path's p95 by about 21-22 ms in
+matched rounds, in every round. It does not reach parity with the uncached path. On the keyed path,
+removing per-row metadata serialization in the writer lowers it by a further 14 ms.
+
+**Why 384-d was worse than 1,024-d with the cache (diagnostic, `f926cde`, 2 rounds each,
+`--gil-probe`; `work/sprint3/diag-cached-*`):** at 384-d the cached writer keeps almost the
+uncached replacement rate (7-8 per 8 s window), so its extra GIL-holding work lands directly on
+queries (cached embedding stage 113-129 ms wall per replacement against 29 ms uncached; queries
+overlapping it p95 about 300 ms). At 1,024-d the cached writer is itself slowed by contention
+(cached embedding stage 540-616 ms; replacement 1.16-1.24 s against 0.67 s), so only 5 replacements
+fit in the window against 7, fewer disruptive replacement/reload events occur, and the p95 stays
+lower (21.3-22.6 ms against 16.7-17.5 ms uncached). The matrices' replacement counts agree (384-d
+8/8; 1,024-d 7/5). It is a property of the closed-loop workload, not of the dimension.
+
+**Remaining Python in the writer (not changed; not authorized).** The same diagnostic attributes,
+per replacement, about 113 ms (uncached) to 200-240 ms (cached, contended) to the `_prepare` row
+loop (`canonical_metadata` JSON per row, `tobytes`, tuple building) and about 45 ms to the per-row
+write digest (`_digest_row`, while `_digest_block` already produces the identical bytes
+column-wise for the reader). These are larger than the cache's remaining cost and are the next
+candidates (owner decision; see the README status).
+
+**Encrypted reload (investigated; no change made).** Keyed 1,024-d reload at `ddbe3d0` (fine
+instrumentation, `p13-keyed1024-ddbe3d0/fine-r1-1-array.json`): about 371 ms per reload, of which
+`_validate_block` is about 100 ms (`_digest_block` 58 ms, mostly hashing with the GIL released;
+`_metadata_matches` 12 ms; type checks, `frombuffer`, finiteness and norms the rest) and about 270 ms
+is the SQLCipher fetch (decryption in `sqlite3_step` with the GIL released, plus the module's
+per-row tuple creation). The reload was already column-wise in S3; no remaining Python step is large
+enough to justify a change that touches integrity verification, so none was made. The ~100-140 ms
+native stalls of other indexes' `_read_meta`/`_fetch_rows` while index 0's keyed write runs (section 6)
+remain unexplained.
