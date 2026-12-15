@@ -262,10 +262,10 @@ S3_MUTATIONS = [
     },
     {
         "id": "A7",
-        "control": "embedding cache stores writable arrays",
+        "control": "embedding cache stores writable buffers instead of immutable bytes",
         "file": CACHE,
-        "old": "        stored.setflags(write=False)\n        with self._lock:\n",
-        "new": "        with self._lock:\n",
+        "old": "                    vectors[key] = stored\n",
+        "new": "                    vectors[key] = bytearray(stored)\n",
         "tests": [f"{ARR}::test_cached_arrays_equal_lists_and_cannot_be_changed_by_callers"],
     },
     {
