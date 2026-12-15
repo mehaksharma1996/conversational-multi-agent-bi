@@ -6,11 +6,13 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from threading import Lock
 from typing import Any, Final
+from weakref import WeakValueDictionary
 
 import numpy as np
 import numpy.typing as npt
 
 from src.documents.embedding import (
+    EmbeddingError,
     TextEmbedder,
     embedding_matrix,
     is_array_native,
@@ -55,6 +57,16 @@ def _vector(stored: bytes) -> npt.NDArray[np.float64]:
     return np.frombuffer(stored, dtype=np.float64)
 
 
+class _Generation:
+    """Referenced only by active calls or by a live, workspace-bound store."""
+
+    retired = False
+
+    def check(self) -> None:
+        if self.retired:
+            raise EmbeddingError("The workspace embedding operation was cancelled.")
+
+
 class EmbeddingVectorCache:
     """LRU of vectors keyed by workspace, immutable model identity, and text digest.
 
@@ -73,6 +85,17 @@ class EmbeddingVectorCache:
         self._max_entries = max_entries
         self._lock = Lock()
         self._vectors: OrderedDict[CacheKey, bytes] = OrderedDict()
+
+        self._generations: WeakValueDictionary[tuple[str, str], _Generation] = WeakValueDictionary()
+
+    def _admit(self, tenant: str, workspace: str) -> _Generation:
+        scope = (tenant, workspace)
+        with self._lock:
+            generation = self._generations.get(scope)
+            if generation is None:
+                generation = _Generation()
+                self._generations[scope] = generation
+            return generation
 
     def get(self, key: CacheKey) -> list[float] | None:
         stored = self._get_many([key])[0]
@@ -97,15 +120,19 @@ class EmbeddingVectorCache:
         return found
 
     def put(self, key: CacheKey, vector: Sequence[float] | npt.NDArray[Any]) -> None:
-        self._put_many([key], [_row_bytes(vector)])
+        generation = self._admit(key[0], key[1])
+        self._put_many([key], [_row_bytes(vector)], generation)
 
-    def _put_many(self, keys: Sequence[CacheKey], rows: Sequence[bytes]) -> None:
+    def _put_many(
+        self, keys: Sequence[CacheKey], rows: Sequence[bytes], generation: _Generation
+    ) -> None:
         """Store each key's bytes in order, evicting least recently used beyond the bound."""
         if len(keys) != len(rows):
             raise ValueError("Embedding cache keys and vectors must pair up.")
         vectors = self._vectors
         for start in range(0, len(keys), LOCK_BATCH_KEYS):
             with self._lock:
+                generation.check()
                 for key, stored in zip(
                     keys[start : start + LOCK_BATCH_KEYS],
                     rows[start : start + LOCK_BATCH_KEYS],
@@ -118,6 +145,9 @@ class EmbeddingVectorCache:
 
     def delete_workspace(self, tenant_id: str, workspace_id: str) -> None:
         with self._lock:
+            generation = self._generations.pop((tenant_id, workspace_id), None)
+            if generation is not None:
+                generation.retired = True
             keys = [key for key in self._vectors if key[0] == tenant_id and key[1] == workspace_id]
             for key in keys:
                 del self._vectors[key]
@@ -149,6 +179,7 @@ class CachingTextEmbedder:
         workspace_id: str,
         model_identity: str,
         observer: CacheObserver | None = None,
+        bind_workspace: bool = False,
     ) -> None:
         self._inner = inner
         self._cache = cache
@@ -156,6 +187,14 @@ class CachingTextEmbedder:
         self._workspace_id = workspace_id
         self._model_identity = model_identity
         self._observer = observer
+        # Application stores span multiple provider batches. A retired store must never
+        # join the next generation, even if the same workspace identifier is reused.
+        self._bound = cache._admit(tenant_id, workspace_id) if bind_workspace else None
+
+    def _admit(self) -> _Generation:
+        generation = self._bound or self._cache._admit(self._tenant_id, self._workspace_id)
+        generation.check()
+        return generation
 
     @property
     def array_native(self) -> bool:
@@ -164,15 +203,24 @@ class CachingTextEmbedder:
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        unique_rows, inverse, _ = self._resolve(texts, array=False)
-        return [_vector(unique_rows[index]).tolist() for index in inverse]
+        generation = self._admit()
+        unique_rows, inverse, _ = self._resolve(texts, generation, array=False)
+        result = [_vector(unique_rows[index]).tolist() for index in inverse]
+        generation.check()
+        return result
 
     def embed_array(self, texts: list[str]) -> npt.NDArray[np.float64]:
         if not self.array_native:
             raise TypeError("The wrapped embedder is not array-native.")
         if not texts:
             return np.empty((0, 0), dtype=np.float64)
-        unique_rows, inverse, generated = self._resolve(texts, array=True)
+        generation = self._admit()
+        result = self._array_result(texts, generation)
+        generation.check()
+        return result
+
+    def _array_result(self, texts: list[str], generation: _Generation) -> npt.NDArray[np.float64]:
+        unique_rows, inverse, generated = self._resolve(texts, generation, array=True)
         if generated is not None and len(inverse) == len(unique_rows) == generated.shape[0]:
             # Every text was a distinct miss: ``generated`` is already this call's own copy, in
             # input order (the cache holds separate ``bytes``), so it is returned as it is. This
@@ -191,7 +239,7 @@ class CachingTextEmbedder:
         return result
 
     def _resolve(
-        self, texts: list[str], *, array: bool
+        self, texts: list[str], generation: _Generation, *, array: bool
     ) -> tuple[list[bytes], list[int], npt.NDArray[np.float64] | None]:
         """Stored bytes per distinct text, each input's index into them, and any new matrix.
 
@@ -217,6 +265,7 @@ class CachingTextEmbedder:
         generated: npt.NDArray[np.float64] | None = None
         if missing:
             wanted = [distinct[index] for index in missing]
+            generation.check()
             inner = self._inner
             if array and is_array_native(inner):
                 matrix = embedding_matrix(
@@ -231,7 +280,7 @@ class CachingTextEmbedder:
                 if len(vectors) != len(wanted):
                     raise ValueError("Embedding provider returned an unexpected vector count.")
                 new_rows = list(map(_row_bytes, vectors))
-            self._cache._put_many([keys[index] for index in missing], new_rows)
+            self._cache._put_many([keys[index] for index in missing], new_rows, generation)
             for index, stored in zip(missing, new_rows, strict=True):
                 found[index] = stored
             if len(missing) != len(distinct):

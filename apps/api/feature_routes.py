@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
@@ -450,34 +451,50 @@ async def create_document_collection(
         ) as operation:
             # Extraction, embedding, and index writes are blocking and can run for many seconds;
             # keep them off the event loop so health checks and other requests stay responsive.
-            indexed = await run_in_threadpool(
-                service.index,
-                IndexDocumentsCommand(
-                    documents=tuple(payloads),
-                    persist_dir=index_directory(
-                        repository.workspace_dir(workspace_id, identity.tenant_id),
-                        settings.document_index_backend,
+            with (
+                repository.sqlite_index_build(workspace_id, identity.tenant_id)
+                if settings.document_index_backend == "sqlite"
+                else nullcontext(None)
+            ) as register:
+                indexed = await run_in_threadpool(
+                    service.index,
+                    IndexDocumentsCommand(
+                        documents=tuple(payloads),
+                        register_open=register,
+                        persist_dir=index_directory(
+                            repository.workspace_dir(workspace_id, identity.tenant_id),
+                            settings.document_index_backend,
+                        ),
+                        embedding_model=settings.embedding_model,
+                        max_pages=settings.max_pdf_pages,
+                        max_chunks=settings.max_document_chunks,
+                        retrieval_top_k=settings.retrieval_top_k,
+                        retrieval_max_distance=settings.retrieval_max_distance,
+                        retrieval_hybrid=settings.retrieval_hybrid,
+                        index_backend=settings.document_index_backend,
+                        index_scope=f"{identity.tenant_id}/{workspace_id}",
+                        pgvector_connect=(
+                            psycopg_connection_factory(str(settings.postgres_dsn))
+                            if settings.document_index_backend == "pgvector"
+                            else None
+                        ),
+                        pgvector_auto_migrate=settings.postgres_auto_migrate,
+                        cache_tenant_id=identity.tenant_id,
+                        cache_workspace_id=workspace_id,
+                        encryption_key=settings.sqlite_encryption_key,
+                        encryption_required=settings.document_index_encryption_required,
                     ),
-                    embedding_model=settings.embedding_model,
-                    max_pages=settings.max_pdf_pages,
-                    max_chunks=settings.max_document_chunks,
-                    retrieval_top_k=settings.retrieval_top_k,
-                    retrieval_max_distance=settings.retrieval_max_distance,
-                    retrieval_hybrid=settings.retrieval_hybrid,
+                )
+                record = repository.create_document_collection(
+                    workspace_id=workspace_id,
+                    tenant_id=identity.tenant_id,
+                    filenames=indexed.filenames,
+                    document_hashes=indexed.document_hashes,
+                    page_count=indexed.page_count,
+                    chunk_count=indexed.chunk_count,
+                    retriever=indexed.retriever,
                     index_backend=settings.document_index_backend,
-                    index_scope=f"{identity.tenant_id}/{workspace_id}",
-                    pgvector_connect=(
-                        psycopg_connection_factory(str(settings.postgres_dsn))
-                        if settings.document_index_backend == "pgvector"
-                        else None
-                    ),
-                    pgvector_auto_migrate=settings.postgres_auto_migrate,
-                    cache_tenant_id=identity.tenant_id,
-                    cache_workspace_id=workspace_id,
-                    encryption_key=settings.sqlite_encryption_key,
-                    encryption_required=settings.document_index_encryption_required,
-                ),
-            )
+                )
             operation.set(
                 document_count=len(indexed.filenames),
                 page_count=indexed.page_count,
@@ -495,16 +512,6 @@ async def create_document_collection(
     except (PDFLoadError, EmbeddingError, ValueError) as exc:
         raise ApiError(422, "invalid_document_collection", str(exc)) from exc
 
-    record = repository.create_document_collection(
-        workspace_id=workspace_id,
-        tenant_id=identity.tenant_id,
-        filenames=indexed.filenames,
-        document_hashes=indexed.document_hashes,
-        page_count=indexed.page_count,
-        chunk_count=indexed.chunk_count,
-        retriever=indexed.retriever,
-        index_backend=settings.document_index_backend,
-    )
     observability.audit(
         "documents.indexed",
         identity,
@@ -553,10 +560,11 @@ def delete_document_collection(
     repository: RepositoryDependency,
     observability: ObservabilityDependency,
 ) -> Response:
-    record = repository.delete_document_collection(collection_id, identity.tenant_id)
-    cache = getattr(request.app.state, "embedding_cache", None)
-    if cache is not None:
-        cache.delete_workspace(identity.tenant_id, record.workspace_id)
+    record = repository.delete_document_collection(
+        collection_id,
+        identity.tenant_id,
+        purge_cache=request.app.state.embedding_cache.delete_workspace,
+    )
     observability.audit(
         "documents.deleted",
         identity,

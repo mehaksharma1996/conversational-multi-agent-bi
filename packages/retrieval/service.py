@@ -44,6 +44,9 @@ class IndexDocumentsCommand:
     # SEC-2 S2: the sqlite backend's key and the confidential-production requirement.
     encryption_key: bytes | None = field(default=None, repr=False)
     encryption_required: bool = False
+    register_open: Callable[[Callable[[], DocumentIndexStore]], DocumentIndexStore] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,7 @@ class DocumentApplicationService:
                 tenant_id=tenant_id,
                 workspace_id=command.cache_workspace_id,
                 model_identity=command.embedding_model,
+                bind_workspace=True,
                 observer=lambda hits, misses, entries: self._observe_cache(
                     tenant_id,
                     hits,
@@ -171,17 +175,21 @@ class DocumentApplicationService:
                     entries,
                 ),
             )
-        return open_document_index(
-            command.index_backend,
-            directory=command.persist_dir,
-            embedder=embedder,
-            embedding_model=command.embedding_model,
-            scope=command.index_scope,
-            encryption_key=command.encryption_key,
-            encryption_required=command.encryption_required,
-            pgvector_connect=command.pgvector_connect,
-            pgvector_auto_migrate=command.pgvector_auto_migrate,
-        )
+
+        def open_store() -> DocumentIndexStore:
+            return open_document_index(
+                command.index_backend,
+                directory=command.persist_dir,
+                embedder=embedder,
+                embedding_model=command.embedding_model,
+                scope=command.index_scope,
+                encryption_key=command.encryption_key,
+                encryption_required=command.encryption_required,
+                pgvector_connect=command.pgvector_connect,
+                pgvector_auto_migrate=command.pgvector_auto_migrate,
+            )
+
+        return command.register_open(open_store) if command.register_open else open_store()
 
     def _observe_cache(self, tenant_id: str, hits: int, misses: int, entries: int) -> None:
         if self._cache_observer is not None:

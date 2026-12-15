@@ -6,7 +6,8 @@ import copy
 import logging
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,7 +24,7 @@ from apps.api.content_store import (
     StoredMessage,
     WorkspaceContentStore,
 )
-from apps.api.errors import ResourceNotFoundError
+from apps.api.errors import ResourceConflictError, ResourceNotFoundError
 from apps.api.metadata_store import (
     MetadataCorruptError,
     MetadataStore,
@@ -40,6 +41,7 @@ from apps.api.metadata_store import (
 from src.agents.report_agent import BusinessReport
 from src.analytics.pipeline import AnalysisBundle
 from src.charts.chart_builder import ChartSpec
+from src.documents.index_selection import DocumentIndexStore
 from src.documents.retriever import DocumentRetriever
 from src.ingestion.tabular_loader import LoadedTable
 from src.memory.session_memory import SessionMemory
@@ -403,6 +405,11 @@ class WorkspaceSnapshot:
     datasets: tuple[DatasetRecord, ...]
 
 
+@dataclass
+class _IndexBuild:
+    store: DocumentIndexStore | None = None
+
+
 class LocalResourceRepository:
     """Initial single-process repository with ownership checks on every lookup.
 
@@ -437,6 +444,7 @@ class LocalResourceRepository:
         self._uploads: dict[str, TabularUploadRecord] = {}
         self._datasets: dict[str, DatasetRecord] = {}
         self._analyses: dict[str, AnalysisRecord] = {}
+        self._index_builds: dict[str, _IndexBuild] = {}
         self._document_collections: dict[str, DocumentCollectionRecord] = {}
         self._conversations: dict[str, ConversationRecord] = {}
         self._messages: dict[str, MessageRecord] = {}
@@ -1263,6 +1271,54 @@ class LocalResourceRepository:
             ]
             return max(matches, key=lambda record: record.created_at) if matches else None
 
+    @contextmanager
+    def sqlite_index_build(
+        self, workspace_id: str, tenant_id: str
+    ) -> Iterator[Callable[[Callable[[], DocumentIndexStore]], DocumentIndexStore]]:
+        """Own a pending SQLite handle until the collection takes ownership.
+
+        Serialize open with cleanup, never PDF extraction or provider calls. Two builds
+        must not race to publish different metadata for the same SQLite file.
+        """
+        build = _IndexBuild()
+        with self._lock:
+            self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
+            if workspace_id in self._index_builds:
+                raise ResourceConflictError(
+                    "index_in_progress", "Document indexing is in progress."
+                )
+            self._index_builds[workspace_id] = build
+
+        def register(open_store: Callable[[], DocumentIndexStore]) -> DocumentIndexStore:
+            with self._lock:
+                self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
+                if self._index_builds.get(workspace_id) is not build:
+                    raise ResourceNotFoundError("Document collection")
+                build.store = open_store()
+                return build.store
+
+        try:
+            yield register
+        except BaseException as exc:
+            with self._lock:
+                if build.store is not None:
+                    build.store.close()
+                if (
+                    isinstance(exc, RuntimeError)
+                    and self._index_builds.get(workspace_id) is not build
+                ):
+                    raise ResourceNotFoundError("Document collection") from exc
+            raise
+        finally:
+            with self._lock:
+                if self._index_builds.get(workspace_id) is build:
+                    del self._index_builds[workspace_id]
+
+    def _cancel_build_unlocked(self, workspace_id: str) -> None:
+        build = self._index_builds.pop(workspace_id, None)
+        if build is not None and build.store is not None:
+            build.store.close()
+
     def create_document_collection(
         self,
         *,
@@ -1278,6 +1334,11 @@ class LocalResourceRepository:
         with self._lock:
             self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
             self._hydrate_workspace_unlocked(workspace_id)
+            if index_backend == "sqlite":
+                # Cleanup can run after the worker finishes but before this lock is taken.
+                build = self._index_builds.get(workspace_id)
+                if build is None or build.store is not retriever.store:
+                    raise ResourceNotFoundError("Document collection")
             previous_ids = [
                 key
                 for key, existing in self._document_collections.items()
@@ -1330,6 +1391,8 @@ class LocalResourceRepository:
         self,
         collection_id: str,
         tenant_id: str,
+        *,
+        purge_cache: Callable[[str, str], None] | None = None,
     ) -> DocumentCollectionRecord:
         """Remove a collection, its stored record, and its index data (UI-5, #153).
 
@@ -1345,11 +1408,14 @@ class LocalResourceRepository:
             )
             # The sqlite backend commits an empty index with a new generation here, so no process
             # serves the old rows; retirement plus file removal for collection delete is SEC-2 S4.
+            self._cancel_build_unlocked(record.workspace_id)
             record.retriever.clear()
             record.retriever.close()
             self._document_collections.pop(collection_id, None)
             if self._store is not None:
                 self._store.delete_document_collection(collection_id)
+            if purge_cache is not None:
+                purge_cache(tenant_id, record.workspace_id)
             return record
 
     def latest_document_collection_for_workspace(
@@ -1753,6 +1819,7 @@ class LocalResourceRepository:
         workspace: WorkspaceRecord,
         reason: str = "retention_expired",
     ) -> None:
+        self._cancel_build_unlocked(workspace.id)
         collection_ids = [
             key
             for key, record in self._document_collections.items()
