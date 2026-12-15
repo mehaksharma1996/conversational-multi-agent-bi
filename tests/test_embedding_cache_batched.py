@@ -219,6 +219,10 @@ def test_results_and_stored_vectors_are_isolated_from_callers_and_providers() ->
     embedder.embed_array(["c"])  # the provider overwrites its previous buffer
     assert embedder.embed_array(texts).tolist() == expected.tolist()
     fresh = embedder.embed_array(["d", "e"])  # the distinct-miss fast path
+    assert inner._buffer is not None and not np.shares_memory(fresh, inner._buffer)
+    snapshot = fresh.copy()
+    embedder.embed_array(["f"])  # the provider overwrites the buffer it returned for d, e
+    assert np.array_equal(fresh, snapshot)  # the caller's fast-path result is its own copy
     fresh[...] = -1.0
     assert (
         embedder.embed_array(["d", "e"]).tolist()
@@ -228,6 +232,33 @@ def test_results_and_stored_vectors_are_isolated_from_callers_and_providers() ->
     assert stored is not None and not stored.flags.writeable
     with pytest.raises(ValueError):
         stored[0] = 1.0
+
+
+def test_the_fast_path_never_returns_a_float64_providers_reused_buffer() -> None:
+    inner = _Float64Buffer()
+    embedder = _caching(inner, EmbeddingVectorCache(100))
+    first = embedder.embed_array(["d", "e"])  # every text a distinct miss: the fast path
+    assert not np.shares_memory(first, inner.buffer)
+    expected = first.copy()
+    embedder.embed_array(["f", "g"])  # the provider rewrites the same buffer in place
+    assert np.array_equal(first, expected)
+
+
+class _Float64Buffer:
+    """Array-native provider that always returns (and later rewrites) one float64 buffer."""
+
+    array_native = True
+
+    def __init__(self) -> None:
+        self.buffer: np.ndarray = np.zeros((2, DIMS), dtype=np.float64)
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        return self.embed_array(texts).tolist()
+
+    def embed_array(self, texts: list[str]) -> np.ndarray:
+        for row, text in enumerate(texts):
+            self.buffer[row] = _vector(text)
+        return self.buffer[: len(texts)]
 
 
 def test_a_failed_provider_call_stores_nothing_and_raises() -> None:

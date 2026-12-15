@@ -26,8 +26,8 @@ M = {
         "                    pass\n",
     ),
     "C4 key omits workspace": (
-        "            (self._tenant_id, self._workspace_id, self._model_identity, digest)",
-        '            (self._tenant_id, "", self._model_identity, digest)',
+        "            self._tenant_id,\n            self._workspace_id,\n",
+        '            self._tenant_id,\n            "",\n',
     ),
     "C5 evict at most one per batch": (
         "                while len(vectors) > self._max_entries:",
@@ -76,3 +76,8 @@ finally:
     SRC.write_bytes(original)
 assert hashlib.sha256(SRC.read_bytes()).hexdigest() == digest
 print("restored", digest[:12])
+log = Path(__file__).with_name("mutation_log_cache.json")
+log.write_text(
+    json.dumps({"source_sha256": digest, "results": results}, indent=1) + "\n", encoding="utf-8"
+)
+print("wrote", log.name)

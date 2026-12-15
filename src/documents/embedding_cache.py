@@ -175,7 +175,8 @@ class CachingTextEmbedder:
         unique_rows, inverse, generated = self._resolve(texts, array=True)
         if generated is not None and len(inverse) == len(unique_rows) == generated.shape[0]:
             # Every text was a distinct miss: ``generated`` is already this call's own copy, in
-            # input order (the cache holds separate ``bytes``), so it is returned as it is.
+            # input order (the cache holds separate ``bytes``), so it is returned as it is. This
+            # relies on ``embedding_matrix`` copying the provider's array; a test pins it.
             return generated
         widths = set(map(len, unique_rows))
         if len(widths) != 1:
@@ -200,10 +201,7 @@ class CachingTextEmbedder:
         positions: dict[str, int] = {}
         inverse = [positions.setdefault(text, len(positions)) for text in texts]
         distinct = list(positions)
-        keys = [
-            (self._tenant_id, self._workspace_id, self._model_identity, digest)
-            for digest in map(_text_digest, distinct)
-        ]
+        keys = list(map(self._key, map(_text_digest, distinct)))
         if len(distinct) == len(texts):
             found = self._cache._get_many(keys)
         else:
