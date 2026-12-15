@@ -65,6 +65,7 @@ from src.documents.embedding import (
     TextEmbedder,
     embedding_matrix,
     is_array_native,
+    validate_embedding_batch,
 )
 from src.documents.index_types import (
     DEFAULT_EMBEDDING_BATCH_SIZE,
@@ -1753,22 +1754,36 @@ def _embed_arrays(
 ) -> npt.NDArray[Any]:
     """The ``ArrayTextEmbedder`` path: no Python float objects between model and index.
 
-    ``embedding_matrix`` copies each batch as it returns, so the embedder may reuse or mutate
-    its buffers afterwards. The values equal the list path's bit for bit, because widening
-    float16/32 to float64 is exact either way (``tests/test_document_index_array_embedder``).
+    Copy each validated batch directly into owned storage before the next provider call.
+    Mixed batches promote exactly as concatenation did: float16/32 widen without rounding.
     """
-    blocks: list[npt.NDArray[Any]] = []
+    matrix: npt.NDArray[Any] | None = None
+    widths: set[int] = set()
     for start in range(0, len(chunks), batch_size):
         batch = chunks[start : start + batch_size]
-        blocks.append(
-            embedding_matrix(
-                embedder,
-                [chunk.text for chunk in batch],
-                count_error="Embedding count did not match the number of document chunks.",
-            )
+        block = embedder.embed_array([chunk.text for chunk in batch])
+        validate_embedding_batch(
+            block, len(batch), "Embedding count did not match the number of document chunks."
         )
-    _check_width({block.shape[1] for block in blocks})
-    return np.concatenate(blocks) if len(blocks) > 1 else blocks[0]
+        width = block.shape[1]
+        widths.add(width)
+        if len(widths) != 1 or not 1 <= width <= MAX_DIMENSIONS:
+            # Never allocate a full matrix for an invalid width or broadcast a short row.
+            # Preserve the old precedence of later provider/shape errors over width errors.
+            del block
+            continue
+        dtype = block.dtype.newbyteorder("=")
+        if matrix is None:
+            matrix = np.empty((len(chunks), width), dtype=dtype)
+        elif dtype.itemsize > matrix.itemsize:
+            wider = np.empty((len(chunks), width), dtype=dtype)
+            wider[:start] = matrix[:start]
+            matrix = wider
+        matrix[start : start + len(batch)] = block
+        del block
+    _check_width(widths)
+    assert matrix is not None
+    return matrix
 
 
 def _check_width(widths: set[int]) -> None:

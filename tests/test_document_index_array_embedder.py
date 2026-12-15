@@ -26,7 +26,7 @@ from src.documents.embedding import (
 )
 from src.documents.embedding_cache import CachingTextEmbedder, EmbeddingVectorCache
 from src.documents.index_types import DocumentIndexError
-from src.documents.sqlite_index import MAX_DIMENSIONS, VectorCache
+from src.documents.sqlite_index import MAX_DIMENSIONS, VectorCache, _embed_arrays
 from tests.document_index_support import check_r1, reference
 from tests.document_index_support import open_store as _support_open
 
@@ -283,6 +283,81 @@ def test_embedding_matrix_returns_an_owned_contiguous_native_copy() -> None:
     assert owned.dtype == np.dtype("float32") and owned.dtype.isnative
     assert not np.shares_memory(owned, source)
     assert np.array_equal(owned, source)
+
+
+@pytest.mark.parametrize(
+    "dtypes",
+    [
+        (">f2", "<f4", ">f8", "<f2"),
+        ("<f8", ">f4", "<f2", ">f8"),
+        (">f4", "<f4", ">f4", "<f4"),
+    ],
+)
+def test_direct_batch_copy_matches_owned_concatenation(dtypes: tuple[str, ...]) -> None:
+    chunks = _chunks(11)
+    embedder = ArrayEmbedder({})
+    expected: list[np.ndarray] = []
+    sources: list[np.ndarray] = []
+
+    def provide(texts: list[str]) -> np.ndarray:
+        if sources:
+            sources[-1].fill(np.nan)
+        dtype = dtypes[len(sources)]
+        values: np.ndarray = np.arange(8 * len(texts), dtype=np.float64).reshape(-1, 8)
+        source = ((values + len(sources)) / 7).astype(dtype)
+        sources.append(source)
+        view = source[:, ::-2]
+        view.setflags(write=False)
+        expected.append(np.array(view, dtype=view.dtype.newbyteorder("="), order="C"))
+        return view
+
+    embedder.override = provide
+    result = _embed_arrays(embedder, chunks, 3)
+    sources[-1].fill(np.nan)
+    reference_matrix = np.concatenate(expected)
+    assert embedder.calls == 4
+    assert result.dtype == reference_matrix.dtype and result.dtype.isnative
+    assert result.shape == (11, 4)
+    assert result.flags.owndata and result.flags.c_contiguous and result.flags.writeable
+    assert result.tobytes() == reference_matrix.tobytes()
+
+
+def test_fixed_width_writer_uses_one_destination(monkeypatch: pytest.MonkeyPatch) -> None:
+    chunks = _chunks(65)
+    source: np.ndarray = np.arange(64 * 384, dtype=np.float64).reshape(64, 384)
+    embedder = ArrayEmbedder({})
+    embedder.override = lambda texts: source[: len(texts)]
+    allocations: list[int] = []
+    allocate = np.empty
+
+    def measured(*args: Any, **kwargs: Any) -> np.ndarray:
+        result = allocate(*args, **kwargs)
+        allocations.append(result.nbytes)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "empty", measured)
+        patch.setattr(np, "concatenate", MagicMock(side_effect=AssertionError("second matrix")))
+        result = _embed_arrays(embedder, chunks, 64)
+    assert allocations == [65 * 384 * 8]
+    assert not np.shares_memory(result, source)
+    assert np.array_equal(result[:64], source)
+    assert np.array_equal(result[64], source[0])
+
+
+def test_later_count_error_precedes_width_error(tmp_path: Path) -> None:
+    store, embedder, before = _established(tmp_path)
+    generation = store.current_generation()
+    batches = iter([np.ones((2, 32)), np.ones((2, 1)), np.ones((2, 32))])
+    embedder.override = lambda texts: next(batches)
+    with pytest.raises(
+        ValueError, match="Embedding count did not match the number of document chunks"
+    ):
+        store.replace_chunks(_chunks(5), batch_size=2)
+    embedder.override = None
+    assert store.current_generation() == generation
+    assert _results(store, ["q0"]) == before
+    store.close()
 
 
 # --- refusals ----------

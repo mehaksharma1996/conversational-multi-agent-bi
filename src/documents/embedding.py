@@ -33,7 +33,7 @@ class ArrayTextEmbedder(TextEmbedder, Protocol):
     working. ``array_native`` must be the literal ``True``; a test double whose every attribute
     exists (``MagicMock``) therefore stays on the list path.
 
-    Contract for ``embed_array`` (enforced by ``embedding_matrix``):
+    Contract for ``embed_array`` (structural checks in ``validate_embedding_batch``):
 
     * the result is exactly ``numpy.ndarray`` (no subclass, no masked array), two-dimensional,
       with one row per input text;
@@ -75,16 +75,21 @@ def embedding_matrix(
     the same inputs with the same messages.
     """
     result = embedder.embed_array(texts)
+    validate_embedding_batch(result, len(texts), count_error)
+    owned: npt.NDArray[Any] = np.array(result, dtype=result.dtype.newbyteorder("="), order="C")
+    return owned
+
+
+def validate_embedding_batch(result: npt.NDArray[Any], rows: int, count_error: str) -> None:
+    """Check provider output before copying it immediately into consumer-owned storage."""
     if type(result) is not np.ndarray:
         raise ValueError("The embedder must return a NumPy array.")
     if result.dtype.kind != "f" or result.dtype.itemsize not in _EXACT_FLOAT_SIZES:
         raise ValueError("Embeddings must be a float16, float32 or float64 array.")
     if result.ndim != 2:
         raise ValueError("Embeddings must form a two-dimensional array.")
-    if result.shape[0] != len(texts):
+    if result.shape[0] != rows:
         raise ValueError(count_error)
-    owned: npt.NDArray[Any] = np.array(result, dtype=result.dtype.newbyteorder("="), order="C")
-    return owned
 
 
 class SentenceTransformerEmbedder:
