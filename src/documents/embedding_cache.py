@@ -23,7 +23,8 @@ CacheKey = tuple[str, str, str, str]
 
 # Keys handled per lock acquisition by the batched operations. A whole 5,000-text replacement
 # under one acquisition would hold the lock for milliseconds while every query's single lookup
-# waits; per-key acquisition costs ~0.4 us each. 512 keys hold it for well under 1 ms (SEC-2 S3).
+# waits; per-key acquisition costs ~0.2 us each (measured). 512 keys hold it for well under
+# 1 ms (SEC-2 S3).
 LOCK_BATCH_KEYS: Final = 512
 
 
