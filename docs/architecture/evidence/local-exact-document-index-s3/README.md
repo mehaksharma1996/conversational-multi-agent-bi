@@ -1,0 +1,31 @@
+# SEC-2 S3 evidence: performance, parity and negative controls
+
+Evidence for the mandatory SEC-2 S3 owner checkpoint of
+[ADR 0027](../../../adr/0027-local-exact-document-index.md) and its
+[contract](../../local-exact-document-index.md). Nothing here is a CI gate, an approval or a
+threshold change. Measurements are indicative (`docs/operations/benchmarks.md`). All of it is
+AI-produced; no human review is recorded here.
+
+**Status at `ddbe3d0` (2026-12-14): S3 is not accepted.** On the Windows reference machine,
+the keyed 1,024-d P13 case misses 25 ms on the array path. All other P1–P13 rows pass on that
+path, and on Linux CI every row passes. The separate technical review has not run. Start with
+[array-interface-2026-12-14.md](array-interface-2026-12-14.md).
+
+| File | What it is |
+|---|---|
+| [array-interface-2026-12-14.md](array-interface-2026-12-14.md) | Current record: array-native interface, caller audit, workload decision, controlled Windows P13 matrix, Linux runs, keyed 1,024-d root-cause evidence, memory, suite, parity and mutation results |
+| `p13-matrix-windows-ddbe3d0.json` | Raw controlled Windows P13 matrix (4 rotated rounds, list and array, plaintext and keyed, 384 and 1,024) |
+| `p13-keyed1024-ddbe3d0/` | Keyed 1,024-d stage diagnostic (list and array, GIL probe), one fine-instrumented round, and three isolated experiment scripts |
+| [`mutate_s3.py`](mutate_s3.py) | S3 negative-control runner: S1 controls re-anchored, N1–N8, A1–A8; run only in a disposable copy |
+| `mutation_log_s3-ddbe3d0.json` | Its output at `ddbe3d0`: 38 of 39 killed, M7 survives by design |
+| [mutation-review.md](mutation-review.md) | Earlier S3 negative-control review (`96df1c3`) |
+| [retrieval-parity.md](retrieval-parity.md) | R7/R8 evaluation parity (`b37c57f`); re-run at `ddbe3d0` with identical per-case precision |
+| [p13-diagnostic-2026-12-14.md](p13-diagnostic-2026-12-14.md) | P13 causal diagnostic and the `62363b6` remedy |
+| [windows-p13-ee911c4.md](windows-p13-ee911c4.md), `p13_ab_*.txt`, `p13_bisect.txt` | Earlier plaintext P13 comparisons and bisection |
+| [linux312-ee911c4.md](linux312-ee911c4.md) | Linux standard matrix at `ee911c4` (before the P9 measurement correction) |
+| [win314-standard.md](win314-standard.md), `win314-standard.json` | Windows standard benchmark at `655cf4f` |
+
+Reproduction commands are in each record. The P13 diagnostic is
+`python -m scripts.document_index_p13_diagnostic`; the benchmark group is
+`python -m scripts.run_benchmarks --only document_index`, and its matrix runner is
+`python -m scripts.document_index_benchmark <workdir> p13-matrix …`.

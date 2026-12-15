@@ -1,0 +1,434 @@
+{
+ "case": "list",
+ "round": 1,
+ "order": 1,
+ "revision": {
+  "revision": "HEAD",
+  "commit": "ddbe3d0642ba6fb7ce227a9e572605561c220962",
+  "sqlite_index_blob": "49bfb095595a28b204944ee7606b192c771757c2"
+ },
+ "ablations": {},
+ "instrumented_stages": [
+  "replace",
+  "prepare",
+  "write.transaction",
+  "write.rows",
+  "write.commit",
+  "cache.invalidate",
+  "prepare.normalise",
+  "prepare.embed_arrays",
+  "write.digest_start",
+  "reload",
+  "reload.scan",
+  "reload.validate_block",
+  "reload.metadata_matches",
+  "reload.digest_block"
+ ],
+ "fine_instrumentation": false,
+ "environment": {
+  "python": "3.14.3",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "logical_cpus": 12,
+  "numpy": "2.5.3",
+  "switch_interval_s": 0.005,
+  "gc_threshold": [
+   2000,
+   10,
+   0
+  ],
+  "power_or_load": {
+   "ac_line": 1,
+   "battery_percent": 100
+  },
+  "blas_env": {}
+ },
+ "window_s": 9.442,
+ "P13_other_indexes_ms": {
+  "n": 498,
+  "p50": 9.962,
+  "p95": 287.692,
+  "p99": 624.315,
+  "max": 950.807,
+  "over_limit": 57
+ },
+ "replaced_index_ms_including_lock_wait": {
+  "n": 170,
+  "p50": 10.281,
+  "p95": 1621.887,
+  "p99": 1693.16,
+  "max": 1721.285,
+  "over_limit": 40
+ },
+ "errors": 0,
+ "mixed_results": 0,
+ "other_index_latency_by_overlapping_stage": {
+  "writer:replace": {
+   "n": 135,
+   "p50": 14.539,
+   "p95": 315.619,
+   "p99": 950.629,
+   "max": 950.807,
+   "over_limit": 57
+  },
+  "gc.gen1": {
+   "n": 6,
+   "p50": 913.825,
+   "p95": 950.807,
+   "p99": 950.807,
+   "max": 950.807,
+   "over_limit": 6
+  },
+  "reader:reload.metadata_matches": {
+   "n": 12,
+   "p50": 624.315,
+   "p95": 950.629,
+   "p99": 950.807,
+   "max": 950.807,
+   "over_limit": 12
+  },
+  "reader:reload.digest_block": {
+   "n": 12,
+   "p50": 624.315,
+   "p95": 950.629,
+   "p99": 950.807,
+   "max": 950.807,
+   "over_limit": 12
+  },
+  "reader:reload.validate_block": {
+   "n": 12,
+   "p50": 624.315,
+   "p95": 950.629,
+   "p99": 950.807,
+   "max": 950.807,
+   "over_limit": 12
+  },
+  "reader:reload.scan": {
+   "n": 16,
+   "p50": 40.701,
+   "p95": 950.629,
+   "p99": 950.807,
+   "max": 950.807,
+   "over_limit": 12
+  },
+  "reader:reload": {
+   "n": 16,
+   "p50": 40.701,
+   "p95": 950.629,
+   "p99": 950.807,
+   "max": 950.807,
+   "over_limit": 12
+  },
+  "writer:prepare.normalise": {
+   "n": 102,
+   "p50": 40.701,
+   "p95": 330.644,
+   "p99": 950.629,
+   "max": 950.807,
+   "over_limit": 56
+  },
+  "writer:prepare": {
+   "n": 103,
+   "p50": 40.701,
+   "p95": 330.644,
+   "p99": 950.629,
+   "max": 950.807,
+   "over_limit": 56
+  },
+  "writer:write.sql.delete": {
+   "n": 48,
+   "p50": 7.515,
+   "p95": 112.972,
+   "p99": 118.581,
+   "max": 118.581,
+   "over_limit": 18
+  },
+  "writer:write.rows": {
+   "n": 48,
+   "p50": 7.515,
+   "p95": 112.972,
+   "p99": 118.581,
+   "max": 118.581,
+   "over_limit": 18
+  },
+  "writer:write.transaction": {
+   "n": 52,
+   "p50": 8.436,
+   "p95": 111.831,
+   "p99": 117.043,
+   "max": 118.581,
+   "over_limit": 22
+  },
+  "(no instrumented stage)": {
+   "n": 363,
+   "p50": 9.501,
+   "p95": 13.83,
+   "p99": 16.344,
+   "max": 18.869,
+   "over_limit": 0
+  }
+ },
+ "stage_durations": {
+  "write.digest_start": {
+   "calls": 12,
+   "median_ms": 0.047,
+   "max_ms": 0.059,
+   "total_ms": 0.592
+  },
+  "reload.metadata_matches": {
+   "calls": 80,
+   "median_ms": 1.163,
+   "max_ms": 1.855,
+   "total_ms": 90.711
+  },
+  "reload.digest_block": {
+   "calls": 80,
+   "median_ms": 5.263,
+   "max_ms": 11.472,
+   "total_ms": 487.288
+  },
+  "reload.validate_block": {
+   "calls": 80,
+   "median_ms": 8.824,
+   "max_ms": 16.929,
+   "total_ms": 806.027
+  },
+  "reload.scan": {
+   "calls": 8,
+   "median_ms": 450.858,
+   "max_ms": 941.615,
+   "total_ms": 3928.037
+  },
+  "reload": {
+   "calls": 8,
+   "median_ms": 452.533,
+   "max_ms": 943.255,
+   "total_ms": 3941.445
+  },
+  "prepare.normalise": {
+   "calls": 4,
+   "median_ms": 329.186,
+   "max_ms": 345.529,
+   "total_ms": 1323.268
+  },
+  "prepare": {
+   "calls": 4,
+   "median_ms": 418.89,
+   "max_ms": 442.905,
+   "total_ms": 1689.71
+  },
+  "write.sql.delete": {
+   "calls": 4,
+   "median_ms": 461.534,
+   "max_ms": 500.074,
+   "total_ms": 1859.251
+  },
+  "write.sql.insert.many": {
+   "calls": 4,
+   "median_ms": 539.45,
+   "max_ms": 562.037,
+   "total_ms": 2177.408
+  },
+  "write.sql.update.many": {
+   "calls": 4,
+   "median_ms": 0.343,
+   "max_ms": 0.387,
+   "total_ms": 1.386
+  },
+  "write.rows": {
+   "calls": 4,
+   "median_ms": 1060.153,
+   "max_ms": 1120.867,
+   "total_ms": 4273.803
+  },
+  "write.commit": {
+   "calls": 4,
+   "median_ms": 206.708,
+   "max_ms": 209.918,
+   "total_ms": 821.06
+  },
+  "cache.invalidate": {
+   "calls": 8,
+   "median_ms": 0.663,
+   "max_ms": 2.663,
+   "total_ms": 8.337
+  },
+  "write.transaction": {
+   "calls": 4,
+   "median_ms": 1267.676,
+   "max_ms": 1319.494,
+   "total_ms": 5098.516
+  },
+  "replace": {
+   "calls": 4,
+   "median_ms": 1707.402,
+   "max_ms": 2359.284,
+   "total_ms": 7434.29
+  }
+ },
+ "stage_residuals": {
+  "replace.teardown_and_lock_residual_ms_per_replacement": 161.516,
+  "prepare.row_loop_and_checks_residual_ms_per_replacement": 91.611,
+  "write.rows_digest_residual_ms_per_replacement": 58.939
+ },
+ "gc": {
+  "gc.gen1": {
+   "count": 15,
+   "collected": 0,
+   "pause_total_ms": 187.222,
+   "pause_p95_ms": 0.008,
+   "pause_max_ms": 187.135
+  }
+ },
+ "gil_probe_lateness_ms": {
+  "writer:prepare.normalise": {
+   "n": 105,
+   "p50": 0.621,
+   "p95": 2.043,
+   "p99": 24.436,
+   "max": 86.281,
+   "over_limit": 1
+  },
+  "writer:prepare": {
+   "n": 117,
+   "p50": 0.66,
+   "p95": 24.436,
+   "p99": 281.491,
+   "max": 286.553,
+   "over_limit": 6
+  },
+  "writer:write.sql.delete": {
+   "n": 1113,
+   "p50": 0.556,
+   "p95": 0.902,
+   "p99": 0.932,
+   "max": 1.068,
+   "over_limit": 0
+  },
+  "writer:write.sql.insert.many": {
+   "n": 1048,
+   "p50": 0.561,
+   "p95": 0.884,
+   "p99": 1.001,
+   "max": 1.079,
+   "over_limit": 0
+  },
+  "writer:write.digest_start": {
+   "n": 2,
+   "p50": 0.543,
+   "p95": 0.588,
+   "p99": 0.588,
+   "max": 0.588,
+   "over_limit": 0
+  },
+  "writer:write.sql.update.many": {
+   "n": 0,
+   "p50": null,
+   "p95": null,
+   "p99": null,
+   "max": null,
+   "over_limit": 0
+  },
+  "writer:write.rows": {
+   "n": 2277,
+   "p50": 0.559,
+   "p95": 0.893,
+   "p99": 0.961,
+   "max": 1.079,
+   "over_limit": 0
+  },
+  "writer:write.commit": {
+   "n": 397,
+   "p50": 0.554,
+   "p95": 0.877,
+   "p99": 0.982,
+   "max": 3.147,
+   "over_limit": 0
+  },
+  "writer:cache.invalidate": {
+   "n": 0,
+   "p50": null,
+   "p95": null,
+   "p99": null,
+   "max": null,
+   "over_limit": 0
+  },
+  "writer:write.transaction": {
+   "n": 2677,
+   "p50": 0.558,
+   "p95": 0.892,
+   "p99": 0.969,
+   "max": 3.147,
+   "over_limit": 0
+  },
+  "writer:replace": {
+   "n": 3034,
+   "p50": 0.559,
+   "p95": 0.91,
+   "p99": 2.94,
+   "max": 299.586,
+   "over_limit": 9
+  },
+  "gc.gen1": {
+   "n": 2,
+   "p50": 4.097,
+   "p95": 183.638,
+   "p99": 183.638,
+   "max": 183.638,
+   "over_limit": 1
+  },
+  "reader:reload.metadata_matches": {
+   "n": 14,
+   "p50": 2.044,
+   "p95": 4.057,
+   "p99": 4.097,
+   "max": 4.097,
+   "over_limit": 0
+  },
+  "reader:reload.digest_block": {
+   "n": 153,
+   "p50": 0.543,
+   "p95": 2.672,
+   "p99": 3.202,
+   "max": 7.857,
+   "over_limit": 0
+  },
+  "reader:reload.validate_block": {
+   "n": 240,
+   "p50": 0.564,
+   "p95": 2.557,
+   "p99": 4.057,
+   "max": 7.857,
+   "over_limit": 0
+  },
+  "reader:reload.scan": {
+   "n": 767,
+   "p50": 0.556,
+   "p95": 2.496,
+   "p99": 3.614,
+   "max": 286.553,
+   "over_limit": 2
+  },
+  "reader:reload": {
+   "n": 771,
+   "p50": 0.556,
+   "p95": 2.496,
+   "p99": 3.614,
+   "max": 286.553,
+   "over_limit": 2
+  },
+  "(all)": {
+   "n": 3948,
+   "p50": 0.56,
+   "p95": 0.92,
+   "p99": 2.967,
+   "max": 299.586,
+   "over_limit": 9
+  }
+ },
+ "module_has": {
+  "NORMALIZE_SLICE_VALUES": false,
+  "_metadata_matches": true,
+  "_digest_block": true
+ },
+ "note": "DIAGNOSTIC ONLY. Ablations are experiments, not fixes. Timings are valid only from a quiet machine on stable power; counts are load-independent."
+}
