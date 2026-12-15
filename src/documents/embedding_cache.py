@@ -53,7 +53,10 @@ class EmbeddingVectorCache:
             return vector
 
     def put(self, key: CacheKey, vector: Sequence[float] | npt.NDArray[Any]) -> None:
-        stored = np.array(vector, dtype=np.float64, order="C")
+        # A list is converted value by value with ``float`` as before SEC-2 S3, so a malformed
+        # provider value (``None``, a nested list) still raises instead of becoming NaN.
+        values = vector if isinstance(vector, np.ndarray) else [float(value) for value in vector]
+        stored = np.array(values, dtype=np.float64, order="C")
         if stored.ndim != 1:
             raise ValueError("A cached embedding must be one-dimensional.")
         stored.setflags(write=False)
@@ -144,7 +147,11 @@ class CachingTextEmbedder:
             generated: Sequence[Any]
             inner = self._inner
             if array and is_array_native(inner):
-                generated = embedding_matrix(inner, wanted)
+                generated = embedding_matrix(
+                    inner,
+                    wanted,
+                    count_error="Embedding provider returned an unexpected vector count.",
+                )
             else:
                 generated = self._inner.embed_texts(wanted)
             if len(generated) != len(missing):

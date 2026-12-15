@@ -507,8 +507,10 @@ def test_the_list_path_through_the_cache_is_unchanged() -> None:
     assert embedder.embed_texts(["t1", "t2"]) == inner.embed_texts(["t1", "t2"])
     assert embedder.embed_texts(["t1", "t2"]) == inner.embed_texts(["t1", "t2"])
     assert inner.calls == 3  # second decorator call was all hits
-    with pytest.raises(ValueError, match="one-dimensional"):
+    with pytest.raises(TypeError):  # nested lists fail in ``float`` exactly as before SEC-2 S3
         EmbeddingVectorCache(1).put(("a", "b", "c", "d"), [[1.0]])
+    with pytest.raises(ValueError, match="one-dimensional"):
+        EmbeddingVectorCache(1).put(("a", "b", "c", "d"), np.ones((1, 2)))
 
 
 def test_index_through_the_cached_array_path_matches_the_list_path(tmp_path: Path) -> None:
@@ -577,3 +579,20 @@ def test_the_production_composition_never_converts_through_lists(tmp_path: Path)
         store.replace_chunks(_chunks(130), batch_size=64)
         assert len(store.query("t5", top_k=3)) == 3
         store.close()
+
+
+def test_the_cache_still_refuses_non_numeric_list_values() -> None:
+    """Review finding: NumPy would turn None into NaN; the list path keeps ``float`` semantics."""
+    with pytest.raises(TypeError):
+        EmbeddingVectorCache(1).put(("a", "b", "c", "d"), [None, 1.0])
+    inner = MagicMock()
+    inner.embed_texts.return_value = [[None, 1.0]]
+    with pytest.raises(TypeError):
+        _caching(inner).embed_texts(["t"])
+
+
+def test_a_short_inner_array_reports_the_providers_count_message() -> None:
+    inner = ArrayEmbedder(_table(4, 8))
+    inner.override = lambda texts: np.ones((len(texts) + 1, 8), dtype=np.float32)
+    with pytest.raises(ValueError, match="unexpected vector count"):
+        _caching(inner).embed_array(["t1", "t2"])

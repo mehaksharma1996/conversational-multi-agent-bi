@@ -788,8 +788,8 @@ def run_group(workdir: Path, *, quick: bool) -> dict:
             peaks = [run["P9_peak_delta_mb"] for run in runs]
             report["memory"][f"{backend}/{dim}"] = round(statistics.median(peaks), 1)
             report["memory_attribution"][f"{backend}/{dim}"] = runs
-            for interface in ("list", "array"):
-                key = f"{backend}/{dim}" if interface == "list" else f"{backend}/{dim}/array"
+            for interface in ("list", "array", "array-cached"):
+                key = f"{backend}/{dim}" if interface == "list" else f"{backend}/{dim}/{interface}"
                 report["concurrency"][key] = _child(
                     workdir,
                     "concurrency",
@@ -822,10 +822,14 @@ def p13_matrix(workdir: Path, args: list[str]) -> dict:
     dims, backends, interfaces = (value.split(",") for value in args[2:5])
     with_replace = (args[5] if len(args) > 5 else "replace") == "replace"
     log = workdir / "p13-matrix.jsonl"
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
     def record(round_: int, case: str, kind: str, result: dict) -> dict:
         with log.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"round": round_, "case": case, "kind": kind, **result}) + "\n")
+            handle.write(
+                json.dumps({"run": run_id, "round": round_, "case": case, "kind": kind, **result})
+                + "\n"
+            )
         return result
 
     cases = [(b, d, i) for d in dims for b in backends for i in interfaces]
@@ -845,7 +849,7 @@ def p13_matrix(workdir: Path, args: list[str]) -> dict:
                 results[key]["replace"].append(record(round_, key, "replace", replaced))
     summary = {}
     for key, runs in results.items():
-        p95s = [run["P13_other_indexes_ms"]["p95"] for run in runs["p13"]]
+        p95s = [(run["P13_other_indexes_ms"] or {}).get("p95", float("inf")) for run in runs["p13"]]
         summary[key] = {
             "p13_other_p95_ms_per_round": p95s,
             "p13_other_p95_ms_median": round(statistics.median(p95s), 2),
@@ -972,11 +976,12 @@ def verdicts(report: dict, profile: _Profile) -> list[dict]:
                     interactive <= INTERACTIVE_BUDGET_MS,
                 )
             )
-            # Two rows, never merged: the original list workload (regression comparison) and the
-            # production array path. Which row the S3 owner checkpoint accepts is the owner's call.
+            # Three rows, never merged: the original list workload (regression comparison), the
+            # array path (MCP, Streamlit) and the cached array path (the API always caches).
             for suffix, label in (
                 ("", "P13 (original list workload)"),
-                ("/array", "P13 (array path)"),
+                ("/array", "P13 (array path: MCP, Streamlit)"),
+                ("/array-cached", "P13 (cached array path: API)"),
             ):
                 concurrency = report["concurrency"][f"{backend}/{dim}{suffix}"]
                 other = concurrency["P13_other_indexes_ms"]
