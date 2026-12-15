@@ -380,7 +380,11 @@ def normalize_rows(vectors: npt.ArrayLike) -> npt.NDArray[np.float32]:
         raise ValueError("Embeddings must be finite numbers.")
     norms = np.sqrt(np.einsum("ij,ij->i", matrix, matrix))
     safe = np.where(norms > 0.0, norms, 1.0)
-    return np.ascontiguousarray((matrix / safe[:, None]).astype("<f4"))
+    # Keep the division in float64 and round only on output. NumPy buffers the cast
+    # without materializing a second float64 matrix (39 MiB at 5,000 x 1,024).
+    normalized: npt.NDArray[np.float32] = np.empty(matrix.shape, dtype="<f4")
+    np.divide(matrix, safe[:, None], dtype=np.float64, out=normalized)
+    return normalized
 
 
 def score_rows(

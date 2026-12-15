@@ -77,6 +77,39 @@ def test_selection_equals_the_full_stable_sort(seed: int) -> None:
         assert np.array_equal(got_distances, want_distances)
 
 
+@pytest.mark.parametrize("width", [1, 384, 1024, module.MAX_DIMENSIONS])
+@pytest.mark.parametrize("dtype", ["<f2", ">f4", "<f8"])
+def test_normalization_matches_previous_bytes(width: int, dtype: str) -> None:
+    rng = np.random.default_rng(20261213 + width)
+    source = rng.standard_normal((17, width * 2)).astype(dtype)
+    view = source[:, ::-2]
+    view[0] = 0.0
+    view[1] = -0.0
+    view[2] = np.finfo(dtype).tiny
+    view[3] = 0.0
+    view[3, 0] = -1.0
+    view.setflags(write=False)
+    before = source.tobytes()
+    # Exact pre-optimization expression, including float64 division before the cast.
+    matrix = np.asarray(view, dtype=np.float64)
+    norms = np.sqrt(np.einsum("ij,ij->i", matrix, matrix))
+    safe = np.where(norms > 0.0, norms, 1.0)
+    reference_bytes = (matrix / safe[:, None]).astype("<f4").tobytes()
+    result = module.normalize_rows(view)
+    assert result.shape == view.shape and result.dtype == np.dtype("<f4")
+    assert result.flags.owndata and result.flags.c_contiguous
+    assert result.tobytes() == reference_bytes
+    assert source.tobytes() == before
+
+
+def test_normalization_preserves_float64_range_until_the_final_cast() -> None:
+    # Both inputs are finite and their squared norms fit in float64. Premature
+    # conversion to float32 would make one norm infinite and the other zero.
+    rows = [[3e100, -4e100], [3e-100, -4e-100]]
+    expected = np.array([[0.6, -0.8], [0.6, -0.8]], dtype="<f4")
+    assert module.normalize_rows(rows).tobytes() == expected.tobytes()
+
+
 # --- kernel: R1, R2 and the streamed path at 1,024-d ----------
 
 

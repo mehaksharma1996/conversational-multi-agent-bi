@@ -61,6 +61,10 @@ REANCHORED = {
         "                return top[keep], top_d[keep]\n"
         "            return _select(candidates, distances, top_k)\n",
     },
+    "M4": {
+        "old": "    np.divide(matrix, safe[:, None], dtype=np.float64, out=normalized)\n",
+        "new": "    normalized[:] = matrix\n",
+    },
     "M5b": {
         "old": "        if expected_generation is not None and meta.generation != expected_generation:\n"
         "            raise IndexGenerationChanged()\n"
@@ -259,6 +263,17 @@ S3_MUTATIONS = [
         "old": "        matrix[start : start + len(batch)] = block\n",
         "new": "        matrix[start : start + len(batch)] = block[:, ::-1]\n",
         "tests": [f"{ARR}::test_direct_batch_copy_matches_owned_concatenation"],
+    },
+    {
+        "id": "W5",
+        "control": "normalization narrows operands before division",
+        "file": IDX,
+        "old": "    np.divide(matrix, safe[:, None], dtype=np.float64, out=normalized)\n",
+        "new": "    np.divide(matrix, safe[:, None], dtype=np.float32, out=normalized)\n",
+        "tests": [
+            f"{S3}::test_normalization_matches_previous_bytes",
+            f"{S3}::test_normalization_preserves_float64_range_until_the_final_cast",
+        ],
     },
     {
         "id": "A7",
