@@ -99,6 +99,7 @@ ABLATIONS: dict[str, str] = {
     "preserialised-metadata": "canonical_metadata answered from a table built during setup",
     "ndarray-embeddings": "the embedder returns float64 ndarrays instead of Python float lists",
     "array-interface": "the production array path: float32 rows through embed_array (a8fcc20)",
+    "array-cached-interface": "the API path: 'array' behind CachingTextEmbedder (default cache)",
     "extra-yields-K": "K time.sleep(0) GIL releases inside every measured reader query",
     "no-index0-readers": "readers query only indexes 1-3 (no reload or lock wait on index 0)",
     "switch-interval-US": "sys.setswitchinterval(US microseconds) (diagnosis only, never a fix)",
@@ -412,8 +413,11 @@ def apply_ablations(
             context["preserialise"] = True
             applied[name] = "canonical_metadata memoised from setup"
         elif key == "array-interface":
-            context["array_interface"] = True
+            context["array_interface"] = "array"
             applied[name] = "benchmark interface 'array' (embed_array, float32 rows)"
+        elif key == "array-cached-interface":
+            context["array_interface"] = "array-cached"
+            applied[name] = "benchmark interface 'array-cached' (API path, embedding cache)"
         elif key == "ndarray-embeddings":
             context["ndarray_embeddings"] = True
             applied[name] = "embedder table holds float64 ndarrays"
@@ -560,9 +564,13 @@ def child_timing(spec: dict[str, Any]) -> dict[str, Any]:
     generations = _build_generations(bench, count, embedder)
     _prepare_context(module, embedder, generations, context)
     if context.get("array_interface"):
-        embedder = bench.interface_embedder(embedder, "array")
+        embedder = bench.interface_embedder(embedder, context["array_interface"])
     recorder = Recorder()
     wrapped = instrument(module, recorder, fine=spec.get("fine", False))
+    if context.get("array_interface") == "array-cached" and recorder.wrap(
+        type(embedder), "embed_array", "embed.cached (writer and queries)"
+    ):
+        wrapped.append("embed.cached (writer and queries)")
     cache = module.VectorCache(bench.DEFAULT_CEILING_MB)
     writers, readers = [], []
     for index in range(4):
