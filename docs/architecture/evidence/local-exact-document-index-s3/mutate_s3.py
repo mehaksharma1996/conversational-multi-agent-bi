@@ -140,6 +140,22 @@ S3_MUTATIONS = [
         ],
     },
     {
+        "id": "W1",
+        "control": "writer emits insertion order instead of canonical key order",
+        "file": IDX,
+        "old": '                sort_keys=True,\n                separators=(",\\n", ":"),\n',
+        "new": '                sort_keys=False,\n                separators=(",\\n", ":"),\n',
+        "tests": [f"{S3}::test_writer_metadata_bytes"],
+    },
+    {
+        "id": "W2",
+        "control": "writer reuses first metadata for all rows in a block",
+        "file": IDX,
+        "old": "                digest, positions, ids, names, texts, metadata, vectors, meta.dimensions * 4\n",
+        "new": "                digest, positions, ids, names, texts, metadata[:1] * len(ids), vectors, meta.dimensions * 4\n",
+        "tests": [f"{S3}::test_writer_blocks_match_scalar_digest_and_reject_tampering"],
+    },
+    {
         "id": "N6",
         "control": "scoring always under the file lock (unlocked scoring disabled)",
         "file": IDX,

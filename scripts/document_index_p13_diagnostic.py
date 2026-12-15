@@ -324,6 +324,7 @@ RELOAD_STAGES = (
 )
 FINE_STAGES = (
     (None, "canonical_metadata", "prepare.canonical_metadata"),
+    (None, "_metadata_block", "prepare.metadata_block"),
     (None, "_digest_row", "digest_row (writer; base reload too)"),
     ("SqliteDocumentStore", "_read_meta", "query.read_meta"),
     ("SqliteDocumentStore", "_fetch_rows", "query.fetch_rows"),
@@ -509,6 +510,8 @@ def _prepare_context(
             return found if found is not None else str(original(value))
 
         setattr(module, "canonical_metadata", memoised)  # noqa: B010 - ModuleType attribute
+        if hasattr(module, "_metadata_block"):
+            module._metadata_block = lambda records: map(memoised, records)
 
 
 def _environment() -> dict[str, Any]:
@@ -683,6 +686,8 @@ def _analyse_timing(
     reload_stages: dict[str, list[tuple[float, float]]] = {}
     durations: dict[str, list[float]] = {}
     for ident, stage, start, end in recorder.events:
+        if ident == writer_id and stage == "reload.digest_block":
+            stage = "write.digest_block"
         durations.setdefault(stage, []).append((end - start) * 1_000)
         target = writer_stages if ident == writer_id else reload_stages
         if stage.startswith("reload") or ident == writer_id:

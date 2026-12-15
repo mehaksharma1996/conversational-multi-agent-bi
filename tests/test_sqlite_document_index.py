@@ -443,7 +443,8 @@ def _failing_replacement(
         new = [*new, new[0]]  # duplicate id
     elif fault == "digest":
         calls = {"n": 0}
-        original = module._digest_row
+        monkeypatch.setattr(module, "_WRITE_BLOCK_ROWS", 2)
+        original = module._digest_block
 
         def flaky(*args):
             calls["n"] += 1
@@ -451,7 +452,7 @@ def _failing_replacement(
                 raise RuntimeError("digest fault")
             return original(*args)
 
-        monkeypatch.setattr(module, "_digest_row", flaky)
+        monkeypatch.setattr(module, "_digest_block", flaky)
     elif fault == "commit":
 
         def refuse() -> None:

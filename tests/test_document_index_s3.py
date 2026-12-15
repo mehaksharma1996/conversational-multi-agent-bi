@@ -6,7 +6,7 @@
 - Scoring outside the file lock never mixes generations: a replacement or retirement that lands
   while a query scores is detected before rows are fetched.
 - The column-wise block validator accepts and rejects exactly what the S1 per-row validator did,
-  and its digest stream equals the writer's per-row framing.
+  and the reader and writer both match the original per-row framing.
 - A benchmark child's peak memory excludes its parent's high-water mark (Linux, P9 and P12).
 
 Offline, seeded and deterministic.
@@ -270,6 +270,104 @@ def test_concurrent_queries_and_replacements_never_mix_generations(tmp_path: Pat
     for thread in threads:
         thread.join(10)
     assert problems == []
+
+
+# --- writer equivalence ----------
+
+
+@pytest.mark.parametrize("optional", [False, True])
+def test_writer_metadata_bytes(optional: bool) -> None:
+    records: list[dict[str, Any]] = [
+        {},
+        {"z": '},\n{}\r{\x00\\"\t\u2028', "a": "雪😀", "filename": ""},
+        {"page_number": 3, "filename": "é.pdf", "flag": True},
+        {"filename": "é.pdf", "page_number": 3, "flag": True},
+        {"filename": None, "\r\n": "},[{"},
+    ]
+    if optional:
+        records.append({"value": -0.0})
+    actual = list(module._metadata_block(records))
+    assert list(map(str.encode, actual)) == [canonical_metadata(r).encode() for r in records]
+    assert actual[2] == actual[3]
+
+
+@pytest.mark.parametrize("bad", [{1: 3}, {"bad": []}, {"x": float("nan")}, {"x": float("inf")}])
+def test_writer_rejects_invalid_metadata(bad: Any) -> None:
+    with pytest.raises(ValueError) as original:
+        canonical_metadata(bad)
+    with pytest.raises(ValueError) as batched:
+        list(module._metadata_block([{}, bad]))
+    assert str(batched.value) == str(original.value)
+
+
+@pytest.mark.parametrize("key", [None, bytes.fromhex("4c" * 32)], ids=["plain", "keyed"])
+def test_writer_blocks_match_scalar_digest_and_reject_tampering(
+    tmp_path: Path, key: bytes | None
+) -> None:
+    path = tmp_path / "docindex" / "index.sqlite3"
+    embedder = LookupEmbedder({"q": [1, 0, 0]})
+    cache = VectorCache(32)
+    store = open_store(path, embedder, cache=cache, key=key)
+    count = 2 * module._WRITE_BLOCK_ROWS + 1
+    chunks = chunks_for(np.tile([1, 0, 0], (count, 1)), embedder)
+    chunks[-1] = DocumentChunk("雪", "é\n😀", {"page_number": 5, "filename": "}\r{.pdf"})
+    embedder.vectors[chunks[-1].text] = [0, 1, 0]
+    store.replace_chunks(chunks)
+    conn = store._connection
+    meta = store._read_meta(conn)
+    rows = conn.execute(module._SELECT_ROWS).fetchall()
+    assert len(rows) == count
+    original = module._digest_start(meta)
+    for i, (chunk, row) in enumerate(zip(chunks, rows, strict=True)):
+        blob = np.asarray(embedder.vectors[chunk.text], dtype="<f4").tobytes()
+        expected: tuple[Any, ...] = (
+            i,
+            chunk.id,
+            chunk.metadata["filename"],
+            chunk.text,
+            canonical_metadata(chunk.metadata),
+            blob,
+        )
+        assert row == expected
+        module._digest_row(original, *expected)
+    assert original.hexdigest() == meta.content_digest
+    # Hold the header fixed so generation changes cannot hide a missing field.
+    for column, replacement in enumerate(
+        (
+            count,
+            "other",
+            "",
+            "changed",
+            canonical_metadata({**chunks[-1].metadata, "page_number": 6}),
+            rows[0][-1],
+        )
+    ):
+        changed = list(rows[-1])
+        changed[column] = replacement
+        probe = module._digest_start(meta)
+        positions, ids, names, texts, metadata, vectors = zip(*rows[:-1], changed, strict=True)
+        module._digest_block(probe, positions, ids, names, texts, metadata, vectors, 12)
+        assert probe.hexdigest() != meta.content_digest
+    cached = store.query("q", top_k=3)
+    assert cache.stats()["entries"] == 1
+    assert 0 < cache.stats()["bytes_in_use"] <= cache.ceiling_bytes
+    store.close()
+    blocked = VectorCache(32)
+    assert blocked.reserve("blocker", blocked.ceiling_bytes) is not None
+    store = open_store(path, embedder, cache=blocked, key=key)
+    assert store.query("q", top_k=3) == cached
+    assert blocked.stats()["admission_rejected"] >= 1
+    assert blocked.stats()["peak_bytes"] == blocked.ceiling_bytes
+    # Valid JSON, matching filename, only the page changed.
+    store._connection.execute(
+        "UPDATE chunks SET metadata = ? WHERE position = ?",
+        (canonical_metadata({**chunks[-1].metadata, "page_number": 6}), count - 1),
+    )
+    store._connection.commit()
+    store.close()
+    with pytest.raises(DocumentIndexError) as exc:
+        open_store(path, embedder, cache=VectorCache(32), key=key)
+    assert exc.value.category == "index_unreadable"
 
 
 # --- column-wise block validation ----------

@@ -91,6 +91,7 @@ DEFAULT_CACHE_MAX_MB: Final = 256
 MIN_CACHE_MAX_MB: Final = 32
 MAX_CACHE_MAX_MB: Final = 4096
 SCAN_BLOCK_ROWS: Final = 512
+_WRITE_BLOCK_ROWS: Final = 128
 # SQLite page cache per store connection, in KiB (``PRAGMA cache_size`` takes it negated).
 PAGE_CACHE_KIB: Final = 256
 MAX_DIMENSIONS: Final = 8192
@@ -343,6 +344,30 @@ def canonical_metadata(metadata: object) -> str:
     return json.dumps(
         metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     )
+
+
+def _metadata_block(records: list[dict[str, str | int]]) -> Iterator[str]:
+    """Encode flat objects together, retaining the scalar validator for unusual input."""
+    if set(map(type, chain.from_iterable(records))) <= {str} and set(
+        map(type, chain.from_iterable(map(dict.values, records)))
+    ) <= {str, int, bool, type(None)}:
+        # JSON escapes literal CR and LF inside strings. Only the array's object boundaries
+        # can contain }<comma><LF>{ since values are scalars. Mark those with CR, then drop
+        # the remaining separator LFs to recover compact JSON, including for empty objects.
+        try:
+            encoded = json.dumps(
+                records,
+                sort_keys=True,
+                separators=(",\n", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        except ValueError:
+            # An oversized integer must not mask a validation error in an earlier row.
+            pass
+        else:
+            return iter(encoded[1:-1].replace("},\n{", "}\r{").replace("\n", "").split("\r"))
+    return map(canonical_metadata, records)
 
 
 def normalize_rows(vectors: npt.ArrayLike) -> npt.NDArray[np.float32]:
@@ -1157,8 +1182,12 @@ class SqliteDocumentStore:
         if rows:
             connection.executemany(_INSERT_ROW, rows)
         digest = _digest_start(meta)
-        for row in rows:
-            _digest_row(digest, *row)
+        for start in range(0, len(rows), _WRITE_BLOCK_ROWS):
+            block = rows[start : start + _WRITE_BLOCK_ROWS]
+            positions, ids, names, texts, metadata, vectors = zip(*block, strict=True)
+            _digest_block(
+                digest, positions, ids, names, texts, metadata, vectors, meta.dimensions * 4
+            )
         final = replace(meta, content_digest=digest.hexdigest())
         connection.executemany(
             "UPDATE index_meta SET value = ? WHERE key = ?",
@@ -1187,14 +1216,23 @@ class SqliteDocumentStore:
             matrix = normalize_rows(self._embed_lists(chunks, batch_size))
         dimensions = int(matrix.shape[1])
         rows = []
-        for position, (chunk, vector) in enumerate(zip(chunks, matrix, strict=True)):
-            metadata = canonical_metadata(dict(chunk.metadata))
-            filename = chunk.metadata.get("filename")
-            if filename is not None and not isinstance(filename, str):
-                raise ValueError("Chunk metadata 'filename' must be a string.")
-            if not isinstance(chunk.text, str):
-                raise ValueError("Chunk text must be a string.")
-            rows.append((position, chunk.id, filename, chunk.text, metadata, vector.tobytes()))
+        # One opaque, fixed-width value per contiguous row. V (unlike S) preserves trailing
+        # zero bytes. Convert only a block at a time, without allocating ndarray row views.
+        vectors = matrix.view(f"V{dimensions * matrix.itemsize}").reshape(-1)
+        for start in range(0, len(chunks), _WRITE_BLOCK_ROWS):
+            block = chunks[start : start + _WRITE_BLOCK_ROWS]
+            records = [dict(chunk.metadata) for chunk in block]
+            encoded = _metadata_block(records)
+            blobs = vectors[start : start + len(block)].tolist()
+            for position, (chunk, record, metadata, blob) in enumerate(
+                zip(block, records, encoded, blobs, strict=True), start
+            ):
+                filename = record.get("filename")
+                if filename is not None and not isinstance(filename, str):
+                    raise ValueError("Chunk metadata 'filename' must be a string.")
+                if not isinstance(chunk.text, str):
+                    raise ValueError("Chunk text must be a string.")
+                rows.append((position, chunk.id, filename, chunk.text, metadata, blob))
         return _Prepared(rows=rows, dimensions=dimensions)
 
     def _embed_lists(self, chunks: list[DocumentChunk], batch_size: int) -> list[list[float]]:
