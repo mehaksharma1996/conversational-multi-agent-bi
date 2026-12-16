@@ -156,7 +156,8 @@ def build_checkpoint_serializer() -> JsonPlusSerializer:
         pickle_fallback=True,
         allowed_msgpack_modules=(
             ("src.agents.rag_agent", "RAGAnswer"),
-            ("src.documents.vector_store", "RetrievedChunk"),
+            # The class's defining module, which is what the serializer records (not a re-export).
+            ("src.documents.index_types", "RetrievedChunk"),
             ("src.orchestration.graph_state", "AnswerDiagnostics"),
         ),
     )
