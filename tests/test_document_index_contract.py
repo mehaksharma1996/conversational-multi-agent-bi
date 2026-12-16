@@ -1,7 +1,7 @@
 """One behavioral contract for every ``DocumentIndex`` backend.
 
-Chroma (until SEC-2 S5) and the SQLite exact index (ADR 0027), plaintext and SQLCipher-keyed, run
-everywhere; pgvector runs in CI.
+The SQLite exact index (ADR 0027), plaintext and SQLCipher-keyed, runs everywhere; pgvector runs in
+CI. The Chroma parameter was removed with the backend in SEC-2 S5; the test bodies are unchanged.
 
 The pgvector cases need a real PostgreSQL with the ``vector`` extension. Set ``PGVECTOR_TEST_DSN``
 to run them locally; CI runs them against a service container. Without it they are skipped with
@@ -28,7 +28,6 @@ from src.documents.pg_migrations import apply_migrations
 from src.documents.pgvector_store import PgvectorDocumentStore, psycopg_connection_factory
 from src.documents.retriever import DocumentRetriever
 from src.documents.sqlite_index import SqliteDocumentStore
-from src.documents.vector_store import ChromaDocumentStore
 from tests.test_utils import isolated_vector_path
 
 PG_DSN = os.getenv("PGVECTOR_TEST_DSN", "").strip()
@@ -36,7 +35,7 @@ SKIP_PG = pytest.mark.skipif(
     not PG_DSN,
     reason=(
         "PGVECTOR_TEST_DSN is not set; the pgvector contract runs in CI against a service "
-        "container (see .github/workflows/ci.yml). No Postgres is needed for the Chroma cases."
+        "container (see .github/workflows/ci.yml). No Postgres is needed for the sqlite cases."
     ),
 )
 EVALS = Path(__file__).resolve().parents[1] / "evals" / "v1"
@@ -66,22 +65,13 @@ def pg_connect() -> Iterator[Callable[[], Any]]:
     yield connect
 
 
-@pytest.fixture(
-    params=["chroma", "sqlite", "sqlite-keyed", pytest.param("pgvector", marks=SKIP_PG)]
-)
+@pytest.fixture(params=["sqlite", "sqlite-keyed", pytest.param("pgvector", marks=SKIP_PG)])
 def make_store(request: pytest.FixtureRequest) -> Iterator[StoreFactory]:
     """Factory ``make_store(scope)``: each distinct scope is an isolated index of that backend."""
     created: list[Any] = []
     run_id = uuid4().hex[:8]
 
     directories: dict[str, Path] = {}
-
-    def chroma(scope: str) -> Any:
-        # The same scope must map to the same directory so a second store is a live reader.
-        path = directories.setdefault(scope, isolated_vector_path(f"contract_{run_id}_{scope}"))
-        store = ChromaDocumentStore(path, HashingEmbedder())
-        created.append(store)
-        return store
 
     test_key = bytes(range(32))
 
@@ -107,7 +97,6 @@ def make_store(request: pytest.FixtureRequest) -> Iterator[StoreFactory]:
         return store
 
     factories: dict[str, StoreFactory] = {
-        "chroma": chroma,
         "sqlite": sqlite,
         "sqlite-keyed": lambda scope: sqlite(scope, keyed=True),
         "pgvector": pgvector,
@@ -307,7 +296,7 @@ def test_purge_removes_everything_for_the_scope(make_store: StoreFactory) -> Non
     assert store.count() == 0
 
 
-# --- retrieval evaluation parity (pgvector only; Chroma is covered by the evaluation gate) -----
+# --- retrieval evaluation parity (pgvector only; sqlite is covered by the evaluation gate) -----
 
 
 @SKIP_PG

@@ -671,19 +671,6 @@ def test_sentence_transformer_embedder_lists_equal_its_arrays() -> None:
     assert embedder.embed_array([]).shape == (0, 0)
 
 
-def test_chroma_keeps_using_lists_from_an_array_native_embedder(tmp_path: Path) -> None:
-    pytest.importorskip("chromadb")
-    from src.documents.vector_store import ChromaDocumentStore
-
-    table = _table(30, 16)
-    embedder = ArrayEmbedder(table)
-    store = ChromaDocumentStore(persist_dir=tmp_path / "chroma", embedder=embedder)
-    store.add_chunks(_chunks(30))
-    assert embedder.returned == []  # only embed_texts was used
-    found = store.query("q0", top_k=3)
-    assert len(found) == 3
-
-
 def test_the_production_composition_never_converts_through_lists(tmp_path: Path) -> None:
     """API default: SentenceTransformerEmbedder behind CachingTextEmbedder into the sqlite index."""
     model = SentenceTransformerEmbedder("some-local-model")

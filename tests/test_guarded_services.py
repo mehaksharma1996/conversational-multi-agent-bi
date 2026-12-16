@@ -11,8 +11,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 import src.orchestration.langgraph_orchestrator as orchestrator_module
 from src.agents.rag_agent import RAGAgentError
 from src.agents.sql_agent import SQLAgentError
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 from src.llm.base import LLMGenerationError, LLMResponse
 from src.llm.fallback import FallbackLLMClient
 from src.llm.observability import current_purpose

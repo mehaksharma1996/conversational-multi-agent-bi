@@ -58,7 +58,6 @@ def build_run_settings(base: Settings, workdir: Path, budget: LiveBudget) -> Set
         base,
         app_data_dir=workdir,
         sqlite_db_path=workdir / "sqlite" / "app.db",
-        chroma_persist_dir=workdir / "vectorstore",
         api_auth_mode="local",
         durable_metadata=False,
         rate_limit_messages=10_000,

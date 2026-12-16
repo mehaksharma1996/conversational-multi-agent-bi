@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from src.agents.rag_agent import RAGAgentError, answer_with_documents, build_rag_prompt
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 
 
 def _chunk(text: str) -> RetrievedChunk:

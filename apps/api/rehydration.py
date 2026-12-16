@@ -80,13 +80,11 @@ class ApiRehydrator:
     ) -> DocumentRetriever:
         """Reopen the persisted index with the backend it was built with and verify its size.
 
-        A Chroma-built index under any other configured backend is legacy (SEC-2 S4, contract
-        section 11). It is refused before any path is touched: Chroma is never imported and no
-        file is opened or read. Only the explicit ``DOCUMENT_INDEX_BACKEND=chroma`` rollback still
-        opens it.
+        A Chroma-built index is legacy (SEC-2 S4, contract section 11). It is refused before any
+        path is touched: no file is opened or read. The Chroma backend was removed in SEC-2 S5.
         """
         settings = self._settings
-        if index_backend == "chroma" and settings.document_index_backend != "chroma":
+        if index_backend == "chroma":
             raise DocumentIndexError("legacy_index_requires_reupload")
         if self._documents is None:
             raise ValueError("Document recovery is not configured.")

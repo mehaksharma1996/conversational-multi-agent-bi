@@ -22,11 +22,13 @@ from packages.retrieval.service import (
 )
 from scripts.run_benchmarks import synthetic_pdf
 from src.documents.embedding import EmbeddingError
-from src.documents.vector_store import DEFAULT_EMBEDDING_BATCH_SIZE, ChromaDocumentStore
+from src.documents.index_selection import SQLITE_FILENAME, open_document_index
+from src.documents.index_types import DEFAULT_EMBEDDING_BATCH_SIZE
 from tests.test_utils import isolated_directory_path, isolated_vector_path
 
 TENANT = "tenant-a"
 WORKSPACE = "workspace-1"
+INDEX_SCOPE = f"{TENANT}/{WORKSPACE}"
 WAIT = 120.0  # an upper bound only: shared Windows runners can be slow under load
 
 
@@ -50,8 +52,8 @@ def _command(persist_dir: Path, pdf: bytes, name: str) -> IndexDocumentsCommand:
         documents=(DocumentPayload(name, pdf),),
         persist_dir=persist_dir,
         embedding_model="test",
-        # Inspects Chroma internals (_live_state); adapted to sqlite in SEC-2 S5.
-        index_backend="chroma",
+        index_backend="sqlite",
+        index_scope=INDEX_SCOPE,
         max_pages=10_000,
         max_chunks=100_000,
         retrieval_top_k=4,
@@ -60,10 +62,21 @@ def _command(persist_dir: Path, pdf: bytes, name: str) -> IndexDocumentsCommand:
 
 
 def _live_state(persist_dir: Path) -> tuple[int, set[str], str]:
-    """Open the index independently, as a reader would, and describe what it publishes."""
-    store = ChromaDocumentStore(persist_dir, HashingEmbedder())
+    """Open the index independently, as a reader would, and describe what it publishes.
+
+    ``names`` lists the index directory without SQLite's own journal files: a replacement that left
+    a staging file or a second index behind would show up here.
+    """
+    store = open_document_index(
+        "sqlite",
+        directory=persist_dir,
+        embedder=HashingEmbedder(),
+        embedding_model="test",
+        scope=INDEX_SCOPE,
+        read_only=True,
+    )
     try:
-        names = {collection.name for collection in store._client.list_collections()}
+        names = {p.name for p in persist_dir.iterdir() if not p.name.endswith(("-wal", "-shm"))}
         hits = store.query("manager approval threshold", top_k=1)
         filename = str(hits[0].metadata.get("filename")) if hits else ""
         return store.count(), names, filename
@@ -110,7 +123,7 @@ def test_failed_index_job_keeps_the_previous_index_and_retry_replaces_it_once() 
         count, names, filename = _live_state(persist_dir)
         assert count == previous_chunks, "no partial replacement was published"
         assert filename == "first.pdf"
-        assert names == {"uploaded_documents"}, "no staging collection is left behind"
+        assert names == {SQLITE_FILENAME}, "no staging file is left behind"
 
         embedder.armed = False
         executor.retry(record.id, TENANT)
@@ -124,7 +137,7 @@ def test_failed_index_job_keeps_the_previous_index_and_retry_replaces_it_once() 
     count, names, filename = _live_state(persist_dir)
     assert count == new_chunks, "the retry replaced the index exactly once (no duplicates)"
     assert filename == "second.pdf"
-    assert names == {"uploaded_documents"}
+    assert names == {SQLITE_FILENAME}
 
 
 def test_workspace_deletion_job_runs_once_even_when_replayed_or_retried() -> None:

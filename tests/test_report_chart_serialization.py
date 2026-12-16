@@ -9,26 +9,26 @@ Kaleido 1.5.2 hands the spec to choreographer, which serializes it with Plotly's
 * the installed kaleido is 1.5.2 or later, and neither it nor choreographer requires orjson. This
   is the regression guard that runs everywhere; it fails on kaleido 1.4.0;
 * the serializer kaleido 1.5.2 delegates to (choreographer with ``PlotlyJSONEncoder``) turns the
-  spec built for each report chart into strict JSON without calling orjson. It keeps every
-  Unicode label, and the payload equals the previous orjson serialization, typed numeric arrays
-  included (browser-free; it exercises that serializer directly, not kaleido's call into it);
-* a full PDF export with embedded chart images calls neither ``orjson.dumps`` nor
-  ``orjson.loads`` and carries the uploaded labels to the browser. It fails on kaleido 1.4.0. It
-  needs Chrome and skips when chart export is unavailable.
+  spec built for each report chart into strict JSON with orjson unimportable. It keeps every
+  Unicode label, and the payload equals Plotly's own ``json``-engine serialization, typed numeric
+  arrays included (browser-free; it exercises that serializer directly, not kaleido's call into
+  it);
+* a full PDF export with embedded chart images succeeds with orjson unimportable and carries the
+  uploaded labels to the browser. It needs Chrome and skips when chart export is unavailable.
 
-The API chart path is pinned separately in ``tests/test_chart_json_engine.py``. orjson itself
-stays installed because chromadb requires it, so this does not remediate #243.
+The API chart path is pinned separately in ``tests/test_chart_json_engine.py``. orjson is no
+longer installed (chromadb, its only requirer, was removed in SEC-2 S5). Equality with the former
+orjson serialization was demonstrated while it was installed and cannot be rerun without it.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
-from collections.abc import Callable, Iterator
 from importlib.metadata import requires, version
 from typing import Any
 
 import numpy as np
-import orjson
 import pandas as pd
 import pytest
 from packaging.requirements import Requirement
@@ -42,6 +42,7 @@ from src.charts.chart_builder import ChartSpec
 from src.profiling.data_profiler import profile_dataframe
 from src.profiling.schema_mapper import map_schema
 from src.reporting.pdf_report import build_report_pdf, chart_export_error
+from tests.plotly_json_support import block_orjson
 
 LABELS = ["Café Ünïcode", "日本語店", "emoji 🚀", "<script>x</script>", 'quote "q" \\ back']
 # The options src.reporting.pdf_report passes to plotly.io.to_image.
@@ -49,20 +50,9 @@ PDF_IMAGE_OPTIONS = {"format": "png", "width": 900, "height": 500, "scale": 1}
 
 
 @pytest.fixture
-def orjson_calls(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
-    """Record every orjson.dumps and orjson.loads call made through the module attributes."""
-    calls: list[str] = []
-
-    def spy(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            calls.append(name)
-            return real(*args, **kwargs)
-
-        return wrapper
-
-    monkeypatch.setattr(orjson, "dumps", spy("dumps", orjson.dumps))
-    monkeypatch.setattr(orjson, "loads", spy("loads", orjson.loads))
-    yield calls
+def no_orjson(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``import orjson`` fail for the test, so any path that needs it raises."""
+    block_orjson(monkeypatch)
 
 
 def _uploaded_dataset_charts() -> list[ChartSpec]:
@@ -118,16 +108,17 @@ def _leaves(payload: Any) -> list[Any]:
 def _assert_carries_uploaded_content(payload: Any) -> None:
     # Numeric arrays travel as Plotly typed arrays ({"dtype", "bdata"}), so values such as the
     # 1e12 amount and the missing (NaN) amount are compared bit for bit in
-    # test_kaleido_spec_payload_matches_the_previous_orjson_serialization instead.
+    # test_kaleido_spec_payload_matches_plotly_stdlib_serialization instead.
     leaves = _leaves(payload)
     for label in LABELS:
         assert label in leaves, label
 
 
-def test_the_spy_sees_orjson_calls(orjson_calls: list[str]) -> None:
-    # Control: Plotly's default "auto" engine still selects orjson while it is installed.
-    _uploaded_dataset_charts()[0].figure.to_json()
-    assert "dumps" in orjson_calls
+@pytest.mark.usefixtures("no_orjson")
+def test_the_blocker_makes_orjson_unimportable() -> None:
+    # Control: the fixture the export tests rely on really refuses the import.
+    with pytest.raises(ImportError):
+        importlib.import_module("orjson")
 
 
 def test_pdf_chart_libraries_do_not_require_orjson() -> None:
@@ -144,7 +135,8 @@ def test_report_charts_cover_uploaded_labels_and_edge_values() -> None:
     _assert_carries_uploaded_content(payloads)
 
 
-def test_kaleido_chart_specs_serialize_without_orjson(orjson_calls: list[str]) -> None:
+@pytest.mark.usefixtures("no_orjson")
+def test_kaleido_chart_specs_serialize_without_orjson() -> None:
     import kaleido  # noqa: F401  # importing kaleido registers PlotlyJSONEncoder with choreographer
     from choreographer.channels import _wire
     from kaleido._utils import fig_tools
@@ -158,11 +150,10 @@ def test_kaleido_chart_specs_serialize_without_orjson(orjson_calls: list[str]) -
         assert decoded["format"] == "png" and decoded["width"] == 900
         decoded_specs.append(decoded)
 
-    assert orjson_calls == []
     _assert_carries_uploaded_content(decoded_specs)
 
 
-def test_kaleido_spec_payload_matches_the_previous_orjson_serialization() -> None:
+def test_kaleido_spec_payload_matches_plotly_stdlib_serialization() -> None:
     import kaleido  # noqa: F401
     from choreographer.channels import _wire
     from kaleido._utils import fig_tools
@@ -172,12 +163,11 @@ def test_kaleido_spec_payload_matches_the_previous_orjson_serialization() -> Non
         spec = fig_tools.coerce_for_js(figure, None, PDF_IMAGE_OPTIONS)
         stdlib_payload = json.loads(_wire.serialize_str(spec))["data"]
 
-        assert stdlib_payload == json.loads(chart.figure.to_json(engine="orjson")), chart.title
+        assert stdlib_payload == json.loads(chart.figure.to_json(engine="json")), chart.title
 
 
-def test_pdf_report_chart_images_never_call_orjson(
-    orjson_calls: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("no_orjson")
+def test_pdf_report_chart_images_render_without_orjson(monkeypatch: pytest.MonkeyPatch) -> None:
     charts = [chart for chart in _uploaded_dataset_charts() if chart.chart_type == "bar"][:1]
     assert charts and "日本語店" in _leaves(json.loads(charts[0].figure.to_json(engine="json")))
     problem = chart_export_error(charts)
@@ -205,4 +195,3 @@ def test_pdf_report_chart_images_never_call_orjson(
     assert pdf_bytes.startswith(b"%PDF")
     assert pdf_bytes.count(b"/Subtype /Image") >= len(charts)
     assert any("日本語店" in _leaves(json.loads(message)) for message in sent)
-    assert orjson_calls == []

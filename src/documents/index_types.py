@@ -1,8 +1,7 @@
 """Backend-neutral document-index types shared by every ``DocumentIndex`` implementation.
 
-These used to live in ``src.documents.vector_store`` (the Chroma module). They are here so the
-Chroma module can be deleted in SEC-2 S5 without touching callers; ``vector_store`` re-exports
-them until then (ADR 0027).
+They used to live in ``src.documents.vector_store``, the Chroma module that SEC-2 S5 deleted
+(ADR 0027).
 """
 
 from __future__ import annotations

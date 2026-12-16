@@ -65,7 +65,7 @@ class Retriever(Protocol):
 class DocumentRetriever:
     """Dense retrieval fused with gated BM25 lexical retrieval (reciprocal rank fusion).
 
-    The dense stage is unchanged: Chroma candidates, the distance threshold, and the vector+lexical
+    The dense stage is unchanged: index candidates, the distance threshold, and the vector+lexical
     re-score. The lexical stage adds chunks the embedding missed, but only when enough distinctive
     question terms match (see :mod:`src.documents.lexical`), so off-topic questions are still
     refused. With ``hybrid=False`` or no lexical hits the ranking equals the dense-only ranking.
@@ -258,7 +258,7 @@ class DocumentRetriever:
     def clear(self) -> None:
         """Delete every indexed chunk in this collection's store (UI-5, #153).
 
-        Chroma drops and recreates its collection; pgvector deletes the scope's rows. A store that
+        The sqlite index clears its own rows; pgvector deletes the scope's rows. A store that
         cannot clear itself refuses, so a deletion never reports success while data remains.
         """
         reset = getattr(self.store, "reset", None)

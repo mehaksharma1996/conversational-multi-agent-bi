@@ -79,8 +79,7 @@ ENV PYTHONUNBUFFERED=1 \
     APP_DATA_DIR=/data \
     AUDIT_LOG_DIR=/audit \
     HF_HOME=/models \
-    HF_HUB_DISABLE_TELEMETRY=1 \
-    ANONYMIZED_TELEMETRY=False
+    HF_HUB_DISABLE_TELEMETRY=1
 
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \

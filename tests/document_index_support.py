@@ -135,3 +135,16 @@ def tamper(path: Path, *statements: tuple[str, tuple]) -> None:
         for sql, params in statements:
             connection.execute(sql, params)
         connection.commit()
+
+
+def sqlite_test_store(
+    directory: Path, embedder: Any, *, model: str = "test-embedder", scope: str = SCOPE
+) -> SqliteDocumentStore:
+    """A real sqlite document index under ``directory``.
+
+    The retrieval, pipeline and job suites used a Chroma store here until SEC-2 S5 removed it; each
+    store gets its own vector cache, so tests never share cached state.
+    """
+    return open_store(
+        directory / "index.sqlite3", embedder, cache=VectorCache(64), scope=scope, model=model
+    )

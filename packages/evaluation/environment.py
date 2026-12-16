@@ -1,4 +1,4 @@
-"""Build real SQLite tables and Chroma indexes from synthetic fixtures.
+"""Build real SQLite tables and SQLite document indexes from synthetic fixtures.
 
 The evaluation exercises the production guard, retrieval, and orchestration
 code. Only the model and the embedding function are substituted.
@@ -37,9 +37,9 @@ class EvaluationEnvironment:
         store_factory: Callable[[str, Any], Any] | None = None,
         index_backend: str = "sqlite",
     ) -> None:
-        # SEC-2 S4: sqlite is the default; chroma stays selectable until SEC-2 S5.
-        if index_backend not in {"chroma", "sqlite"}:
-            raise ValueError("The evaluation runs on the chroma or sqlite document index.")
+        # SEC-2 S5: the Chroma backend was removed; the evaluation runs on the sqlite index.
+        if index_backend != "sqlite":
+            raise ValueError("The evaluation runs on the sqlite document index.")
         self._index_backend = index_backend
         self._store_factory = store_factory
         self._fixtures = fixtures
@@ -92,11 +92,7 @@ class EvaluationEnvironment:
                 if self._store_factory is not None
                 else open_document_index(
                     self._index_backend,
-                    directory=(
-                        self._workdir / "vectors" / name
-                        if self._index_backend == "chroma"
-                        else index_directory(self._workdir / "indexes" / name, "sqlite")
-                    ),
+                    directory=index_directory(self._workdir / "indexes" / name, "sqlite"),
                     embedder=embedder,
                     embedding_model=embedder.name,
                     scope=f"evaluation/{name}",

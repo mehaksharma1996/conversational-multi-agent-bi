@@ -223,7 +223,7 @@ def _handle_pdf_uploads(
 ) -> None:
     """Index a PDF upload, preserving the previous good index on failure.
 
-    replace_chunks() (Chroma or the sqlite backend) only swaps the new content
+    replace_chunks() (the sqlite backend) only swaps the new content
     in after every chunk has been embedded and stored successfully, so a
     failure never leaves a partial index. If indexing
     fails, the previous index (if any) is reopened so RAG keeps working
@@ -334,10 +334,9 @@ def _legacy_index_notice(settings: Settings) -> str | None:
     """The re-upload message when the session holds a retired Chroma index (SEC-2 S4).
 
     Contract section 11: the legacy ``vectorstore/`` directory is detected by name and file
-    existence only and is never opened. Only the explicit ``DOCUMENT_INDEX_BACKEND=chroma``
-    rollback still uses it.
+    existence only and is never opened. The Chroma backend was removed in SEC-2 S5.
     """
-    if settings.document_index_backend == "chroma" or settings.session_dir is None:
+    if settings.session_dir is None:
         return None
     if legacy_chroma_index_present(settings.session_dir):
         return LEGACY_INDEX_MESSAGE
@@ -345,12 +344,10 @@ def _legacy_index_notice(settings: Settings) -> str | None:
 
 
 def _document_directory(settings: Settings) -> Path:
-    """The selected backend's directory: ``vectorstore`` (Chroma) or ``docindex`` (sqlite)."""
-    if settings.document_index_backend == "sqlite":
-        if settings.document_index_dir is None:
-            raise ValueError("DOCUMENT_INDEX_DIR is not configured.")
-        return settings.document_index_dir
-    return settings.chroma_persist_dir
+    """The sqlite index directory (``DOCUMENT_INDEX_DIR``); Streamlit uses no other backend."""
+    if settings.document_index_dir is None:
+        raise ValueError("DOCUMENT_INDEX_DIR is not configured.")
+    return settings.document_index_dir
 
 
 def _open_document_store(settings: Settings) -> DocumentIndexStore:
@@ -360,10 +357,10 @@ def _open_document_store(settings: Settings) -> DocumentIndexStore:
     sqlite index under ``API_AUTH_MODE=oidc`` would need a key, as in the API.
     """
     backend = settings.document_index_backend
-    if backend not in {"chroma", "sqlite"}:
-        raise ValueError("Streamlit supports the chroma and sqlite document index backends.")
+    if backend != "sqlite":
+        raise ValueError("Streamlit supports the sqlite document index backend only.")
     directory = _document_directory(settings)
-    if backend == "sqlite" and settings.session_dir is not None:
+    if settings.session_dir is not None:
         directory = index_directory(settings.session_dir, backend)
     return open_document_index(
         backend,

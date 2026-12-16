@@ -32,8 +32,8 @@ from packages.investigation.state import (
     owned_update,
     restore_state,
 )
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 from src.llm.base import LLMGenerationError, LLMResponse
 from src.llm.bounded import BoundedModelAdapter
 from src.llm.fallback import FallbackLLMClient

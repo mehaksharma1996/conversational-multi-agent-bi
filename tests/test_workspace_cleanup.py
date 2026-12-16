@@ -1,7 +1,7 @@
 """Deleting or expiring a workspace leaves nothing behind in any store (issue #18).
 
 The test populates every place a workspace can leave data (uploads, the SQLite table copy, the
-Chroma index, the content database, metadata rows, the embedding cache, rate-limit windows,
+document index, the content database, metadata rows, the embedding cache, rate-limit windows,
 approval checkpoints, and jobs), then removes the workspace and asserts each one is empty.
 """
 

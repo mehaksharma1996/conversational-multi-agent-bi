@@ -36,7 +36,6 @@ def _settings(root: Path, *, auth_mode: str = "oidc") -> Settings:
     return Settings(
         app_data_dir=root,
         sqlite_db_path=root / "sqlite" / "app.db",
-        chroma_persist_dir=root / "vectorstore",
         gemini_api_key=None,
         gemini_model="gemini-2.5-flash",
         embedding_model="all-MiniLM-L6-v2",
@@ -162,7 +161,6 @@ def test_create_app_validates_identity_settings_even_with_injected_provider(
     invalid_settings = Settings(
         app_data_dir=root,
         sqlite_db_path=root / "sqlite" / "app.db",
-        chroma_persist_dir=root / "vectorstore",
         gemini_api_key=None,
         gemini_model="gemini-2.5-flash",
         embedding_model="all-MiniLM-L6-v2",

@@ -135,15 +135,6 @@ def build_core_from_config(config: McpConfig) -> GuardedDataCore:
             read_only=True,
             index_file=config.document_index_path,
         )
-    elif config.vectorstore_dir is not None:
-        store = open_document_index(
-            "chroma",
-            directory=config.vectorstore_dir,
-            embedder=SentenceTransformerEmbedder(settings.embedding_model),
-            embedding_model=settings.embedding_model,
-            scope=None,
-            collection_name=config.collection_name,
-        )
     if store is not None:
         retriever = DocumentRetriever(
             store,

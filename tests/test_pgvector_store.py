@@ -32,7 +32,8 @@ from src.documents.pg_migrations import (
 )
 from src.documents.pgvector_store import PgvectorDocumentStore, psycopg_connection_factory
 from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
+from src.documents.sqlite_index import SqliteDocumentStore
+from tests.document_index_support import sqlite_test_store
 from tests.test_api_features import _settings
 from tests.test_utils import isolated_vector_path
 
@@ -546,15 +547,17 @@ def test_the_service_builds_the_selected_backend() -> None:
             pgvector_connect=db.connect,
         )
     )
-    chroma = service.index(_command(Path("."), index_backend="chroma"))  # selectable until S5
+    local = service.index(
+        _command(Path("."), index_backend="sqlite", index_scope="tenant-a/pg-wiring")
+    )
 
     try:
         assert isinstance(pg.retriever.store, PgvectorDocumentStore)
         assert pg.retriever.store.scope == SCOPE
         assert any(sql.startswith("INSERT") for sql, _ in db.log)
-        assert isinstance(chroma.retriever.store, ChromaDocumentStore)
+        assert isinstance(local.retriever.store, SqliteDocumentStore)
     finally:
-        chroma.retriever.close()
+        local.retriever.close()
 
 
 @pytest.mark.parametrize(
@@ -588,8 +591,8 @@ def test_purge_removes_database_rows_and_is_a_no_op_for_directory_stores() -> No
     DocumentRetriever(store).purge()
 
     assert db.since(mark) == [("DELETE FROM document_chunks WHERE scope = %s", (SCOPE,))]
-    chroma = DocumentRetriever(
-        ChromaDocumentStore(isolated_vector_path("pg_purge_noop"), HashingEmbedder())
+    local = DocumentRetriever(
+        sqlite_test_store(isolated_vector_path("pg_purge_noop"), HashingEmbedder(), model="hashing")
     )
-    chroma.purge()  # nothing to do: the directory goes with the workspace
-    chroma.close()
+    local.purge()  # nothing to do: the index file goes with the workspace directory
+    local.close()

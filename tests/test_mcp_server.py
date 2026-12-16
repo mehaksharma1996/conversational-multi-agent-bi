@@ -27,8 +27,8 @@ from apps.mcp.core import (
 from apps.mcp.server import build_server
 from config.settings import Settings
 from packages.governance import AuditRecorder, InMemoryAuditSink
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 from src.storage.sqlite_store import SQLiteStore
 from src.utils.identity import LOCAL_DEV_TENANT_ID, derive_tenant_id
 from tests.test_api_auth import _settings as _api_settings

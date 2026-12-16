@@ -29,7 +29,6 @@ def _settings_for(app_data_dir: Path, tenant_id: str, session_id: str) -> Settin
     base = Settings(
         app_data_dir=app_data_dir,
         sqlite_db_path=app_data_dir / "sqlite" / "app.db",
-        chroma_persist_dir=app_data_dir / "vectorstore",
         gemini_api_key=None,
         gemini_model="gemini-2.5-flash",
         embedding_model="all-MiniLM-L6-v2",
@@ -131,12 +130,11 @@ def test_a_legacy_session_index_shows_the_reupload_message_without_opening_it(
     assert not (_require_session_dir(settings) / "docindex").exists()
 
 
-def test_the_legacy_notice_clears_once_a_sqlite_index_exists_or_chroma_is_selected(
+def test_the_legacy_notice_clears_once_a_sqlite_index_exists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings, _ = _legacy_session("legacy_session_cleared", monkeypatch)
-    # The explicit rollback backend still uses its own directory, so no notice.
-    assert _legacy_index_notice(replace(settings, document_index_backend="chroma")) is None
+    assert _legacy_index_notice(settings) == LEGACY_INDEX_MESSAGE
 
     current = _require_session_dir(settings) / "docindex" / "index.sqlite3"
     current.parent.mkdir()

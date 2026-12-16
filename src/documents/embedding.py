@@ -29,7 +29,7 @@ class ArrayTextEmbedder(TextEmbedder, Protocol):
     """An embedder that can also return one ``(len(texts), dimensions)`` array (SEC-2 S3).
 
     It is an opt-in extension of ``TextEmbedder``, never a replacement: ``embed_texts`` must
-    return the same numbers as Python floats, so list-only consumers (Chroma, pgvector) keep
+    return the same numbers as Python floats, so list-only consumers (pgvector) keep
     working. ``array_native`` must be the literal ``True``; a test double whose every attribute
     exists (``MagicMock``) therefore stays on the list path.
 

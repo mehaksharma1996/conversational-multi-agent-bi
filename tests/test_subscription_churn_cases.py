@@ -13,7 +13,7 @@ from packages.retrieval.service import (
 )
 from scripts.generate_subscription_churn import DOCUMENTS
 from src.agents.rag_agent import build_rag_prompt
-from src.documents.vector_store import RetrievedChunk
+from src.documents.index_types import RetrievedChunk
 from src.ingestion.pdf_loader import load_pdf_file
 from src.utils.hashing import sha256_bytes
 

@@ -256,7 +256,7 @@ def _sql_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
                 yield Case(f"sql_execute/{label}/rows={rows}", rows, "rows", 1, execute)
 
 
-_INDEX_BACKEND = {"name": "sqlite"}  # set by --index-backend; sqlite since SEC-2 S4
+_INDEX_BACKEND = {"name": "sqlite"}  # set by --index-backend; sqlite only since SEC-2 S5
 
 
 def _open_bench_store(directory: Path, embedder: HashingEmbedder) -> DocumentIndexStore:
@@ -284,7 +284,7 @@ def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
             for index in range(count)
         ]
         chunks = chunk_document_pages(pages, "bench.pdf", document_id=f"bench-{count}")
-        store = _open_bench_store(workdir / f"chroma-{count}", embedder)
+        store = _open_bench_store(workdir / f"index-{count}", embedder)
         store.replace_chunks(chunks)
         for hybrid in (False, True):
             retriever = DocumentRetriever(store, max_distance=None, default_top_k=4, hybrid=hybrid)
@@ -305,9 +305,7 @@ def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
 
         def rebuild(chunks=chunks, count: int = count, builds=builds) -> object:
             builds["runs"] += 1
-            scratch = _open_bench_store(
-                workdir / f"chroma-build-{count}-{builds['runs']}", embedder
-            )
+            scratch = _open_bench_store(workdir / f"index-build-{count}-{builds['runs']}", embedder)
             try:
                 scratch.replace_chunks(chunks)
             finally:
@@ -375,7 +373,7 @@ def _pdf_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
 BENCHMARKS = (
     Benchmark("analysis", "Profiling and the full deterministic analysis bundle", _analysis_cases),
     Benchmark("sql", "SQL validation and guarded read-only execution", _sql_cases),
-    Benchmark("retrieval", "Dense and hybrid retrieval on a Chroma index", _retrieval_cases),
+    Benchmark("retrieval", "Dense and hybrid retrieval on the document index", _retrieval_cases),
     Benchmark(
         "pdf", "PDF extraction, chunking, embedding+storage, and end-to-end indexing", _pdf_cases
     ),
@@ -440,7 +438,6 @@ def environment() -> dict[str, object]:
         "pandas": version("pandas"),
         "numpy": version("numpy"),
         "scikit-learn": version("scikit-learn"),
-        "chromadb": version("chromadb"),
         "commit": commit,
     }
 
@@ -550,9 +547,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="list benchmark groups and exit")
     parser.add_argument(
         "--index-backend",
-        choices=("chroma", "sqlite"),
+        choices=("sqlite",),
         default="sqlite",
-        help="document index for the retrieval and pdf groups (SEC-2 S4: sqlite; chroma until S5)",
+        help="document index for the retrieval and pdf groups (sqlite; Chroma removed in SEC-2 S5)",
     )
     args = parser.parse_args(argv)
     _INDEX_BACKEND["name"] = args.index_backend

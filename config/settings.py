@@ -34,8 +34,8 @@ ALLOWED_OIDC_SIGNING_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "ES256",
 INVESTIGATION_MODEL_PROVIDERS = ("none", "openai_responses")
 _MODEL_SNAPSHOT = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}-\d{4}-\d{2}-\d{2}")
 _REVIEW_ID = re.compile(r"[a-z0-9][a-z0-9.\-]{0,63}")
-# SEC-2 S2 (ADR 0027): ``sqlite`` stays opt-in until the SEC-2 S4 cutover; ``chroma`` until S5.
-DOCUMENT_INDEX_BACKENDS = ("chroma", "sqlite", "pgvector")
+# ADR 0027: ``sqlite`` is the default since SEC-2 S4; the ``chroma`` backend was removed in S5.
+DOCUMENT_INDEX_BACKENDS = ("sqlite", "pgvector")
 # Must equal src/documents/sqlite_index.py (asserted by tests; settings never import NumPy).
 DOCUMENT_INDEX_CACHE_DEFAULT_MB = 256
 DOCUMENT_INDEX_CACHE_MIN_MB = 32
@@ -46,7 +46,6 @@ DOCUMENT_INDEX_CACHE_MAX_MB = 4096
 class Settings:
     app_data_dir: Path
     sqlite_db_path: Path
-    chroma_persist_dir: Path
     gemini_api_key: str | None
     gemini_model: str
     embedding_model: str
@@ -332,8 +331,13 @@ class Settings:
 
     def validate_document_index_configuration(self) -> None:
         """Known backend, bounded cache ceiling; pgvector fails closed without a DSN."""
+        if self.document_index_backend == "chroma":
+            raise ValueError(
+                "DOCUMENT_INDEX_BACKEND=chroma was removed; use sqlite (the default). Collections "
+                "it built are kept and must be uploaded again."
+            )
         if self.document_index_backend not in DOCUMENT_INDEX_BACKENDS:
-            raise ValueError("DOCUMENT_INDEX_BACKEND must be 'chroma', 'sqlite' or 'pgvector'.")
+            raise ValueError("DOCUMENT_INDEX_BACKEND must be 'sqlite' or 'pgvector'.")
         ceiling = self.document_index_cache_max_mb
         if (
             isinstance(ceiling, bool)
@@ -480,7 +484,6 @@ class Settings:
         return replace(
             self,
             sqlite_db_path=session_dir / "sqlite" / "app.db",
-            chroma_persist_dir=session_dir / "vectorstore",
             document_index_dir=session_dir / "docindex",
             tenant_id=tenant_id,
             session_id=session_id,
@@ -490,17 +493,16 @@ class Settings:
 def get_settings() -> Settings:
     data_dir = Path(os.getenv("APP_DATA_DIR", "data"))
     backend = os.getenv("DOCUMENT_INDEX_BACKEND", "sqlite").strip().lower()
-    if backend == "sqlite" and _optional_text("CHROMA_PERSIST_DIR") is not None:
-        # The renamed variable never silently configures the new backend (contract section 12).
+    if _optional_text("CHROMA_PERSIST_DIR") is not None:
+        # The retired variable never silently configures anything (contract section 13).
         raise ValueError(
-            "CHROMA_PERSIST_DIR configures only the chroma backend; "
-            "set DOCUMENT_INDEX_DIR for DOCUMENT_INDEX_BACKEND=sqlite."
+            "CHROMA_PERSIST_DIR configured the Chroma backend, which was removed; unset it. "
+            "DOCUMENT_INDEX_DIR names the local index directory of the default sqlite backend."
         )
 
     settings = Settings(
         app_data_dir=data_dir,
         sqlite_db_path=Path(os.getenv("SQLITE_DB_PATH", data_dir / "sqlite" / "app.db")),
-        chroma_persist_dir=Path(os.getenv("CHROMA_PERSIST_DIR", data_dir / "vectorstore")),
         gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
         embedding_model=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),

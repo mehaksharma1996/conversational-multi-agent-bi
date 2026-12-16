@@ -238,6 +238,7 @@ def test_mcp_sqlite_configuration_fails_closed_on_ambiguous_or_missing_inputs() 
     base = {"MCP_DATABASE_PATH": str(database)}
     cases = [
         {"MCP_VECTORSTORE_DIR": str(root)},
+        {"MCP_COLLECTION_NAME": "uploaded_documents"},
         {
             "MCP_DOCUMENT_INDEX_PATH": str(root / "missing.sqlite3"),
             "MCP_DOCUMENT_INDEX_WORKSPACE": WORKSPACE,
@@ -250,15 +251,18 @@ def test_mcp_sqlite_configuration_fails_closed_on_ambiguous_or_missing_inputs() 
         with pytest.raises(McpConfigurationError):
             load_mcp_config({**base, **case}, settings)
 
-    chroma = replace(settings, document_index_backend="chroma")
-    with pytest.raises(McpConfigurationError):
-        load_mcp_config({**base, "MCP_DOCUMENT_INDEX_PATH": str(index)}, chroma)
+    # SEC-2 S5: the retired Chroma variables fail closed and name their replacement.
+    with pytest.raises(McpConfigurationError, match="MCP_DOCUMENT_INDEX_PATH"):
+        load_mcp_config({**base, "MCP_VECTORSTORE_DIR": str(root)}, settings)
+    pgvector = replace(settings, document_index_backend="pgvector")
+    with pytest.raises(McpConfigurationError, match="DOCUMENT_INDEX_BACKEND=sqlite"):
+        load_mcp_config({**base, "MCP_DOCUMENT_INDEX_PATH": str(index)}, pgvector)
 
     config = load_mcp_config(
         {**base, "MCP_DOCUMENT_INDEX_PATH": str(index), "MCP_DOCUMENT_INDEX_WORKSPACE": WORKSPACE},
         settings,
     )
-    assert config.vectorstore_dir is None
+    assert not hasattr(config, "vectorstore_dir")
     assert config.document_index_scope == f"{config.tenant_id}/{WORKSPACE}"
 
 

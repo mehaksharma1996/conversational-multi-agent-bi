@@ -102,7 +102,7 @@ services:
       DURABLE_METADATA: "true"
       SWEEP_ORPHANED_WORKSPACES: "true"
     volumes:
-      - bi-data:/data       # per-workspace SQLite/Chroma files (short-lived)
+      - bi-data:/data       # per-workspace SQLite files (short-lived)
       - bi-audit:/audit     # append-only audit log; back this up
       - bi-models:/models   # Hugging Face model cache (avoids re-downloading)
     tmpfs:

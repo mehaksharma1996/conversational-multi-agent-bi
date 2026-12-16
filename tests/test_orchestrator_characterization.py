@@ -24,8 +24,8 @@ import pandas as pd
 import pytest
 
 import src.orchestration.langgraph_orchestrator as orchestrator_module
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 from src.llm.base import LLMResponse
 from src.llm.observability import current_purpose
 from src.memory.session_memory import SessionMemory

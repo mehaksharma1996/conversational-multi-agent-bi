@@ -1,19 +1,23 @@
-"""Streamlit charts never reach orjson (orjson advisories, #243).
+"""Streamlit charts request Plotly's standard-library JSON engine (orjson advisories, #243).
 
 ``st.plotly_chart`` serializes each figure with Plotly's process default JSON engine, and Plotly's
-default ``auto`` engine picks orjson whenever it is installed. orjson 3.12.0 has unpatched
+default ``auto`` engine picks orjson whenever it can import it. orjson 3.12.0 had unpatched
 serializer advisories (PYSEC-2026-4403 to PYSEC-2026-4406), and chart labels and values come
-from uploaded datasets. Both Streamlit chart call sites (the dashboard and the chat panel) render
-through ``src.ui.plotly_charts.render_plotly_chart``, which uses the standard-library engine.
+from uploaded datasets. orjson is no longer installed (chromadb, its only requirer, was removed in
+SEC-2 S5). Both Streamlit chart call sites (the dashboard and the chat panel) still render through
+``src.ui.plotly_charts.render_plotly_chart``, which selects the standard-library engine, so a
+future transitive orjson cannot be selected silently.
 
 These tests drive the real Streamlit element through ``AppTest``. They check that:
 
-* orjson is never called for dashboard or chat charts built from labels with Unicode, nulls, markup
-  and quotes, and from values with NaN, infinities, -0.0, 2**53 + 1, float32 and dates;
-* the controls fail: plain ``st.plotly_chart``, and the helper forced back to ``auto``, both call
-  orjson, so the spy and the path are live;
-* the spec Streamlit sends to the browser equals the previous orjson serialization, so chart
-  behaviour is unchanged;
+* dashboard and chat charts built from labels with Unicode, nulls, markup and quotes, and from
+  values with NaN, infinities, -0.0, 2**53 + 1, float32 and dates, request only the ``json``
+  engine;
+* the controls fail: plain ``st.plotly_chart``, and the helper forced back to ``auto``, both
+  request ``auto``, so the spy and the path are live;
+* the spec Streamlit sends to the browser equals Plotly's own ``json``-engine serialization.
+  Equality with the former orjson serialization was demonstrated while orjson was installed and
+  cannot be rerun without it;
 * the default engine is restored afterwards, even when rendering raises, and concurrent sessions
   take turns;
 * no other ``st.plotly_chart`` call site exists in the Streamlit UI.
@@ -28,7 +32,6 @@ from __future__ import annotations
 import ast
 import json
 import threading
-from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +43,6 @@ import pytest
 # tests run there and in the CI streamlit-dev job, and skip in the production environment.
 pytest.importorskip("streamlit")
 
-import orjson  # noqa: E402
 import plotly.graph_objects as go  # noqa: E402
 import plotly.io as pio  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
@@ -54,23 +56,16 @@ from src.profiling.data_profiler import profile_dataframe  # noqa: E402
 from src.profiling.schema_mapper import map_schema  # noqa: E402
 from src.ui import plotly_charts  # noqa: E402
 from src.ui.chat_panel import _build_result_chart  # noqa: E402
+from tests.plotly_json_support import record_plotly_json_engines  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LABELS = ["Café Ünïcode", "日本語店", "emoji 🚀", "<script>x</script>", 'quote "q" \\ back']
 
 
 @pytest.fixture
-def orjson_calls(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
-    """Record every orjson.dumps call (Plotly looks the function up at call time)."""
-    calls: list[str] = []
-    real: Callable[..., bytes] = orjson.dumps
-
-    def spy(*args: Any, **kwargs: Any) -> bytes:
-        calls.append("dumps")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(orjson, "dumps", spy)
-    yield calls
+def json_engines(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The engine each Plotly serialization requests during the test."""
+    return record_plotly_json_engines(monkeypatch)
 
 
 def _uploaded_frame() -> pd.DataFrame:
@@ -132,7 +127,6 @@ def _settings(tmp_path: Path) -> Settings:
     return Settings(
         app_data_dir=tmp_path,
         sqlite_db_path=tmp_path / "sqlite" / "app.db",
-        chroma_persist_dir=tmp_path / "vectorstore",
         gemini_api_key=None,
         gemini_model="gemini-2.5-flash",
         embedding_model="all-MiniLM-L6-v2",
@@ -179,24 +173,24 @@ def _run_chat(tmp_path: Path) -> list[dict[str, Any]]:
     return _specs(app.run(timeout=60))
 
 
-def _orjson_spec(figure: go.Figure) -> dict[str, Any]:
-    # The previous behaviour: what Streamlit sent under the auto engine with orjson installed.
-    payload: dict[str, Any] = json.loads(pio.to_json(figure, validate=False, engine="orjson"))
+def _stdlib_spec(figure: go.Figure) -> dict[str, Any]:
+    # What Streamlit sends, serialized directly by Plotly's standard-library engine.
+    payload: dict[str, Any] = json.loads(pio.to_json(figure, validate=False, engine="json"))
     return payload
 
 
-def test_plain_streamlit_plotly_chart_calls_orjson(orjson_calls: list[str]) -> None:
-    # Control: the spy sees Streamlit's own serialization when the helper is not used.
+def test_plain_streamlit_plotly_chart_requests_auto(json_engines: list[str]) -> None:
+    # Control: the spy sees Streamlit's own serialization request "auto" without the helper.
     specs = _specs(
         AppTest.from_function(
             _plain_streamlit_script, kwargs={"figures": [_edge_charts()[0].figure]}
         ).run(timeout=60)
     )
     assert len(specs) == 1
-    assert orjson_calls
+    assert json_engines == ["auto"]
 
 
-def test_dashboard_charts_never_call_orjson(orjson_calls: list[str]) -> None:
+def test_dashboard_charts_request_the_stdlib_engine(json_engines: list[str]) -> None:
     charts = _dashboard_charts() + _edge_charts()
 
     specs = _run_dashboard(charts)
@@ -204,47 +198,49 @@ def test_dashboard_charts_never_call_orjson(orjson_calls: list[str]) -> None:
     assert len(specs) == len(charts)
     serialized = json.dumps(specs, ensure_ascii=False)
     assert "日本語店" in serialized and "emoji 🚀" in serialized
-    assert orjson_calls == []
+    assert json_engines == ["json"] * len(charts)
 
 
-def test_chat_result_chart_never_calls_orjson(orjson_calls: list[str], tmp_path: Path) -> None:
+def test_chat_result_chart_requests_the_stdlib_engine(
+    json_engines: list[str], tmp_path: Path
+) -> None:
     specs = _run_chat(tmp_path)
 
     assert len(specs) == 1
     assert "日本語店" in json.dumps(specs, ensure_ascii=False)
-    assert orjson_calls == []
+    assert json_engines == ["json"]
 
 
-def test_both_call_sites_reach_orjson_when_the_helper_falls_back_to_auto(
-    orjson_calls: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_both_call_sites_request_auto_when_the_helper_falls_back(
+    json_engines: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # Control: with the helper's engine set back to Plotly's default, the same paths call orjson,
-    # so the two tests above would fail if a call site bypassed the stdlib engine.
+    # Control: with the helper's engine set back to Plotly's default, the same paths request
+    # "auto", so the two tests above would fail if a call site bypassed the stdlib engine.
     monkeypatch.setattr(plotly_charts, "STDLIB_JSON_ENGINE", "auto")
 
     _run_dashboard(_edge_charts()[:1])
-    dashboard_calls = len(orjson_calls)
+    dashboard_engines = list(json_engines)
     _run_chat(tmp_path)
 
-    assert dashboard_calls > 0
-    assert len(orjson_calls) > dashboard_calls
+    assert dashboard_engines == ["auto"]
+    assert json_engines == ["auto", "auto"]
 
 
-def test_dashboard_specs_match_the_previous_orjson_serialization() -> None:
+def test_dashboard_specs_match_plotly_stdlib_serialization() -> None:
     charts = _dashboard_charts() + _edge_charts()
 
     specs = _run_dashboard(charts)
 
     assert {chart.chart_type for chart in charts} >= {"line", "histogram", "bar", "scatter"}
     for chart, spec in zip(charts, specs, strict=True):
-        assert spec == _orjson_spec(chart.figure), chart.title
+        assert spec == _stdlib_spec(chart.figure), chart.title
 
 
-def test_chat_spec_matches_the_previous_orjson_serialization(tmp_path: Path) -> None:
+def test_chat_spec_matches_plotly_stdlib_serialization(tmp_path: Path) -> None:
     figure = _build_result_chart(_chat_result())
     assert figure is not None
 
-    assert _run_chat(tmp_path) == [_orjson_spec(figure)]
+    assert _run_chat(tmp_path) == [_stdlib_spec(figure)]
 
 
 def test_the_default_engine_is_restored_after_rendering() -> None:

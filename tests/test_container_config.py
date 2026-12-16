@@ -387,7 +387,6 @@ def test_nginx_body_limit_covers_the_largest_permitted_upload() -> None:
     defaults = Settings(
         app_data_dir=Path("."),
         sqlite_db_path=Path("."),
-        chroma_persist_dir=Path("."),
         gemini_api_key=None,
         gemini_model="model",
         embedding_model="embedding",

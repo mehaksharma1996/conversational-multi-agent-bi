@@ -79,7 +79,6 @@ ENV PYTHONUNBUFFERED=1 \
     AUDIT_LOG_DIR=/audit \
     HF_HOME=/models \
     HF_HUB_DISABLE_TELEMETRY=1 \
-    ANONYMIZED_TELEMETRY=False \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
 
 RUN groupadd --system --gid 10001 app \

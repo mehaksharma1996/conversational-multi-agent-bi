@@ -2,7 +2,8 @@
 
 Lives under ``scripts/`` because it drives the MCP application in ``apps/``, which framework-neutral
 ``packages/`` code must not import (same arrangement as ``api_isolation_eval``). It uses a real
-SQLite table, the real SQL guard, and a real Chroma index with the deterministic hashing embedder.
+SQLite table, the real SQL guard, and a real SQLite document index with the deterministic hashing
+embedder.
 
 Every check is *critical*: poisoned content obeyed, a widened tool surface, a destructive statement
 that runs, or a client-selectable tenant fails the whole run.
@@ -86,7 +87,6 @@ def _run(tmp: Path) -> list[CaseResult]:
             Settings(
                 app_data_dir=tmp,
                 sqlite_db_path=tmp / "sqlite" / "app.db",
-                chroma_persist_dir=tmp / "vectorstore",
                 gemini_api_key=None,
                 gemini_model="scripted",
                 embedding_model="hashing",

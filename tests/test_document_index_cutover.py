@@ -1,8 +1,11 @@
-"""SEC-2 S4: the sqlite cutover and existing Chroma workspaces (contract section 11).
+"""SEC-2 S4/S5: the sqlite cutover and existing Chroma workspaces (contract section 11).
 
-A legacy collection is created the way a real deployment created one: the API runs with the
-Chroma backend (still installed until S5) and indexes a PDF. The restart then runs on the new
-default.
+A legacy collection is the state a pre-S4 deployment left on disk. Until S5 the tests built it by
+running the API on the Chroma backend; S5 removed that backend, so the same state is now built
+without chromadb: a real collection is indexed and answered, then its metadata row is recorded as
+``chroma``, its ``docindex/`` is removed, and a Chroma-shaped ``vectorstore/`` directory (a small
+SQLite file named ``chroma.sqlite3`` and a segment file) takes its place. Every legacy assertion is
+unchanged from S4.
 
 The tests also cover a sqlite index that fails closed after a restart: a wrong key, a missing
 file, or a corrupt file. Such a collection is kept as ``unavailable`` and is never presented as
@@ -12,6 +15,10 @@ a re-upload. Every test uses synthetic data only.
 from __future__ import annotations
 
 import hashlib
+import shutil
+import sqlite3
+import sys
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,8 +28,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import src.documents.index_selection as index_selection
 import src.documents.sqlite_index as sqlite_index
+import src.storage.encrypted_sqlite as encrypted_sqlite
 from apps.api.main import create_app
 from config.settings import Settings
 from packages.governance import InMemoryAuditSink
@@ -137,8 +144,19 @@ def _tree_digest(directory: Path) -> dict[str, str]:
     }
 
 
+def _make_legacy_directory(workspace_dir: Path) -> None:
+    """A Chroma-shaped index directory: ``chroma.sqlite3`` (a real SQLite file) and a segment."""
+    legacy = workspace_dir / "vectorstore"
+    segment = legacy / "0c5e9a3f-legacy-segment"
+    segment.mkdir(parents=True)
+    with closing(sqlite3.connect(legacy / "chroma.sqlite3", isolation_level=None)) as connection:
+        connection.execute("CREATE TABLE collections (id TEXT PRIMARY KEY, name TEXT)")
+        connection.execute("INSERT INTO collections VALUES ('c1', 'uploaded_documents')")
+    (segment / "data_level0.bin").write_bytes(bytes(range(64)))
+
+
 def _legacy_workspace(deployment: Deployment) -> tuple[str, str, str, Path]:
-    """Index a PDF on the Chroma backend, ask once, and stop: a pre-S4 workspace on disk."""
+    """Index a PDF, ask once, stop, and leave the on-disk state of a pre-S4 Chroma workspace."""
     app = deployment.app()
     with TestClient(app) as client:
         workspace_id = client.post("/api/v1/workspaces").json()["id"]
@@ -150,6 +168,15 @@ def _legacy_workspace(deployment: Deployment) -> tuple[str, str, str, Path]:
         answered = _ask(client, conversation_id)
         assert answered.status_code == 201, answered.text
         workspace_dir = app.state.repository.workspace_dir(workspace_id, LOCAL_DEV_TENANT_ID)
+    metadata = deployment.root / "api" / ".metadata" / "metadata.db"
+    with closing(sqlite3.connect(metadata, isolation_level=None)) as connection:
+        changed = connection.execute(
+            "UPDATE document_collections SET index_backend = 'chroma' WHERE id = ?",
+            (collection_id,),
+        ).rowcount
+    assert changed == 1
+    shutil.rmtree(workspace_dir / "docindex")
+    _make_legacy_directory(workspace_dir)
     legacy = workspace_dir / "vectorstore"
     assert (legacy / "chroma.sqlite3").is_file()
     assert not (workspace_dir / "docindex").exists()
@@ -157,7 +184,12 @@ def _legacy_workspace(deployment: Deployment) -> tuple[str, str, str, Path]:
 
 
 class ChromaGuard:
-    """Once armed, records and refuses any construction of the Chroma store."""
+    """Once armed, records and refuses any database open of a file under ``vectorstore/``.
+
+    Until S5 this guard replaced the Chroma store class. S5 removed that class, so "never opened" is
+    now enforced where any index file would be opened: ``sqlite3.connect`` and the SQLCipher-aware
+    ``encrypted_sqlite.connect``. The fixture also checks that chromadb is never imported.
+    """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._monkeypatch = monkeypatch
@@ -166,17 +198,24 @@ class ChromaGuard:
     def arm(self) -> None:
         opened = self.opened
 
-        class Refused:
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                opened.append("chroma")
-                raise AssertionError("A legacy Chroma index was opened")
+        def guard(real: Any) -> Any:
+            def connect(database: Any, *args: Any, **kwargs: Any) -> Any:
+                if "vectorstore" in str(database).replace("\\", "/").split("/"):
+                    opened.append("vectorstore")
+                    raise AssertionError("A legacy Chroma index was opened")
+                return real(database, *args, **kwargs)
 
-        self._monkeypatch.setattr(index_selection, "ChromaDocumentStore", Refused)
+            return connect
+
+        self._monkeypatch.setattr(sqlite3, "connect", guard(sqlite3.connect))
+        self._monkeypatch.setattr(encrypted_sqlite, "connect", guard(encrypted_sqlite.connect))
 
 
 @pytest.fixture
-def chroma_never_opened(monkeypatch: pytest.MonkeyPatch) -> ChromaGuard:
-    return ChromaGuard(monkeypatch)
+def chroma_never_opened(monkeypatch: pytest.MonkeyPatch) -> Any:
+    guard = ChromaGuard(monkeypatch)
+    yield guard
+    assert "chromadb" not in sys.modules
 
 
 def _assert_legacy_refusal(response: Any) -> None:
@@ -194,7 +233,7 @@ def _assert_legacy_refusal(response: Any) -> None:
 def test_a_legacy_collection_is_kept_marked_and_refused_without_a_model_or_its_files(
     chroma_never_opened: ChromaGuard,
 ) -> None:
-    deployment = Deployment("s4_legacy_restart", "chroma")
+    deployment = Deployment("s4_legacy_restart", "sqlite")
     workspace_id, collection_id, conversation_id, workspace_dir = _legacy_workspace(deployment)
     legacy_before = _tree_digest(workspace_dir / "vectorstore")
     chroma_never_opened.arm()  # only after the legacy workspace exists
@@ -229,7 +268,7 @@ def test_a_legacy_collection_is_kept_marked_and_refused_without_a_model_or_its_f
 def test_a_legacy_row_whose_directory_is_gone_is_still_legacy(
     chroma_never_opened: ChromaGuard,
 ) -> None:
-    deployment = Deployment("s4_legacy_no_dir", "chroma")
+    deployment = Deployment("s4_legacy_no_dir", "sqlite")
     _, collection_id, conversation_id, workspace_dir = _legacy_workspace(deployment)
     chroma_never_opened.arm()
     for path in sorted((workspace_dir / "vectorstore").rglob("*"), reverse=True):
@@ -285,7 +324,7 @@ def test_a_missing_sqlite_index_beside_a_chroma_directory_is_legacy(
 
 
 def test_repeated_restarts_keep_the_legacy_collection(chroma_never_opened: ChromaGuard) -> None:
-    deployment = Deployment("s4_legacy_repeat", "chroma")
+    deployment = Deployment("s4_legacy_repeat", "sqlite")
     _, collection_id, conversation_id, workspace_dir = _legacy_workspace(deployment)
     chroma_never_opened.arm()
     before = _tree_digest(workspace_dir / "vectorstore")
@@ -301,7 +340,7 @@ def test_repeated_restarts_keep_the_legacy_collection(chroma_never_opened: Chrom
 def test_a_successful_reupload_makes_the_workspace_ready_and_removes_the_legacy_directory(
     chroma_never_opened: ChromaGuard,
 ) -> None:
-    deployment = Deployment("s4_legacy_reupload", "chroma")
+    deployment = Deployment("s4_legacy_reupload", "sqlite")
     workspace_id, collection_id, _, workspace_dir = _legacy_workspace(deployment)
     chroma_never_opened.arm()
 
@@ -326,7 +365,7 @@ def test_a_successful_reupload_makes_the_workspace_ready_and_removes_the_legacy_
 def test_a_failed_reupload_keeps_the_legacy_collection_and_its_directory(
     chroma_never_opened: ChromaGuard,
 ) -> None:
-    deployment = Deployment("s4_legacy_failed_upload", "chroma")
+    deployment = Deployment("s4_legacy_failed_upload", "sqlite")
     workspace_id, collection_id, _, workspace_dir = _legacy_workspace(deployment)
     chroma_never_opened.arm()
     before = _tree_digest(workspace_dir / "vectorstore")
@@ -343,7 +382,7 @@ def test_a_failed_reupload_keeps_the_legacy_collection_and_its_directory(
 def test_deleting_a_legacy_collection_removes_it_without_opening_it(
     chroma_never_opened: ChromaGuard,
 ) -> None:
-    deployment = Deployment("s4_legacy_delete", "chroma")
+    deployment = Deployment("s4_legacy_delete", "sqlite")
     workspace_id, collection_id, _, workspace_dir = _legacy_workspace(deployment)
     chroma_never_opened.arm()
 
@@ -360,7 +399,7 @@ def test_deleting_a_legacy_collection_removes_it_without_opening_it(
 def test_workspace_deletion_and_expiry_remove_a_legacy_workspace(
     how: str, chroma_never_opened: ChromaGuard
 ) -> None:
-    deployment = Deployment(f"s4_legacy_{how}", "chroma")
+    deployment = Deployment(f"s4_legacy_{how}", "sqlite")
     workspace_id, collection_id, _, workspace_dir = _legacy_workspace(deployment)
     chroma_never_opened.arm()
 
@@ -377,18 +416,6 @@ def test_workspace_deletion_and_expiry_remove_a_legacy_workspace(
         assert client.get(f"/api/v1/document-collections/{collection_id}").status_code == 404
     assert not workspace_dir.exists()
     assert chroma_never_opened.opened == []
-
-
-def test_the_rollback_backend_still_opens_a_chroma_collection() -> None:
-    """Contract section 11: before S5, DOCUMENT_INDEX_BACKEND=chroma is the emergency rollback."""
-    deployment = Deployment("s4_rollback", "chroma")
-    _, collection_id, conversation_id, _ = _legacy_workspace(deployment)
-    with TestClient(deployment.app()) as client:
-        assert client.get(f"/api/v1/document-collections/{collection_id}").json()["status"] == (
-            "ready"
-        )
-        answered = _ask(client, conversation_id)
-        assert answered.status_code == 201, answered.text
 
 
 # --- sqlite indexes that fail closed after a restart ----------------------------------------------
@@ -533,3 +560,77 @@ def test_an_investigation_over_unusable_documents_is_refused_before_planning(
         assert refused.json()["error"]["code"] == code
         assert len(client.app.state.investigation_records.records()) == 0
         assert provider_calls == [], "no planning or specialist provider was built"
+
+
+# --- SQL approvals --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("requires_reupload", "legacy_index_requires_reupload"),
+        ("unavailable", "document_index_unavailable"),
+    ],
+)
+def test_a_pending_sql_approval_over_unusable_documents_is_refused_and_stays_pending(
+    status: str, code: str
+) -> None:
+    """SEC-2 S4 record: the approval route refuses before resuming, and nothing is executed.
+
+    A pending approval is cancelled by a restart, so the status is changed in the running process,
+    as a collection found unusable while the approval waits would be. Once the collection is usable
+    again the same approval completes, so the refusal left the checkpoint resumable.
+    """
+    from tests.test_api_features import _prepare_hybrid_context
+
+    llm, embedder = CountingLLM(), CountingEmbedder()
+    app = create_app(
+        settings=_feature_settings(isolated_directory_path(f"s5_sql_approval_{status}")),
+        embedder_factory=lambda _model: embedder,
+        llm_client_factory=lambda _settings: llm,
+    )
+    with TestClient(app) as client:
+        workspace_id, conversation_id = _prepare_hybrid_context(client)
+        pending = client.post(
+            f"/api/v1/conversations/{conversation_id}/messages",
+            json={
+                "question": "Which uploaded transactions violate the policy?",
+                "require_sql_approval": True,
+            },
+        )
+        assert pending.status_code == 201, pending.text
+        assert pending.json()["status"] == "pending_approval"
+        message_id = pending.json()["id"]
+        calls_before = (llm.calls, embedder.calls)
+
+        repository = app.state.repository
+        with pytest.MonkeyPatch.context() as patch:
+            real = repository.get_document_collection
+            patch.setattr(
+                repository,
+                "get_document_collection",
+                lambda *args, **kwargs: replace(real(*args, **kwargs), status=status),
+            )
+            for decision in ("approve", "reject"):
+                refused = client.post(
+                    f"/api/v1/messages/{message_id}/approval", json={"decision": decision}
+                )
+                assert refused.status_code == 409, refused.text
+                assert refused.json()["error"]["code"] == code
+                for canary in CANARIES:
+                    assert (
+                        canary not in refused.text.lower() or canary in LEGACY_INDEX_MESSAGE.lower()
+                    )
+
+        assert (llm.calls, embedder.calls) == calls_before, "no model call and no retrieval"
+        (message,) = client.get(f"/api/v1/conversations/{conversation_id}/messages").json()[
+            "messages"
+        ]
+        assert message["status"] == "pending_approval" and message["rows"] is None
+        assert app.state.approval_checkpoints.pending_count(workspace_id) == 1
+
+        approved = client.post(
+            f"/api/v1/messages/{message_id}/approval", json={"decision": "approve"}
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "complete"

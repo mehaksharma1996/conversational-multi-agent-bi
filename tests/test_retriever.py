@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from src.documents.chunker import DocumentChunk
 from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
+from src.documents.sqlite_index import SqliteDocumentStore
+from tests.document_index_support import sqlite_test_store
 from tests.test_utils import isolated_vector_path
 
 
@@ -25,10 +26,8 @@ class FakeEmbedder:
         return vectors
 
 
-def _store() -> ChromaDocumentStore:
-    return ChromaDocumentStore(
-        persist_dir=isolated_vector_path("retriever"), embedder=FakeEmbedder()
-    )
+def _store() -> SqliteDocumentStore:
+    return sqlite_test_store(isolated_vector_path("retriever"), FakeEmbedder())
 
 
 def test_retrieve_rejects_candidates_beyond_max_distance(caplog) -> None:

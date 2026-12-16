@@ -73,7 +73,6 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
     base = Settings(
         app_data_dir=tmp_path,
         sqlite_db_path=tmp_path / "sqlite" / "app.db",
-        chroma_persist_dir=tmp_path / "vectorstore",
         gemini_api_key=None,
         gemini_model="fake-model",
         embedding_model=MODEL,
@@ -84,7 +83,7 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
 # --- configuration (C1) ----------
 
 
-@pytest.mark.parametrize("backend", ["chroma", "sqlite"])
+@pytest.mark.parametrize("backend", ["sqlite"])
 def test_supported_backends_are_selected_explicitly(clean_env, backend: str) -> None:
     clean_env.setenv("DOCUMENT_INDEX_BACKEND", f"  {backend.upper()} ")
     settings = get_settings()
@@ -142,20 +141,25 @@ def test_the_renamed_variable_never_configures_the_sqlite_backend(clean_env, tmp
     assert str(tmp_path) not in str(raised.value)
 
 
-def test_chroma_keeps_its_existing_variable_when_selected_explicitly(clean_env, tmp_path) -> None:
-    """The S4 rollback (contract section 11) selects chroma explicitly and keeps its directory."""
+def test_the_removed_chroma_backend_fails_closed_with_a_message(clean_env) -> None:
+    """SEC-2 S5 (contract section 12): ``chroma`` is refused at startup, naming the default."""
     clean_env.setenv("DOCUMENT_INDEX_BACKEND", "chroma")
-    clean_env.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "old"))
-    settings = get_settings()
-    assert settings.document_index_backend == "chroma"
-    assert settings.chroma_persist_dir == tmp_path / "old"
-
-
-def test_the_old_variable_alone_no_longer_selects_or_configures_chroma(clean_env, tmp_path) -> None:
-    """After the cutover CHROMA_PERSIST_DIR without a backend fails closed, naming the new one."""
-    clean_env.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "old"))
-    with pytest.raises(ValueError, match="DOCUMENT_INDEX_DIR"):
+    with pytest.raises(ValueError, match="DOCUMENT_INDEX_BACKEND=chroma was removed") as raised:
         get_settings()
+    assert "sqlite" in str(raised.value) and "uploaded again" in str(raised.value)
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "pgvector", "chroma"])
+def test_the_retired_chroma_variable_fails_closed_under_every_backend(
+    clean_env, tmp_path, backend: str
+) -> None:
+    """CHROMA_PERSIST_DIR is never silently ignored; the message names its replacement."""
+    clean_env.setenv("DOCUMENT_INDEX_BACKEND", backend)
+    clean_env.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "old"))
+    with pytest.raises(ValueError, match="CHROMA_PERSIST_DIR") as raised:
+        get_settings()
+    assert "DOCUMENT_INDEX_DIR" in str(raised.value)
+    assert str(tmp_path) not in str(raised.value)
 
 
 def test_document_index_dir_is_configurable_and_per_session(clean_env, tmp_path) -> None:
@@ -164,7 +168,7 @@ def test_document_index_dir_is_configurable_and_per_session(clean_env, tmp_path)
     assert settings.document_index_dir == tmp_path / "indexes"
     session = settings.for_session("a" * 32, "b" * 32)
     assert session.document_index_dir == session.session_dir / "docindex"  # type: ignore[operator]
-    assert session.document_index_dir != session.chroma_persist_dir
+    assert not hasattr(session, "chroma_persist_dir")  # SEC-2 S5: no Chroma directory setting
 
 
 # --- encryption enforcement (C3) ----------
@@ -177,7 +181,7 @@ def test_oidc_without_a_key_refuses_to_start_and_names_only_the_variable(clean_e
     assert "confidential production" in str(raised.value)
 
 
-@pytest.mark.parametrize("backend", ["chroma", "sqlite"])
+@pytest.mark.parametrize("backend", ["sqlite", "pgvector", "chroma"])
 def test_no_backend_choice_bypasses_the_startup_key_check(clean_env, backend: str) -> None:
     _oidc(clean_env)
     clean_env.setenv("DOCUMENT_INDEX_BACKEND", backend)
@@ -234,8 +238,10 @@ def test_a_wrong_length_key_in_direct_settings_fails(tmp_path) -> None:
 
 def test_backend_directories_never_overlap(tmp_path: Path) -> None:
     assert index_directory(tmp_path, "sqlite") == (tmp_path / SQLITE_DIRECTORY).resolve()
-    assert index_directory(tmp_path, "chroma") == (tmp_path / CHROMA_DIRECTORY).resolve()
+    assert index_directory(tmp_path, "pgvector") == (tmp_path / CHROMA_DIRECTORY).resolve()
     assert SQLITE_DIRECTORY != CHROMA_DIRECTORY
+    with pytest.raises(ValueError, match="Unknown document index backend"):
+        index_directory(tmp_path, "chroma")  # SEC-2 S5: the backend was removed
     with pytest.raises(ValueError, match="Unknown document index backend"):
         index_directory(tmp_path, "faiss")
 
