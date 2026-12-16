@@ -3,10 +3,10 @@
 Every caller (API, Streamlit, MCP, evaluation, benchmarks) builds its store here, so backend
 choice, directory layout, scope and the encryption requirement are decided once:
 
-- ``chroma`` keeps today's ``vectorstore/`` directory (the ADR 0021 waiver still applies to it until
-  SEC-2 S4); ``sqlite`` uses ``docindex/index.sqlite3``. The two names never overlap, so the new
-  backend can never open, overwrite or delete a Chroma directory, and an index recorded for one
-  backend is never read as the other.
+- ``sqlite`` (the default since SEC-2 S4) uses ``docindex/index.sqlite3``; ``chroma`` (legacy
+  indexes and the explicit rollback, under the ADR 0021 waiver until SEC-2 S5) keeps
+  ``vectorstore/``. The two names never overlap, so the new backend can never open, overwrite or
+  delete a Chroma directory, and an index recorded for one backend is never read as the other.
 - ``encryption_required`` reaches ``SqliteDocumentStore``, which refuses to construct without a key
   (``index_key_required``) and creates no file.
 - An unknown backend fails closed.
@@ -121,8 +121,9 @@ def open_document_index(
 
     ``read_only`` is enforced by the sqlite store (``mode=ro``; writes raise ``PermissionError``).
     Chroma has no read-only mode: its read-only callers (MCP) expose no write operation, as
-    before. ``encryption_key`` and ``encryption_required`` apply to the sqlite backend; Chroma
-    stays unencrypted under the ADR 0021 waiver until SEC-2 S4, and pgvector is unchanged.
+    before. ``encryption_key`` and ``encryption_required`` apply to the sqlite backend, the default
+    since SEC-2 S4; Chroma (legacy indexes and the explicit rollback) stays unencrypted under the
+    ADR 0021 waiver until SEC-2 S5 removes it, and pgvector is unchanged.
     ``index_file`` is only for an operator-configured read-only file (MCP); application writers
     always use ``docindex/index.sqlite3`` under a server-derived directory.
     """

@@ -22,7 +22,8 @@ code does today; where a control is missing, the gap is stated rather than impli
 | Uploaded files | C2 | `<data>/api/<tenant>/<workspace>/uploads/` | Plain files (host disk encryption) | Workspace lifetime | Workspace delete or expiry |
 | Table copy for guarded SQL | C2 | `…/sqlite/app.db` | SQLCipher when `APP_ENCRYPTION_KEY` is set | Workspace lifetime | Workspace delete or expiry |
 | Conversations, messages, exports | C2 | `…/content.db` | SQLCipher when `APP_ENCRYPTION_KEY` is set | Workspace lifetime (messages capped by `MAX_CHAT_MESSAGES`) | Workspace delete or expiry |
-| Document index (Chroma) | C2 | `…/vectorstore/` | **Not encrypted** (ADR 0021, expires 2027-01-31) | Workspace lifetime | Workspace delete or expiry |
+| Document index (SQLite, default since SEC-2 S4) | C2 | `…/docindex/index.sqlite3` | SQLCipher when `APP_ENCRYPTION_KEY` is set; confidential production does not start without a key | Workspace lifetime | Collection delete (retired, then removed), re-upload, workspace delete or expiry |
+| Document index (Chroma, legacy and `DOCUMENT_INDEX_BACKEND=chroma` rollback only) | C2 | `…/vectorstore/` | **Not encrypted** (ADR 0021, expires 2027-01-31) | Kept, never opened by the SQLite default, until the PDFs are uploaded again | Successful re-upload, collection delete, workspace delete or expiry |
 | Document index (pgvector) | C2 | Postgres, scoped by tenant and workspace | Operator's database controls | Workspace lifetime | Workspace delete or expiry (`purge`) |
 | Embedding cache | C2 (vectors only, no text) | Process memory | Memory only | Process lifetime, LRU-bounded | Workspace delete or expiry |
 | Metadata database | C1 | `<data>/api/.metadata/metadata.db` | Plain SQLite (no content) | Workspace lifetime | Workspace delete or expiry |
@@ -55,8 +56,10 @@ C2 location above except process memory, so a backup is C2 and must be protected
 
 - The audit log rotates and can be archived by an operator, but there is no automatic age-based retention and no
   built-in off-host copy; an anchor proves where the retained chain starts, not what was archived (tracked in #18).
-- The Chroma index is unencrypted (ADR 0021). Uploaded files and `metadata.db` are plain files; `content.db`
-  and `app.db` are encrypted only when a key is configured.
+- The default SQLite document index, `content.db` and `app.db` are encrypted only when a key is configured.
+  A legacy Chroma index left by an earlier release stays unencrypted (ADR 0021) until the PDFs are uploaded
+  again or the workspace is deleted; the SQLite default never opens it. Uploaded files and `metadata.db` are
+  plain files.
 - Users can see how long data is kept (`retention_hours`, `expires_at`; shown in the UI footer) and download
   everything the workspace holds as one ZIP (`GET /workspaces/{id}/export`, UI button "Export my data"). The
   export is built in memory and capped by `MAX_WORKSPACE_EXPORT_BYTES`; indexed PDFs are not retained, so only

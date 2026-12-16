@@ -70,7 +70,7 @@ embedding model download; it is covered by the API tests and evaluations.
 
 | Volume | Mounted at | Holds | Persists across restart | Back up? |
 |---|---|---|---|---|
-| `bi-data` | `/data` | Workspace metadata database (`api/.metadata/`), uploaded files, per-workspace SQLite and Chroma files | Everything a user creates in a workspace does (see below); only a pending SQL approval and jobs do not | **Yes** ([workspace backup](#backup-and-restore-workspace-state)) |
+| `bi-data` | `/data` | Workspace metadata database (`api/.metadata/`), uploaded files, per-workspace SQLite files, including the document index (`docindex/`), and any legacy Chroma index (`vectorstore/`) | Everything a user creates in a workspace does (see below); only a pending SQL approval and jobs do not | **Yes** ([workspace backup](#backup-and-restore-workspace-state)) |
 | `bi-audit` | `/audit` | Append-only audit log (`<tenant>.jsonl`) | Yes | **Yes** |
 | `bi-models` | `/models` | Hugging Face model cache | Yes | Optional |
 
@@ -192,7 +192,9 @@ docker compose up -d --wait api
 ```
 
 `verify` and `restore` check every digest, reject unsafe archive paths, run SQLite integrity checks on the
-metadata and on any Chroma index database, and confirm ownership: each file lives under the tenant its row
+metadata and on every plaintext document index, legacy Chroma index or content database (an encrypted index is
+covered by its digest and reopened with the deployment's key on start), report any legacy Chroma index (kept
+and restored where it was, never into the SQLite store), and confirm ownership: each file lives under the tenant its row
 names, each upload matches its recorded digest, and no file exists that metadata does not own. To restore:
 
 ```powershell

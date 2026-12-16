@@ -90,7 +90,7 @@ is replaced; no exception is taken.
 
 | Threat | Controls | Residual risk |
 |---|---|---|
-| Disk or backup exposure | Optional SQLCipher for tabular data; hardened non-root, read-only containers; loopback-only publishing | Vector storage is unencrypted ([ADR 0021](../adr/0021-vector-store-encryption-waiver.md), expires 2027-01-31); use host disk encryption |
+| Disk or backup exposure | Optional SQLCipher for tabular data, conversations and the default SQLite document index (required in confidential production); backups copy the encrypted index byte for byte; hardened non-root, read-only containers; loopback-only publishing | A legacy Chroma index from an earlier release, or one written under the `DOCUMENT_INDEX_BACKEND=chroma` rollback, is unencrypted ([ADR 0021](../adr/0021-vector-store-encryption-waiver.md), expires 2027-01-31) until it is replaced by a re-upload; use host disk encryption. Decrypted chunk text and vectors are held in process memory while an index is open (bounded vector cache), so memory dumps and swap are in scope of host controls |
 | Audit tampering | Append-only, hash-chained, per-tenant audit sinks verified by `scripts/verify_audit` | No off-host WORM storage; retention and rotation are tracked in [#18](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/18) |
 | Loss of state on restart | Startup sweep removes orphaned workspaces so nothing leaks | Metadata is process-local; durable recovery is [#12](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/12) |
 
