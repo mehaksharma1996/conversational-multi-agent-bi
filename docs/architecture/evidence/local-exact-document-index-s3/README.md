@@ -19,6 +19,7 @@ Start with [array-interface-2026-12-14.md](array-interface-2026-12-14.md).
 | File | What it is |
 |---|---|
 | [array-interface-2026-12-14.md](array-interface-2026-12-14.md) | Current record: array-native interface, caller audit, workload decision, controlled Windows P13 matrix, Linux runs, keyed 1,024-d root-cause evidence, memory, suite, parity and mutation results |
+| [windows-p13-99800da.md](windows-p13-99800da.md) | Windows development-platform baseline at `99800da` (P13 four rounds, P9 array paths); failures against the original contract, baseline for amendment A1's 20 % rule |
 | `p13-matrix-windows-ddbe3d0.json` | Raw controlled Windows P13 matrix (4 rotated rounds, list and array, plaintext and keyed, 384 and 1,024) |
 | `p13-matrix-windows-49a0c49.json` | Raw controlled Windows P13 matrix after the cache change: list, array and array cached, 4 rounds |
 | [`mutate_cache.py`](mutate_cache.py) | Embedding-cache negative controls C1-C8 (8 of 8 killed) |

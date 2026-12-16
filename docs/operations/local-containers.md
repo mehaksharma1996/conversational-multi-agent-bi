@@ -294,3 +294,7 @@ emit the API's audit events. Its disposition is governed by [ADR 0009](../adr/00
   both images; it is not a deployed monitoring or supply-chain service.
 - Compose and the smoke test were validated in CI on Linux; other Docker hosts (Docker Desktop on
   Windows/macOS) use the same images but are not part of CI.
+- Supported production deployment environment (owner decision, 2026-12-15): Linux containers built
+  from these images only. Windows and Linux are supported development environments. No hosting
+  provider, hardware size or production deployment has been selected or validated; that is DEP-1.
+  Performance acceptance for production uses a controlled Linux run (ADR 0027, amendment A1).

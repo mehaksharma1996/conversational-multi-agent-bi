@@ -792,7 +792,9 @@ These thresholds are fixed now, before S1 exists, and are judged in S1 and again
 
 - **Workload.** The section 9 workloads, rebuilt as a committed benchmark case in S3.
 - **Machine.** The same reference machine, or a re-measured Chroma baseline on whatever machine
-  is used.
+  is used. *Superseded prospectively for P1–P8, P10 and P13 by amendment A1 (section 15,
+  decision 11, 2026-12-15): Linux is the binding production performance platform; Windows figures
+  are development-platform evidence. P9, P11 and P12 stay binding on Windows and Linux (A1-M).*
 - **Scope.** The production maximum (5,000 × 384) and the evaluation maximum (5,000 × 1,024),
   each keyed and unkeyed.
 - **Chroma baselines.** "Chroma S0" means the section 9 Chroma value.
@@ -832,7 +834,8 @@ These thresholds are fixed now, before S1 exists, and are judged in S1 and again
   - Every report records machine, OS, CPU, Python, NumPy, SQLite and SQLCipher versions, and the
     seed.
 - **Coverage required before any performance statement in a release:**
-  - **Platforms:** Windows and Linux.
+  - **Platforms:** Windows and Linux. Under A1 (section 15, decision 11) both are still measured
+    and reported; Linux is binding for P1–P8, P10 and P13, both are binding for P9, P11 and P12.
   - **Python versions:** 3.12 (the images) and 3.14.
   - **Persistence:** keyed and unkeyed.
   - **Realistic workload:**
@@ -1344,6 +1347,10 @@ on top: allow about one review day per slice.
 - **Depends on:** SEC-2 S2.
 - **Acceptance:** R1–R10 and the precision safeguard hold; section 10 thresholds hold on every
   covered platform; the `check_all --full` gate is green apart from `security`.
+  *As amended by A1 (section 15, decision 11, 2026-12-15, prospective):* R1–R10 and the precision
+  safeguard hold on Windows and Linux; P1–P8, P10 and P13 hold on the controlled Linux run; P9,
+  P11 and P12 hold on Windows and Linux (A1-M); the `check_all --full` gate is green apart from
+  `security`.
 - **Negative controls:** section 7, all items.
 - **Effort:** 1.5–2 days (was 1–1.5), plus the Linux run wherever the owner decides.
 - **Review checkpoint:** **mandatory owner checkpoint** (section 16): the parity report, the
@@ -1503,6 +1510,56 @@ and the mandatory S3 owner checkpoint stay.
     evidence becomes external is documented in SEC-2 S2, where the retriever's final generation
     check is placed. Any existing limitation that needs a separate decision is reported, not
     redesigned under SEC-2.
+
+11. **Production platform and performance amendment A1 / A1-M (owner, 2026-12-15).** A prospective
+    change in supported production requirements, not a retrospective passing result. It does not
+    accept S3.
+    - **Production deployment contract.** Linux containers (the Debian-based images built from
+      `Dockerfile.api`, `Dockerfile.web` and `Dockerfile.streamlit`) are the only supported
+      production deployment environment. Windows and Linux stay supported development
+      environments; Docker Desktop on Windows or macOS runs the same Linux images. Hosting provider,
+      production hardware, provisioning and spend are separate deployment decisions (DEP-1); nothing
+      here selects or validates production hardware.
+    - **A1, binding platform.** Linux is the binding production performance platform for P1–P8,
+      P10 and P13, with every threshold in section 10 unchanged. Acceptance needs a controlled Linux
+      run: four rounds in rotated case order, each case a fresh process, the section 9 workloads,
+      seed, cadence and measurement windows unchanged, on a runner with no other job, with the
+      runner's CPU, memory, kernel and contention evidence (load and CPU steal before and after)
+      recorded. Every valid and invalid measurement, every configuration median and each acceptance
+      outcome is reported. The single-round shared-runner CI `benchmarks` job stays indicative and
+      is not sufficient standalone acceptance evidence. If runner variability makes a result
+      inconclusive, that is reported, not treated as a pass.
+    - **A1-M, memory on every platform.** P9, P11 and P12 stay binding on Windows and Linux. P9 is
+      measured on the array-native production paths as well as the original workload; on Linux with
+      a resettable peak (VmHWM), on Windows with the PeakWorkingSetSize upper bound. Passing medians
+      alone do not establish P9: an individual exceedance blocks acceptance until it is attributed to
+      a measurement artefact with reproducible evidence or the memory defect is fixed. No P9 run is
+      discarded and no limit is relaxed.
+    - **Windows stays mandatory** for functional correctness, R1–R10 including R4, encryption,
+      integrity, workspace isolation, lifecycle correctness, compatibility, the existing security
+      requirements and the absence of plaintext fallback.
+    - **Windows performance visibility and the 20 % regression rule.** Windows P1–P10 and P13 are
+      measured with each S3 or release benchmark and published as development-platform evidence,
+      never as production performance. The baseline is the committed Windows record
+      [`evidence/local-exact-document-index-s3/windows-p13-99800da.md`](evidence/local-exact-document-index-s3/windows-p13-99800da.md):
+      per configuration (backend × dimension × production interface `array`, `array-cached`,
+      `array-bound`), the median of the four rotated-round other-index p95 values, and for P9 the
+      median of three runs. For a candidate measured the same way, regression = (candidate median −
+      baseline median) / baseline median; any value above 0.20 is reported to the owner with both
+      tables. The baseline changes only by an explicit owner decision recorded with its date, commit
+      and the superseded values; a regressed candidate never becomes the baseline by default.
+    - **Array-native production workload (formalizes the owner decision of 2026-12-14).** The API,
+      MCP and Streamlit write SQLite indexes through `ArrayTextEmbedder` (`array`; the API behind
+      `CachingTextEmbedder` with workspace binding, `array-cached` and `array-bound`), so those
+      interfaces are the binding production P13 workload. The original `list` workload stays as
+      compatibility and regression evidence, reported separately and never merged; it is not a
+      binding production latency requirement. `production-list` stays a compatibility diagnostic.
+      `embed_texts` stays mandatory, and list functionality, validation, ordering, precision and the
+      historical list results are preserved.
+    - **History.** Every Windows P13 failure measured before this amendment, including the
+      completed 99800da matrix (36 of 56 rounds and 14 of 20 configuration medians above 25 ms),
+      and the two Windows P9 exceedances at 99800da stay recorded as failures against the original
+      contract. No evidence is deleted or rewritten.
 
 **Content integrity (owner clarification, 2026-12-13).** The content digest (section 2) covers
 security-relevant metadata (filename, page metadata, identity and ordering) as well as text and

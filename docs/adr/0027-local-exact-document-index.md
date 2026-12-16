@@ -101,6 +101,25 @@ Clarifications recorded with the approval (details in contract section 15):
 - ADR 0021 stays unchanged until SEC-2 S4 verification and owner review. Its waiver is not
   extended automatically.
 
+## Amendment A1 / A1-M (owner, 2026-12-15)
+
+A prospective change in supported production requirements, recorded in contract section 15,
+decision 11. It is not a retrospective passing result and does not accept S3.
+
+- Linux containers are the only supported production deployment environment; Windows and Linux stay
+  supported development environments. Hosting, hardware and spend remain DEP-1 decisions.
+- Linux is the binding performance platform for P1–P8, P10 and P13, with unchanged thresholds and a
+  controlled four-round rotated run. The shared-runner CI benchmark stays indicative.
+- P9, P11 and P12 stay binding on Windows and Linux. Unexplained individual P9 exceedances block
+  acceptance.
+- Windows stays mandatory for correctness, R1–R10 (including R4), encryption, integrity, isolation,
+  lifecycle, compatibility and security, with no plaintext fallback. Windows performance is
+  published as development-platform evidence under a 20 % regression reporting rule.
+- The array-native interface (API, MCP, Streamlit) is the binding production P13 workload; the
+  original list workload remains compatibility and regression evidence.
+- Earlier Windows P13 failures and P9 exceedances stay recorded as failures against the original
+  contract.
+
 ## Alternatives considered
 
 | Option | Why not chosen |
