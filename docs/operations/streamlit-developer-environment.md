@@ -6,26 +6,46 @@ Streamlit has its own environment, separate from production:
 
 | | Production (`requirements.txt`, `requirements.lock`) | Streamlit developer environment (`requirements-streamlit.txt`, `requirements-streamlit.lock`) |
 |---|---|---|
-| Contains | The API, analytics, retrieval, reporting, MCP, and dev tools | The production set plus Streamlit and the packages only it needs (`altair`, `itsdangerous`, `pyarrow`, `pydeck`, `toml`, `watchdog`) |
-| Pillow | 13.0.0 (patched) | 12.3.0 (Streamlit requires `pillow<13`) |
+| Contains | The API, analytics, retrieval, reporting, MCP, and dev tools | The production set plus Streamlit and the packages only it needs (`altair`, `itsdangerous`, `pyarrow`, `pydeck`, `watchdog`) |
+| Pillow | 13.0.0 (patched) | 13.0.0 (patched); Streamlit 1.68.0 accepts `pillow<14` |
 | Image | `Dockerfile.api` (`conversational-bi/api:local`), which fails its build if Streamlit is importable | `Dockerfile.streamlit` (`conversational-bi/streamlit:local`), `streamlit` Compose profile only |
-| Scanned by the CI `security` job | Yes (`pip-audit --strict`) | No; see below |
+| Scanned by the CI `security` job | Yes (`pip-audit --strict`) | No; audited by hand when the lock changes (below) |
 
-## Known exposure (read before using it)
+## Exposure (read before using it)
 
-**This environment is not vulnerability-free.** Every released Streamlit (1.66.0 and earlier, as of
-2026-10-20) requires `pillow<13`, and Pillow 12.3.0 has nine published advisories fixed only in
-13.0.0: CVE-2026-112395, -112397, -112400, -112403 (critical), -112404, -112895, -112896, -112897,
-and -112899. Upstream support is tracked in streamlit/streamlit#17586 and #17587.
+**Pillow.** Until 2026-12-13 this lock kept Pillow 12.3.0, because Streamlit 1.65.0 required
+`pillow<13`. On 2026-12-11 `pip-audit` reported 42 distinct advisories against 12.3.0, each fixed
+only in 13.0.0 ([#255](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/255)).
+Streamlit 1.68.0 accepts `pillow<14`, and the lock now pins Streamlit 1.68.0 and Pillow 13.0.0, the
+same Pillow as production.
 
-The exposure is in image decoding. Use the environment only:
+**Where Pillow is reached.** Uploaded Excel files: openpyxl opens every image embedded in a
+chartsheet with Pillow, even in the read-only mode pandas uses.
+`tests/test_excel_chartsheet_images.py` reproduces this with a synthetic workbook and fails in any
+environment whose Pillow is older than 13; CI's `streamlit-dev` job runs it in this environment.
+
+**Audit of this lock (2026-12-16, after SEC-2 S5).** `pip-audit --strict` against
+`requirements-streamlit.lock` reports no advisory from the PyPI source: no Pillow or Streamlit
+advisory, and chromadb and orjson ([#243](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/243))
+are no longer in the lock. The OSV source reports one finding, the same as the production lock:
+CVE-2026-118667 in langgraph 1.2.12 (fixed in 1.2.14). The Streamlit charts still serialize through
+the standard-library JSON engine (`src/ui/plotly_charts.py`). Re-run the audit when the lock changes;
+no CI job does it for this lock.
+
+**Use the environment only:**
 
 - for trusted local development, on loopback (the Compose profile binds `127.0.0.1` only);
-- with files you trust, never with images or documents from untrusted sources;
-- never in production, and never installed into the main virtual environment or the API image.
+- with files you trust, never with spreadsheets, images or documents from untrusted sources;
+- never with confidential production data, and never in production. This environment is outside
+  the scanning and hardening production receives, even with Pillow patched;
+- never installed into the main virtual environment or the API image.
 
-When a Streamlit release accepts Pillow 13 or later, regenerate `requirements-streamlit.lock` with it,
-re-run the checks below, and remove this exposure section.
+To audit the lock from a separate virtual environment:
+
+```powershell
+python -m pip install pip-audit
+python -m pip_audit --requirement requirements-streamlit.lock --no-deps --disable-pip --strict
+```
 
 ## Install and run (local)
 
@@ -42,7 +62,7 @@ python -m streamlit run app.py --server.address=127.0.0.1
 Run its UI tests from that environment (in the production environment they are skipped):
 
 ```powershell
-python -m scripts.run_pytest --target tests/test_app.py --target tests/test_chat_panel.py --target tests/test_upload_panel.py --target tests/test_streamlit_chart_serialization.py
+python -m scripts.run_pytest --target tests/test_app.py --target tests/test_chat_panel.py --target tests/test_upload_panel.py --target tests/test_streamlit_chart_serialization.py --target tests/test_excel_chartsheet_images.py
 ```
 
 ## Run (container)

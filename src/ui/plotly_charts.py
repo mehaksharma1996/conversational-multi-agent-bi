@@ -1,6 +1,6 @@
 """Render Plotly charts in Streamlit with the standard-library JSON engine (#243).
 
-Streamlit 1.65 ``st.plotly_chart`` builds the browser payload with
+Streamlit 1.68 ``st.plotly_chart`` builds the browser payload with
 ``plotly.io.to_json(figure, validate=False)``. It passes no JSON engine and has no parameter for
 one, so Plotly uses ``plotly.io.json.config.default_engine``. Plotly's default, ``"auto"``, picks
 orjson whenever it can import it. orjson 3.12.0 had unpatched serializer advisories

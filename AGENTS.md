@@ -63,7 +63,7 @@ document retrieval, anomaly detection, visualization, and report generation.
 
 - `app.py` is the developer-only Streamlit compatibility entry point; React/FastAPI is the primary
   local product under ADR 0011. Streamlit is not in `requirements.lock`: it lives in a separate
-  environment (`requirements-streamlit.lock`, `Dockerfile.streamlit`) with known Pillow advisories;
+  environment (`requirements-streamlit.lock`, `Dockerfile.streamlit`) that CI does not audit;
   see `docs/operations/streamlit-developer-environment.md`. Its UI tests skip without it.
 - `apps/web/` is the React and TypeScript browser client.
 - `apps/api/` is the versioned FastAPI service boundary.
