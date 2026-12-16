@@ -274,17 +274,25 @@ S3_MUTATIONS = [
         "id": "W3",
         "control": "writer silently narrows later batches to the initial dtype",
         "file": IDX,
-        "old": "        elif dtype.itemsize > matrix.itemsize:\n",
-        "new": "        elif False:\n",
-        "tests": [f"{ARR}::test_direct_batch_copy_matches_owned_concatenation"],
+        # Re-anchored with the fused P9 normalisation: each batch is widened to float64 and normalised in place of
+        # the old dtype-promoting copy, so the fault is a later batch narrowed before widening.
+        "old": "        values = np.ascontiguousarray(block, dtype=np.float64)\n",
+        "new": "        values = np.ascontiguousarray(block.astype(np.float16) if start else block, dtype=np.float64)\n",
+        "tests": [
+            f"{ARR}::test_direct_batch_copy_matches_owned_concatenation",
+            f"{ARR}::test_fused_normalisation_is_bitwise_identical_to_normalize_rows",
+        ],
     },
     {
         "id": "W4",
         "control": "writer reverses the columns of each copied batch",
         "file": IDX,
-        "old": "        matrix[start : start + len(batch)] = block\n",
-        "new": "        matrix[start : start + len(batch)] = block[:, ::-1]\n",
-        "tests": [f"{ARR}::test_direct_batch_copy_matches_owned_concatenation"],
+        "old": "        values = np.ascontiguousarray(block, dtype=np.float64)\n",
+        "new": "        values = np.ascontiguousarray(block[:, ::-1], dtype=np.float64)\n",
+        "tests": [
+            f"{ARR}::test_direct_batch_copy_matches_owned_concatenation",
+            f"{ARR}::test_fused_normalisation_is_bitwise_identical_to_normalize_rows",
+        ],
     },
     {
         "id": "W5",
@@ -295,6 +303,17 @@ S3_MUTATIONS = [
         "tests": [
             f"{S3}::test_normalization_matches_previous_bytes",
             f"{S3}::test_normalization_preserves_float64_range_until_the_final_cast",
+        ],
+    },
+    {
+        "id": "W5b",
+        "control": "fused array-path normalization narrows operands before division",
+        "file": IDX,
+        "old": "            values, safe[:, None], dtype=np.float64, out=normalized[start : start + len(batch)]\n",
+        "new": "            values, safe[:, None], dtype=np.float32, out=normalized[start : start + len(batch)]\n",
+        "tests": [
+            f"{ARR}::test_fused_normalisation_is_bitwise_identical_to_normalize_rows",
+            f"{ARR}::test_direct_batch_copy_matches_owned_concatenation",
         ],
     },
     {
