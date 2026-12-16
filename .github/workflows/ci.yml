@@ -85,7 +85,8 @@ jobs:
         # platforms with scripts/document_index_r4_compare.py (contract section 7, R4). The replay
         # re-runs the 1,024-d fixture on identical committed inputs for its two platform rows.
         env:
-          DOCUMENT_INDEX_R4_EXPORT: ${{ github.workspace }}/r4-export
+          # Outside the checkout, so the exports' clean-tree check never sees its own output.
+          DOCUMENT_INDEX_R4_EXPORT: ${{ runner.temp }}/r4-export
         run: >-
           python -m scripts.run_pytest --target tests/test_document_index_r4_export.py
           --target tests/test_document_index_r4_replay.py -q
@@ -94,7 +95,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: r4-distances-${{ matrix.os }}-py${{ matrix.python-version }}
-          path: r4-export/
+          path: ${{ runner.temp }}/r4-export/
           if-no-files-found: ignore
       - name: Offline AI evaluation gate
         # Deterministic and credential-free: scripted model, hashing embedder,
