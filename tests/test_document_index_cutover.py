@@ -562,6 +562,42 @@ def test_an_investigation_over_unusable_documents_is_refused_before_planning(
         assert provider_calls == [], "no planning or specialist provider was built"
 
 
+@pytest.mark.parametrize("status", ["requires_reupload", "unavailable"])
+def test_a_collection_that_turns_unusable_mid_investigation_is_never_searched(
+    status: str,
+) -> None:
+    """Defence in depth behind the intake refusal (SEC-2 S4, reconciled with #267).
+
+    If the bound collection loses its retriever after planning, the document resolver yields no
+    retriever at all rather than wrapping ``None`` for evidence dispatch.
+    """
+    from types import SimpleNamespace
+
+    from apps.api.investigations import _DocumentResolver
+    from packages.investigation.state import InvestigationScope
+
+    scope = InvestigationScope(
+        tenant_id=LOCAL_DEV_TENANT_ID,
+        workspace_id="ws_" + "a" * 32,
+        investigation_id="inv_" + "b" * 32,
+        document_collection_id="docs_" + "c" * 32,
+    )
+    collection = SimpleNamespace(workspace_id=scope.workspace_id, retriever=None, status=status)
+    lookups: list[str] = []
+
+    def get_document_collection(collection_id: str, tenant_id: str) -> Any:
+        lookups.append(collection_id)
+        assert tenant_id == scope.tenant_id
+        return collection
+
+    resolver = _DocumentResolver(SimpleNamespace(get_document_collection=get_document_collection))  # type: ignore[arg-type]
+
+    assert resolver.resolve(scope, 0) is None
+    assert resolver.resolve(scope, 1) is None
+    assert lookups == [scope.document_collection_id] * 2, "authority is re-read every time"
+    assert resolver.is_current()
+
+
 # --- SQL approvals --------------------------------------------------------------------------------
 
 
