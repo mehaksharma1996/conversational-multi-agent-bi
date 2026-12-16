@@ -154,7 +154,9 @@ class _LookupEmbedder:
 #: * ``array``: the same float32 rows through ``embed_array`` (``ArrayTextEmbedder``): the
 #:   production MCP/Streamlit path after the amendment.
 #: * ``array-cached``: ``array`` behind the production ``CachingTextEmbedder`` (the API path).
-INTERFACES = ("list", "production-list", "array", "array-cached")
+#: * ``array-bound``: ``array-cached`` with ``bind_workspace=True``, exactly as
+#:   ``packages/retrieval/service.py`` composes it for the API (amendment A1, 2026-12-15).
+INTERFACES = ("list", "production-list", "array", "array-cached", "array-bound")
 
 
 class _ModelLikeEmbedder:
@@ -185,13 +187,14 @@ def interface_embedder(base: _LookupEmbedder, interface: str) -> Any:
     if interface not in INTERFACES:
         raise ValueError(f"Unknown embedder interface {interface!r}.")
     model = _ModelLikeEmbedder(base.table, array_native=interface != "production-list")
-    if interface == "array-cached":
+    if interface in ("array-cached", "array-bound"):
         return CachingTextEmbedder(
             model,
             EmbeddingVectorCache(),
             tenant_id="bench",
             workspace_id="ws",
             model_identity="bench-lookup",
+            bind_workspace=interface == "array-bound",
         )
     return model
 
@@ -455,8 +458,12 @@ def child_cold(backend: str, path: Path, dim: int, count: int) -> dict:
     }
 
 
-def child_memory(backend: str, dim: int, count: int, workdir: Path) -> dict:
-    chunks, embedder, _ = workload(dim, count)
+def child_memory(
+    backend: str, dim: int, count: int, workdir: Path, interface: str = "list"
+) -> dict:
+    """P9 for one interface. The embedder fixture is built (and kept live) before the baseline."""
+    chunks, base, _ = workload(dim, count)
+    embedder = base if interface == "list" else interface_embedder(base, interface)
     gc.collect()
     inherited = legacy_peak_mb()
     peak_before, _ = memory_mb()
@@ -473,6 +480,7 @@ def child_memory(backend: str, dim: int, count: int, workdir: Path) -> dict:
     shutil.rmtree(directory, ignore_errors=True)
     return {
         "P9_peak_delta_mb": peak - baseline,
+        "interface": interface,
         **_memory_attribution(baseline, peak, peak_before, reset, inherited, legacy),
     }
 
@@ -840,9 +848,11 @@ def p13_matrix(workdir: Path, args: list[str]) -> dict:
         offset = round_ % len(cases)
         for backend, dim, interface in cases[offset:] + cases[:offset]:
             key = f"{backend}/{dim}/{interface}"
+            before = host_sample()
             concurrency = _child(
                 workdir, "concurrency", backend, dim, str(MAX_CHUNKS), seconds, interface
             )
+            concurrency.update(host_before=before, host_after=host_sample())
             results[key]["p13"].append(record(round_, key, "p13", concurrency))
             if with_replace:
                 replaced = _child(workdir, "replace", backend, dim, str(MAX_CHUNKS), interface)
@@ -866,6 +876,74 @@ def p13_matrix(workdir: Path, args: list[str]) -> dict:
                 statistics.median(run["replace_ms"]["p95"] for run in runs["replace"]), 1
             )
     return {"environment": environment(), "rounds": rounds, "summary": summary, "raw": results}
+
+
+def host_sample() -> dict[str, object]:
+    """Contention evidence around a child: load averages and, on Linux, ``/proc/stat`` CPU ticks.
+
+    The ticks are ``user nice system idle iowait irq softirq steal guest guest_nice``; the change
+    across a child shows how busy the host was and how much CPU the hypervisor took (steal).
+    """
+    sample: dict[str, object] = {"time": time.time()}
+    if hasattr(os, "getloadavg"):
+        sample["loadavg"] = [round(value, 2) for value in os.getloadavg()]
+    try:
+        first = Path("/proc/stat").read_text(encoding="ascii").splitlines()[0].split()
+    except OSError:
+        return sample
+    sample["cpu_ticks"] = [int(value) for value in first[1:]]
+    return sample
+
+
+def p9_matrix(workdir: Path, args: list[str]) -> dict:
+    """P9 per interface, in rotated rounds, with the native positive controls (never a gate).
+
+    ``p9-matrix ROUNDS DIMS BACKENDS INTERFACES``, e.g.
+    ``p9-matrix 3 384,1024 sqlite,sqlite-keyed list,array,array-cached,array-bound``. Every run is
+    a fresh child appended to ``WORKDIR/p9-matrix.jsonl``. Every individual run is compared with the
+    limit (amendment A1-M): a passing median does not hide an exceedance.
+    """
+    rounds = int(args[0])
+    dims, backends, interfaces = (value.split(",") for value in args[1:4])
+    log = workdir / "p9-matrix.jsonl"
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    cases = [(b, d, i) for d in dims for b in backends for i in interfaces]
+    results: dict[str, list[dict]] = {f"{b}/{d}/{i}": [] for b, d, i in cases}
+    for round_ in range(rounds):
+        offset = round_ % len(cases)
+        for backend, dim, interface in cases[offset:] + cases[:offset]:
+            key = f"{backend}/{dim}/{interface}"
+            before = host_sample()
+            run = _child(workdir, "memory", backend, dim, str(MAX_CHUNKS), interface)
+            run.update(host_before=before, host_after=host_sample())
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps({"run": run_id, "round": round_, "case": key, **run}) + "\n"
+                )
+            results[key].append(run)
+    controls = {kind: _child(workdir, "memory-control", kind, "64") for kind in CONTROL_KINDS}
+    for control in controls.values():
+        # 64 MiB allocated after the baseline must show up (within allocator slack) in the peak.
+        control["detected"] = 51.2 <= control["peak_delta_mb"] <= 192 and control["touched"] > 0
+    summary = {}
+    for key, runs in results.items():
+        limit = CHROMA_S0_PEAK_MB[int(key.split("/")[1])]
+        peaks = [round(run["P9_peak_delta_mb"], 3) for run in runs]
+        summary[key] = {
+            "peaks_mb": peaks,
+            "median_mb": round(statistics.median(peaks), 3),
+            "limit_mb": limit,
+            "exceedances": sum(peak > limit for peak in peaks),
+            "peak_source": runs[0]["peak_source"],
+            "peak_reset_at_baseline": all(run["peak_reset_at_baseline"] for run in runs),
+        }
+    return {
+        "environment": environment(),
+        "rounds": rounds,
+        "summary": summary,
+        "controls": controls,
+        "raw": results,
+    }
 
 
 def _row(check: str, case: str, value: object, threshold: str, passed: bool) -> dict:
@@ -1038,7 +1116,9 @@ def _main(argv: list[str]) -> int:
     if mode == "cold":
         output = child_cold(args[0], Path(args[1]), int(args[2]), int(args[3]))
     elif mode == "memory":
-        output = child_memory(args[0], int(args[1]), int(args[2]), root)
+        output = child_memory(
+            args[0], int(args[1]), int(args[2]), root, args[3] if len(args) > 3 else "list"
+        )
     elif mode == "many":
         output = child_many(int(args[0]), int(args[1]), int(args[2]), root)
     elif mode == "concurrency":
@@ -1052,6 +1132,8 @@ def _main(argv: list[str]) -> int:
         output = child_replace(args[0], int(args[1]), int(args[2]), args[3], root)
     elif mode == "p13-matrix":
         output = p13_matrix(root, args)
+    elif mode == "p9-matrix":
+        output = p9_matrix(root, args)
     else:
         raise SystemExit(f"Unknown mode {mode!r}.")
     print(json.dumps(output))
