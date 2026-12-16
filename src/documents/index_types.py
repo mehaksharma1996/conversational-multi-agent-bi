@@ -28,6 +28,14 @@ INDEX_FAILURE_CATEGORIES: Final = frozenset(
 )
 
 
+#: The one user-facing sentence for a legacy (Chroma-built) index, owner-approved 2026-12-12
+#: (contract section 11). Every surface shows exactly this text.
+LEGACY_INDEX_MESSAGE: Final = (
+    "These documents were indexed by a retired search backend. "
+    "Upload the PDFs again to search them."
+)
+
+
 @dataclass(frozen=True)
 class RetrievedChunk:
     text: str

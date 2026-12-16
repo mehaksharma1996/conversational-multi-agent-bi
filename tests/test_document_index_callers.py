@@ -194,8 +194,13 @@ def test_api_refuses_a_wrong_key_for_an_existing_index_without_disclosure() -> N
     deployment.settings = replace(deployment.settings, sqlite_encryption_key=other)
     with TestClient(deployment.app()) as client:
         restored = client.get(f"/api/v1/document-collections/{collection['id']}")
-        # The collection cannot be recovered with the wrong key: it is withheld, never served.
-        assert restored.status_code == 404
+        # The collection cannot be recovered with the wrong key. Since SEC-2 S4 its record is kept
+        # and marked unavailable, never silently dropped, and the index is still never served.
+        assert restored.status_code == 200
+        assert restored.json()["status"] == "unavailable"
+        repository = client.app.state.repository  # type: ignore[attr-defined]
+        record = repository.get_document_collection(collection["id"], LOCAL_DEV_TENANT_ID)
+        assert record.retriever is None and record.failure == "index_key_mismatch"
     assert hashlib.sha256(index_files[0].read_bytes()).hexdigest() == before
     recorded = deployment.recorded_text()
     assert KEY.hex() not in recorded and other.hex() not in recorded

@@ -136,6 +136,8 @@ ErrorCode = Literal[
     "investigation_not_pending",
     "decision_refused",
     "sql_wave_not_pending",
+    "legacy_index_requires_reupload",
+    "document_index_unavailable",
 ]
 
 
@@ -265,8 +267,8 @@ class _DocumentResolver:
         collection = self._repository.get_document_collection(
             scope.document_collection_id, scope.tenant_id
         )
-        if collection.workspace_id != scope.workspace_id:
-            return None
+        if collection.workspace_id != scope.workspace_id or collection.retriever is None:
+            return None  # an unusable index is never searched (SEC-2 S4)
         return collection.retriever
 
 
@@ -439,6 +441,16 @@ class InvestigationRuntime:
         message = self._repository.get_message(message_id, tenant_id)
         if message.conversation_id != conversation.id or not source_is_proposal(message):
             raise InvestigationRequestError("source_message_invalid", 422)
+        if conversation.document_collection_id is not None:
+            # SEC-2 S4: documents that cannot answer stop the request before any planning model
+            # or specialist runs, with the same codes as a question.
+            documents = self._repository.get_document_collection(
+                conversation.document_collection_id, tenant_id
+            )
+            if documents.status == "requires_reupload":
+                raise InvestigationRequestError("legacy_index_requires_reupload", 409)
+            if documents.status != "ready":
+                raise InvestigationRequestError("document_index_unavailable", 409)
         with self._lock:
             try:
                 existing = self._records.replay(

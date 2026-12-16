@@ -277,7 +277,7 @@ def document_collection_response(
     return DocumentCollectionResponse(
         id=record.id,
         workspace_id=record.workspace_id,
-        status="ready",
+        status=record.status,
         document_count=len(record.filenames),
         page_count=record.page_count,
         chunk_count=record.chunk_count,

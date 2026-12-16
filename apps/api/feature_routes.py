@@ -57,7 +57,11 @@ from apps.api.models import (
 from apps.api.observability import ApiObservability
 from apps.api.pagination import decode_cursor, encode_cursor
 from apps.api.rate_limit import InMemoryRateLimiter, enforce_rate_limit
-from apps.api.repository import LocalResourceRepository, WorkspaceRecord
+from apps.api.repository import (
+    DocumentCollectionRecord,
+    LocalResourceRepository,
+    WorkspaceRecord,
+)
 from apps.api.serializers import (
     conversation_response,
     document_collection_response,
@@ -76,7 +80,7 @@ from src.agents.report_agent import report_to_markdown
 from src.agents.sql_agent import SQLAgentError
 from src.documents.embedding import EmbeddingError
 from src.documents.index_selection import index_directory
-from src.documents.index_types import DocumentIndexError
+from src.documents.index_types import LEGACY_INDEX_MESSAGE, DocumentIndexError
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.ingestion.pdf_loader import PDFLoadError
 from src.llm.base import LLMClient, LLMConfigurationError, LLMGenerationError
@@ -310,6 +314,25 @@ def _consent_response(
             else None
         ),
     )
+
+
+UNAVAILABLE_INDEX_MESSAGE = (
+    "The workspace's document index cannot be used. Delete the documents and upload them again."
+)
+
+
+def _require_searchable_documents(documents: DocumentCollectionRecord | None) -> None:
+    """Refuse before any model or specialist runs when the collection cannot answer (SEC-2 S4).
+
+    A legacy collection gets the contract's code and sentence (section 11). One that failed closed
+    after a restart gets the existing ``document_index_unavailable`` code. Neither reveals a path,
+    a category or the recorded backend.
+    """
+    if documents is None or documents.status == "ready":
+        return
+    if documents.status == "requires_reupload":
+        raise ResourceConflictError("legacy_index_requires_reupload", LEGACY_INDEX_MESSAGE)
+    raise ResourceConflictError("document_index_unavailable", UNAVAILABLE_INDEX_MESSAGE)
 
 
 def _require_question_consent(workspace: WorkspaceRecord, settings: Settings) -> None:
@@ -675,6 +698,7 @@ def create_message(
         if conversation.document_collection_id is not None
         else None
     )
+    _require_searchable_documents(documents)
     if dataset is not None and dataset.stored_table is None:
         raise ResourceConflictError(
             "schema_mapping_not_confirmed",
@@ -838,6 +862,7 @@ def decide_sql_approval(
         if conversation.document_collection_id is not None
         else None
     )
+    _require_searchable_documents(documents)
     orchestrator = QuestionOrchestrator(
         llm_client=llm_client,
         stored_table=dataset.stored_table if dataset is not None else None,
