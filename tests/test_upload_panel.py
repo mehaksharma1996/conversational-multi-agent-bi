@@ -15,13 +15,13 @@ pytest.importorskip("streamlit")
 
 from config.settings import Settings  # noqa: E402
 from src.documents.index_types import LEGACY_INDEX_MESSAGE  # noqa: E402
+from src.memory.session_keys import DOCUMENT_ERROR, DOCUMENT_RETRIEVER  # noqa: E402
 from src.ui import upload_panel  # noqa: E402
 from src.ui.upload_panel import (  # noqa: E402
     _legacy_index_notice,
     _remove_session_storage,
     _remove_table_storage,
 )
-from src.memory.session_keys import DOCUMENT_ERROR, DOCUMENT_RETRIEVER  # noqa: E402
 from tests.test_utils import isolated_directory_path  # noqa: E402
 
 
@@ -187,7 +187,9 @@ def test_a_wrong_key_session_index_fails_closed_without_the_legacy_text_or_a_dis
         lambda **kwargs: SimpleNamespace(pages=[page], filename=kwargs["filename"]),
     )
     monkeypatch.setattr(
-        upload_panel, "chunk_document_pages", lambda *a, **k: chunks_for([[0.0, 0.0, 1.0]], embedder)
+        upload_panel,
+        "chunk_document_pages",
+        lambda *a, **k: chunks_for([[0.0, 0.0, 1.0]], embedder),
     )
     monkeypatch.setattr(upload_panel, "_get_embedder", lambda name: embedder)
 
@@ -201,4 +203,3 @@ def test_a_wrong_key_session_index_fails_closed_without_the_legacy_text_or_a_dis
         assert secret not in error
     assert DOCUMENT_RETRIEVER not in fake_st.session_state
     assert path.read_bytes() == before
-
