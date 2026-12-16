@@ -23,6 +23,7 @@ Start with [array-interface-2026-12-14.md](array-interface-2026-12-14.md).
 | [linux-controlled-3aa9b6a-bf20709.md](linux-controlled-3aa9b6a-bf20709.md) | Controlled Linux acceptance runs (amendment A1) at `3aa9b6a` and `bf20709`: P13 four rounds, P9 array paths, P1–P12 |
 | [r4-bf20709.md](r4-bf20709.md), `r4-compare-bf20709-*.json` | R4 Windows/Linux distance comparison at `bf20709` (exported per platform, compared directly) |
 | [windows-p9-fused.md](windows-p9-fused.md) | Windows P9 after the fused array-path normalisation (A1-M remedy): 48 runs, zero exceedances, 1,024-d cached/bound about 86 MiB |
+| [windows-p13-p9-candidate.md](windows-p13-p9-candidate.md) | Windows P13 on the fused-normalisation candidate against the `99800da` baseline (A1 20 % rule): no regression |
 | `p13-matrix-windows-ddbe3d0.json` | Raw controlled Windows P13 matrix (4 rotated rounds, list and array, plaintext and keyed, 384 and 1,024) |
 | `p13-matrix-windows-49a0c49.json` | Raw controlled Windows P13 matrix after the cache change: list, array and array cached, 4 rounds |
 | [`mutate_cache.py`](mutate_cache.py) | Embedding-cache negative controls C1-C8 (8 of 8 killed) |
