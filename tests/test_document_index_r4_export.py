@@ -80,6 +80,24 @@ def _fixtures() -> Iterator[tuple[str, str, np.ndarray, dict[str, np.ndarray], i
     yield "r1-1024-streamed", recipe, stored, queries, 40
 
 
+def _input_hashes(stored: np.ndarray, queries: dict[str, np.ndarray]) -> dict[str, Any]:
+    """Short per-row and per-query hashes, so a platform difference in generated inputs is located.
+
+    NumPy's normal sampler uses the platform's ``log`` and ``exp`` in rare tail cases, so the same
+    seed can produce last-bit differences between operating systems. R4 compares only identical
+    inputs; any differing row or query is reported, never silently compared.
+    """
+
+    def short(vector: np.ndarray) -> str:
+        data = np.ascontiguousarray(vector, dtype="<f8").tobytes()
+        return hashlib.sha256(data).hexdigest()[:16]
+
+    return {
+        "rows": [short(row) for row in stored],
+        "queries": {name: short(vector) for name, vector in sorted(queries.items())},
+    }
+
+
 def _identity(stored: np.ndarray, queries: dict[str, np.ndarray]) -> str:
     digest = hashlib.sha256(np.ascontiguousarray(stored, dtype="<f8").tobytes())
     for name in sorted(queries):
@@ -163,6 +181,7 @@ def test_r4_export_of_frozen_r1_fixtures(tmp_path: Path) -> None:
                 "fixture": name,
                 "recipe": recipe,
                 "identity_sha256": _identity(stored, queries),
+                "input_hashes": _input_hashes(stored, queries),
                 "top_k": top_k,
                 "backends": {
                     backend: _rows(tmp_path, name, backend, stored, queries, top_k)
@@ -238,6 +257,28 @@ def test_r4_compare_passes_within_2tau_and_detects_drift() -> None:
 
     far_member = [_row("q", "a", 0.25, 0.25), _row("q", "c", 0.9, 0.9)]
     assert compare(_export(base), _export(far_member))["r4"] == "fail"
+
+
+def test_r4_compare_excludes_and_reports_differing_generated_inputs() -> None:
+    from scripts.document_index_r4_compare import compare
+
+    rows = [_row("q", "c-id-0", 0.25, 0.25), _row("q", "c-id-1", 0.5, 0.5)]
+    a, b = _export(rows, identity="x"), _export(rows, identity="y")
+    a["fixtures"][0]["input_hashes"] = {"rows": ["r0", "r1"], "queries": {"q": "h"}}
+    b["fixtures"][0]["input_hashes"] = {"rows": ["r0", "R1"], "queries": {"q": "h"}}
+    result = compare(a, b)
+    assert result["r4"] == "pass_on_identical_inputs"
+    assert result["inputs_differing"] == {"f": {"rows": 1, "queries": 0}}
+    assert result["distances_compared"] == 1 and result["results_skipped_for_differing_inputs"] == 2
+
+    drifted = [_row("q", "c-id-0", 0.25 + 3 * TAU, 0.25 + 3 * TAU), _row("q", "c-id-1", 0.5, 0.5)]
+    b = _export(drifted, identity="y")
+    b["fixtures"][0]["input_hashes"] = {"rows": ["r0", "R1"], "queries": {"q": "h"}}
+    assert compare(a, b)["r4"] == "fail"  # identical row 0 still judged strictly
+
+    b["fixtures"][0]["input_hashes"] = {"rows": ["r0", "r1"], "queries": {"q": "H"}}
+    result = compare(a, _export(rows, identity="y") | {"fixtures": b["fixtures"]})
+    assert result["distances_compared"] == 0 and result["r4"] == "fail"  # nothing comparable
 
 
 @pytest.mark.parametrize("backend", sorted(BACKENDS))
