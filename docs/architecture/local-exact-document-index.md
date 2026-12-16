@@ -927,7 +927,12 @@ Detection reads names and file existence only. It never imports chromadb or read
     response names no path, key, failure category or recorded backend.
   - The OpenAPI compatibility check classifies the change as additive (a response enum widened
     from `ready`). A client that handles the status exhaustively can still break on a value it does
-    not know, so every client must treat any value other than `ready` as not searchable.
+    not know, so every client must treat any value other than `ready` as not searchable. The
+    first-party consumers were checked on 2026-12-16: the web documents stage, overview card,
+    workbench label, demo guide and SQL-approval error path treat only `ready` as indexed and show
+    the server's message for either refusal (regression tests include an unknown future value).
+    Streamlit and MCP do not read the API status; the Python API clients (`api_isolation_eval`,
+    `live_demo`) do not branch on it.
 - **Web UI.** The documents stage shows that message on the collection with the existing upload
   control. No new screen.
 - **Streamlit.** If a legacy `vectorstore/` directory exists, it shows the same message and does not

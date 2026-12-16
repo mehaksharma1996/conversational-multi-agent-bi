@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -19,6 +21,7 @@ from src.ui.upload_panel import (  # noqa: E402
     _remove_session_storage,
     _remove_table_storage,
 )
+from src.memory.session_keys import DOCUMENT_ERROR, DOCUMENT_RETRIEVER  # noqa: E402
 from tests.test_utils import isolated_directory_path  # noqa: E402
 
 
@@ -144,3 +147,58 @@ def test_the_legacy_notice_clears_once_a_sqlite_index_exists_or_chroma_is_select
 def test_a_session_without_a_legacy_index_shows_no_notice() -> None:
     settings = _settings_for(isolated_directory_path("legacy_session_none"), "a" * 32, "c" * 32)
     assert _legacy_index_notice(settings) is None
+
+
+def test_a_wrong_key_session_index_fails_closed_without_the_legacy_text_or_a_disclosure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unavailable sqlite index is never reported as legacy, overwritten or disclosed (S4)."""
+    from src.documents.sqlite_index import VectorCache
+    from tests.document_index_support import LookupEmbedder, chunks_for, open_store
+
+    right, wrong = bytes(range(32)), bytes(range(1, 33))
+    settings = replace(
+        _settings_for(isolated_directory_path("wrong_key_session"), "a" * 32, "c" * 32),
+        sqlite_encryption_key=wrong,
+    )
+    path = _require_session_dir(settings) / "docindex" / "index.sqlite3"
+    path.parent.mkdir(parents=True)
+    embedder = LookupEmbedder()
+    store = open_store(
+        path,
+        embedder,
+        cache=VectorCache(64),
+        scope=f"streamlit/{settings.session_id}",
+        key=right,
+        model=settings.embedding_model,
+    )
+    store.replace_chunks(chunks_for([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], embedder))
+    store.close()
+    before = path.read_bytes()
+
+    shown: list[str] = []
+    fake_st: Any = SimpleNamespace(session_state={}, error=shown.append)
+    monkeypatch.setattr(upload_panel, "st", fake_st)
+    page = SimpleNamespace(text="text", page_number=1)
+    monkeypatch.setattr(upload_panel, "count_pdf_pages", lambda **_: 1)
+    monkeypatch.setattr(
+        upload_panel,
+        "load_pdf_file",
+        lambda **kwargs: SimpleNamespace(pages=[page], filename=kwargs["filename"]),
+    )
+    monkeypatch.setattr(
+        upload_panel, "chunk_document_pages", lambda *a, **k: chunks_for([[0.0, 0.0, 1.0]], embedder)
+    )
+    monkeypatch.setattr(upload_panel, "_get_embedder", lambda name: embedder)
+
+    upload_panel._handle_pdf_uploads([("new.pdf", b"%PDF-1.4")], settings, (("new.pdf", "x"),))
+
+    error = fake_st.session_state[DOCUMENT_ERROR]
+    assert error.startswith("Could not index PDF document(s). Reference: ")
+    assert shown == [error]
+    assert LEGACY_INDEX_MESSAGE not in error
+    for secret in (str(path), str(settings.session_dir), right.hex(), wrong.hex(), "sqlite"):
+        assert secret not in error
+    assert DOCUMENT_RETRIEVER not in fake_st.session_state
+    assert path.read_bytes() == before
+

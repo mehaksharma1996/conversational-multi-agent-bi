@@ -49,13 +49,14 @@ export function WorkspaceOverview({
     {
       section: "documents",
       label: "Documents",
+      // "Indexed" only for a ready collection: an unknown status is never shown as searchable.
       status: !documents
         ? "Not added"
-        : documents.status === "requires_reupload"
-          ? "Upload again"
-          : documents.status === "unavailable"
-            ? "Unavailable"
-            : "Indexed",
+        : documents.status === "ready"
+          ? "Indexed"
+          : documents.status === "requires_reupload"
+            ? "Upload again"
+            : "Unavailable",
       detail: !documents
         ? "Index text-based PDFs for cited answers."
         : documents.status === "ready"
