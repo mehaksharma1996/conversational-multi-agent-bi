@@ -131,7 +131,10 @@ def _rows(
     try:
         for query_name, vector in queries.items():
             embedder.vectors[query_name] = vector
-            result = [(c.metadata["_id"], c.distance) for c in store.query(query_name, top_k=top_k)]
+            result: list[tuple[str, float]] = []
+            for chunk in store.query(query_name, top_k=top_k):
+                assert chunk.distance is not None
+                result.append((str(chunk.metadata["_id"]), chunk.distance))
             ref = reference(stored, vector, ids)
             check_r1(result, ref, top_k)
             ref_distance = dict(ref)
