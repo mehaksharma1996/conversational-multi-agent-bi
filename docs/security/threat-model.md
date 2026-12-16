@@ -52,7 +52,7 @@ operator-configured:
 | OIDC JWKS and discovery | URL comes from server settings only; response size is bounded (`MAX_JWKS_BYTES`); timeout configured |
 | Model providers | Endpoints fixed by provider; an Ollama endpoint must be loopback or listed in `OLLAMA_TRUSTED_HOSTS`, otherwise it counts as hosted and is withheld in local-only mode |
 | MCP server | stdio only; no network listener |
-| Document vector store (Chroma) | Always the embedded `PersistentClient`. Its settings are built from constructor arguments only, so `CHROMA_API_IMPL`, `CHROMA_SERVER_HOST`, `CHROMA_OTEL_COLLECTION_ENDPOINT`, component import paths, and every other Chroma setting in the environment, `.env`, or secrets files are ignored. Telemetry is off. The settings are checked before any client is built (Chroma's constructor already calls the selected API), and the built client is checked again as embedded and persistent; either check fails closed. `tests/test_chroma_local_only.py` sets adversarial values through the environment, `.env`, and a secrets directory with the network blocked. The HTTP client would also parse server replies with orjson (#243) |
+| Legacy Chroma directories (`vectorstore/`) | chromadb was removed in SEC-2 S5, so no Chroma client, HTTP client or settings path exists. A legacy directory is detected by name only and never opened (`tests/test_document_index_cutover.py` refuses any SQLite open under a `vectorstore` path). It stays unencrypted under ADR 0021 until re-upload, deletion or expiry. `DOCUMENT_INDEX_BACKEND=chroma`, `CHROMA_PERSIST_DIR`, `MCP_VECTORSTORE_DIR` and `MCP_COLLECTION_NAME` stop startup |
 | LangSmith/LangChain tracing | Not supported. The runtime entry points (API factory, Streamlit `app.py` before configuration or framework imports, MCP) and both graph builders (`QuestionOrchestrator`, `InvestigationGraphBuilder.compile`) call `config/tracing_guard.py`. Every other runner that executes a graph (evaluations, live demo, e2e runners, OpenAPI generation) reaches one of those builders or `create_app` first; benchmark, judge, maintenance, audit, backup, migration, and tooling scripts load no tracing-capable library ([entry-point audit](../operations/offline-tooling.md#external-tracing-and-entry-points)). It refuses tracing, exporter, and remote-destination variables by name, never echoing values, then calls `langsmith.configure(enabled=False)` and verifies that tracing reports disabled. A tracer would otherwise send questions, SQL, result rows, documents, and graph state off the host. **Limit (trust boundary):** the guard is a process setting, not a sandbox. In-process code can still override it through supported LangSmith/LangChain APIs: `tracing_context(enabled=True)`, `tracing_v2_enabled()`, a parent run tree (`@traceable`, `trace()`, distributed-trace headers), a `LangChainTracer` callback, a later `langsmith.configure(enabled=True)`, or direct `Client`/`RunTree` posts. First-party code uses none of them (`tests/test_tracing_guard.py` forbids the imports), and no installed integration calls them unless a run is already being traced. Universal prevention against code running in the same process is not claimed |
 
 **Gap / rule for future work:** any connector that takes a URL, host, or connection string from a user
@@ -67,16 +67,15 @@ resolution, bound size and time, and ship with SSRF tests before it merges.
 | Compromised base image or build tool | Base images pinned by digest and updated by reviewed pull requests; images scanned and SBOMs published ([image-scanning.md](image-scanning.md)); the scan action is SHA-pinned | Unfixed vulnerabilities do not gate; other first-party Actions use version tags |
 | Secrets in the repository or image | gitleaks in CI; `.dockerignore`; compose never writes secrets; a test forbids secret-like build args | Secrets in a developer's environment are out of scope |
 
-**Open dependency advisory (interim hardening only).** The transitive `orjson` 3.12.0 is affected by
-PYSEC-2026-4403 to PYSEC-2026-4406, with no patched release yet. The API serializes charts with
-Plotly's standard-library `json` engine, so uploaded labels and values no longer reach `orjson.dumps`
-on that path (`tests/test_chart_json_engine.py`). Kaleido 1.5.2 no longer uses orjson for PDF report
-chart images (`tests/test_report_chart_serialization.py`). The developer-only Streamlit UI renders
-charts through `src/ui/plotly_charts.py`, which switches Plotly to the standard-library engine for
-each `st.plotly_chart` call, because Streamlit offers no per-call engine option
-(`tests/test_streamlit_chart_serialization.py`). chromadb still requires orjson, so the installed
-package stays vulnerable and `pip-audit` stays red until a patched `orjson` is locked or chromadb
-is replaced; no exception is taken.
+**orjson advisory (removed, SEC-2 S5).** `orjson` 3.12.0 is affected by PYSEC-2026-4403 to
+PYSEC-2026-4406, with no patched release. chromadb was its last requirer; SEC-2 S5 removed both,
+and neither lock contains them. No exception was taken. The chart paths still request Plotly's
+standard-library `json` engine, so a future transitive orjson would not be selected silently: the
+API in `apps/api/serializers.py` and the developer-only Streamlit UI in `src/ui/plotly_charts.py`
+(Streamlit offers no per-call engine option). Kaleido 1.5.2 does not use orjson for PDF report
+chart images. `tests/test_chart_json_engine.py`, `tests/test_report_chart_serialization.py` and
+`tests/test_streamlit_chart_serialization.py` check the requested engine with orjson unimportable,
+and `tests/test_runtime_configuration.py` fails if chromadb or orjson is installed.
 
 ## 6. Provider failure and misbehaviour
 

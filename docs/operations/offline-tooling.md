@@ -1,13 +1,14 @@
 # Dotenv-isolated offline tooling
 
-Offline Python tools that import the application or ChromaDB run their sensitive imports in a
+Offline Python tools that import the application run their sensitive imports in a
 child process whose working directory is a newly created empty temporary directory. The launcher
 sets `PYTHON_DOTENV_DISABLED=1`, prepends the repository root to `PYTHONPATH`, preserves other
 explicit environment variables, and passes commands as argument lists with `shell=False`.
 
-This two-part boundary is necessary because the application's explicit runtime dotenv loader honors
-`PYTHON_DOTENV_DISABLED`, while ChromaDB 1.5.x uses Pydantic Settings to look for `.env` relative to
-the current working directory and does not honor that flag.
+The boundary has two parts because the application's explicit runtime dotenv loader honors
+`PYTHON_DOTENV_DISABLED`, while a dependency may look for `.env` relative to the current working
+directory and ignore that flag. ChromaDB 1.5.x did so through Pydantic Settings; it was removed,
+with pydantic-settings, in SEC-2 S5. The empty working directory stays as defence in depth.
 
 Use these protected entry points:
 
@@ -24,7 +25,7 @@ python -m scripts.check_all
 
 `scripts.check_all` runs its pytest and deterministic-evaluation children through the same
 boundary. OpenAPI generation, evaluations, benchmarks, investigation tracing, and the workflow-baseline CLI re-exec
-themselves before importing application or ChromaDB modules. Relative input and output paths on
+themselves before importing application modules. Relative input and output paths on
 those CLIs are resolved against the directory from which the command was invoked.
 
 An arbitrary `python -m pytest` command is **not** globally protected. Use
@@ -40,15 +41,12 @@ constructing application state, without overriding existing process environment 
 `uvicorn --factory apps.api.runtime:create_runtime_app` or import `create_app` for dependency-injected
 construction.
 
-ChromaDB 1.5.9 still constructs a global Pydantic Settings object during its initial package import.
-Lazy repository imports prevent unnecessary reads. The client's own settings read no environment,
-dotenv, or secrets source at all (`src/documents/vector_store.py`), but that cannot disable the
-third-party package-global access. Arbitrary direct ChromaDB
-imports from a directory containing `.env` are outside the protected contract.
+ChromaDB 1.5.9 constructed a global Pydantic Settings object, which read `.env`, during its package
+import. SEC-2 S5 removed chromadb and pydantic-settings; `tests/test_runtime_configuration.py`
+fails if chromadb is installed again.
 
 The boundary never opens, copies, renames, or deletes the repository's `.env`. Regression tests
-install a pre-import audit hook that rejects any attempted open of a file named `.env`, including
-the independent ChromaDB/Pydantic path.
+install a pre-import audit hook that rejects any attempted open of a file named `.env`.
 
 ## External tracing and entry points
 

@@ -5,6 +5,10 @@ These files are the scripts and raw results behind section 9 of the
 figures can be checked and the methodology repeated. They are **not product code**. Nothing imports
 them, CI does not run them, and they are not the SEC-2 S1 implementation.
 
+**After SEC-2 S5.** `bench.py` and `proto.py` import `src.documents.vector_store`, which S5 deleted
+with chromadb. Rerun them from a checkout before S5 (for example `37ef209`) with that checkout's
+lock. The recorded results are unchanged.
+
 - **Code measured:** `ChromaDocumentStore` and `DocumentRetriever` from `main` at `3a44269`.
 - **Date:** 2026-12-11.
 - **Machine:** Windows 11, AMD64 Family 25 Model 80, 12 logical CPUs.

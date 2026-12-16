@@ -1435,6 +1435,20 @@ on top: allow about one review day per slice.
   result is earned.
 - **Effort:** 1–1.5 days (was 0.5–1; the rebases and the demonstrations).
 - **Rollback:** before merge, drop the slice; after merge, section 11 (rollback consequences).
+- **Implementation record (2026-12-16, local, not yet pushed or merged):**
+  - Removed: `src/documents/vector_store.py`, #248's H1 test, the `chroma` backend value and the
+    `chroma_persist_dir`, `vectorstore_dir` and `collection_name` settings. `chroma`,
+    `CHROMA_PERSIST_DIR`, `MCP_VECTORSTORE_DIR` and `MCP_COLLECTION_NAME` fail closed with a
+    message naming the replacement.
+  - Kept: legacy detection by name only, the exact re-upload message, the three statuses, H3, and
+    the historical S0 to S3 evidence (whose scripts need a checkout before S5).
+  - Locks: exactly 25 pins leave each lock (chromadb, orjson and 23 others that only chromadb
+    required); no other pin changed. The four chromadb `--ignore-vuln` entries are removed with no
+    replacement.
+  - Legacy plaintext Chroma directories are not migrated, encrypted or deleted by S5; they leave
+    through re-upload, deletion or expiry (ADR 0021). Removing the backend prevents new plaintext
+    Chroma writes; it does not encrypt historical data.
+  - Verification results are in the S5 checkpoint and the integration pull request.
 
 **Total:** about 9–12 engineering days plus review (was 7–9.5; 6–8 before S0). The increase is
 the vector cache and retirement design, the exception classification, the startup key check, the

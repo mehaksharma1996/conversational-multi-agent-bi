@@ -16,7 +16,7 @@ compatibility surface. The two surfaces do not share an active workspace.
 What carries over: source files the user retained, exported reports/results, configuration supplied
 through environment variables, the model cache, and the content-free audit chain. What does not:
 workspace IDs, uploads, profiles, confirmed mappings, analyses, chat history, consent, reports,
-exports, SQLite tables, or Chroma indexes. Workspaces in the React/Compose product keep their own
+exports, SQLite tables, or document indexes. Workspaces in the React/Compose product keep their own
 durable records (ADR 0022), but nothing is shared with Streamlit.
 
 ## Run both surfaces side by side
@@ -92,7 +92,8 @@ request ID, browser console/CSP evidence, and the smallest reproducible input pe
 > longer available.
 
 MCP operators using an existing Chroma-backed document index must recreate the index from their
-source documents. The previous Chroma index cannot be opened by the replacement backend.
+source documents and set `MCP_DOCUMENT_INDEX_PATH`. The previous Chroma index cannot be opened by
+the replacement backend, and `MCP_VECTORSTORE_DIR` and `MCP_COLLECTION_NAME` stop startup.
 
 **What happens to an existing workspace.**
 
@@ -109,11 +110,12 @@ source documents. The previous Chroma index cannot be opened by the replacement 
   (owner decision, 2026-12-16). The OpenAPI change is additive, but a client that switches on the
   status exhaustively must treat any value other than `ready` as not searchable.
 
-**Rollback (until SEC-2 S5 removes Chroma).** Set `DOCUMENT_INDEX_BACKEND=chroma` and restart: Chroma
-collections open again from their retained `vectorstore/` directories. Each collection records the
-backend that built it, so collections indexed under `sqlite` keep opening from `docindex/`; new
-uploads use Chroma until the variable is set back. Rollback is an operator recovery for a defect,
-not a route for users to recover documents.
+**No Chroma rollback after SEC-2 S5.** The Chroma backend and chromadb were removed.
+`DOCUMENT_INDEX_BACKEND=chroma` and `CHROMA_PERSIST_DIR` stop startup with a message naming the
+replacement. Legacy `vectorstore/` directories are still kept and never opened or silently deleted;
+they leave only through a successful re-upload, collection or workspace deletion, or expiry. The
+only route back to Chroma is redeploying a release before SEC-2 S5, which brings back chromadb,
+orjson and their advisories; it is not supported for production.
 
 ## pgvector document index: apply, verify, and roll back
 

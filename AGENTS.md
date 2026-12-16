@@ -73,7 +73,8 @@ document retrieval, anomaly detection, visualization, and report generation.
 - `src/profiling/` handles schema mapping, profiling, and capability detection.
 - `src/analytics/` provides deterministic analytics and anomaly detection.
 - `src/storage/` stores tabular data in SQLite and executes validated queries.
-- `src/documents/` handles chunking, embeddings, ChromaDB storage, and retrieval.
+- `src/documents/` handles chunking, embeddings, the local exact SQLite document index (optional
+  pgvector), and retrieval.
 - `src/agents/` contains the SQL, RAG, and reporting workflows.
 - `src/orchestration/` routes questions through SQL, document RAG, memory, or fallback paths with LangGraph.
 - `src/memory/` manages session-level conversational context.
@@ -98,7 +99,7 @@ document retrieval, anomaly detection, visualization, and report generation.
 - LangGraph for routing and orchestration
 - Gemini 2.5 Flash for SQL generation and grounded document answers
 - SentenceTransformers `all-MiniLM-L6-v2` for embeddings
-- ChromaDB for local vector storage
+- A local exact-search SQLite document index (ADR 0027), SQLCipher-encrypted when a key is set
 - SQLite for uploaded tabular data
 - Plotly and ReportLab for visualization and reports
 

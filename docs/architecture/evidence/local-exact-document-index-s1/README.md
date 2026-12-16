@@ -6,6 +6,10 @@ Evidence for the SEC-2 S1 review checkpoint of
 indicative (`docs/operations/benchmarks.md` rules apply) and come from one Windows machine; the
 Linux figures come from SEC-2 S3's repository benchmark group (contract section 10).
 
+**After SEC-2 S5.** `bench_s1.py` imports `src.documents.vector_store`, which S5 deleted with
+chromadb. Rerun it from a checkout before S5 (for example `37ef209`) with that checkout's lock. The
+recorded results are unchanged.
+
 | File | What it is |
 |---|---|
 | `mutate.py` | Negative-control runner: applies each mutation to a throwaway copy of the tree, runs the named tests, restores the file |

@@ -24,6 +24,9 @@ shape, determinism of the data, and that no content reaches the report.
 
 ## Baseline (2026-10-06, commit f252cef)
 
+These are Chroma-era figures. Since SEC-2 S5 the retrieval and pdf groups run on the sqlite document
+index only (`--index-backend sqlite`), so rerun them before comparing.
+
 Machine: Windows 11 (10.0.26300), AMD64 Family 25 Model 80 (12 logical CPUs), CPython 3.14.3,
 pandas 3.0.6, numpy 2.5.3, scikit-learn 1.9.1, chromadb 1.5.9. Seed 20261006. Medians in ms.
 

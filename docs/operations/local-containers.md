@@ -102,11 +102,10 @@ vector store, so configuration cannot add either:
   both the `LANGSMITH_` and `LANGCHAIN_` forms. The error names the variable but never prints its
   value. Unset it, or set it to `false`, and restart. Otherwise LangSmith tracing is disabled
   process-wide.
-- `CHROMA_*`, `ANONYMIZED_TELEMETRY`, and every other Chroma client setting from the
-  environment, a `.env` file, or a secrets file are ignored. The document store is always the
-  embedded, persistent, local client with telemetry off. It fails with `ChromaConfigurationError`
-  if that cannot be confirmed. Use `DOCUMENT_INDEX_BACKEND=pgvector` for the supported server
-  backend ([migration and rollback](migration-and-rollback.md)).
+- The Chroma backend was removed in SEC-2 S5. `DOCUMENT_INDEX_BACKEND=chroma` and
+  `CHROMA_PERSIST_DIR` stop startup with a message; other `CHROMA_*` variables and
+  `ANONYMIZED_TELEMETRY` are no longer read. Use `DOCUMENT_INDEX_BACKEND=pgvector` for the
+  supported server backend ([migration and rollback](migration-and-rollback.md)).
 
 ## Stop, restart, reset
 
