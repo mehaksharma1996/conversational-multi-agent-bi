@@ -18,7 +18,11 @@ from packages.analytics.contracts import (
 )
 from packages.retrieval import DocumentApplicationService, IndexDocumentsCommand
 from src.analytics.pipeline import AnalysisBundle
-from src.documents.index_selection import index_directory, sqlite_index_path
+from src.documents.index_selection import (
+    index_directory,
+    legacy_chroma_index_present,
+    sqlite_index_path,
+)
 from src.documents.index_types import DocumentIndexError
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.documents.retriever import DocumentRetriever
@@ -90,7 +94,10 @@ class ApiRehydrator:
         # as another backend's (ADR 0027).
         directory = index_directory(workspace_dir, index_backend)
         if index_backend == "sqlite" and not sqlite_index_path(directory).is_file():
-            # A missing file fails closed without a read-write open creating an empty one.
+            # A missing file fails closed without a read-write open creating an empty one. A Chroma
+            # ``vectorstore/`` index beside it makes the workspace legacy (contract section 11).
+            if legacy_chroma_index_present(workspace_dir):
+                raise DocumentIndexError("legacy_index_requires_reupload")
             raise DocumentIndexError("index_unreadable")
         return self._documents.open_existing(
             IndexDocumentsCommand(

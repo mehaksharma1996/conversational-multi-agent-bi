@@ -27,6 +27,7 @@ DOCUMENT_INDEX_BACKENDS: Final = ("chroma", "sqlite", "pgvector")
 CHROMA_DIRECTORY: Final = "vectorstore"
 SQLITE_DIRECTORY: Final = "docindex"
 SQLITE_FILENAME: Final = "index.sqlite3"
+LEGACY_CHROMA_FILENAME: Final = "chroma.sqlite3"
 
 DocumentIndexStore = ChromaDocumentStore | PgvectorDocumentStore | SqliteDocumentStore
 
@@ -52,6 +53,17 @@ def index_directory(root: Path, backend: str) -> Path:
 
 def sqlite_index_path(directory: Path) -> Path:
     return directory / SQLITE_FILENAME
+
+
+def legacy_chroma_index_present(root: Path) -> bool:
+    """True when ``root`` holds a Chroma ``vectorstore/`` index and no SQLite index (SEC-2 S4).
+
+    This is the contract's directory test for a legacy workspace or session (section 11). It reads
+    names and file existence only: it never imports chromadb and never opens or reads a file.
+    """
+    legacy = root / CHROMA_DIRECTORY / LEGACY_CHROMA_FILENAME
+    current = root / SQLITE_DIRECTORY / SQLITE_FILENAME
+    return legacy.is_file() and not current.is_file()
 
 
 CacheMetricLabels = tuple[tuple[str, str], ...]

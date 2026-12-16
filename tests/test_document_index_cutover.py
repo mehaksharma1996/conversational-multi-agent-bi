@@ -261,6 +261,29 @@ def test_a_legacy_directory_without_a_row_is_never_opened(chroma_never_opened: C
     assert chroma_never_opened.opened == []
 
 
+def test_a_missing_sqlite_index_beside_a_chroma_directory_is_legacy(
+    chroma_never_opened: ChromaGuard,
+) -> None:
+    # Contract section 11, second detection rule: a vectorstore/ holding chroma.sqlite3 and no
+    # docindex/ index makes the collection legacy even when its row names sqlite.
+    chroma_never_opened.arm()
+    deployment = Deployment("s4_legacy_by_directory", "sqlite")
+    _, collection_id, conversation_id, index_file = _sqlite_workspace(deployment)
+    index_file.unlink()
+    legacy = index_file.parent.parent / "vectorstore" / "chroma.sqlite3"
+    legacy.parent.mkdir()
+    legacy.write_bytes(b"legacy bytes that are not a database")
+
+    with TestClient(deployment.app()) as client:
+        body = client.get(f"/api/v1/document-collections/{collection_id}").json()
+        assert body["status"] == "requires_reupload"
+        _assert_legacy_refusal(_ask(client, conversation_id))
+    assert deployment.llm.calls == 0 and deployment.embedder.calls == 0
+    assert legacy.read_bytes() == b"legacy bytes that are not a database"
+    assert not index_file.exists(), "no sqlite index is created for it"
+    assert chroma_never_opened.opened == []
+
+
 def test_repeated_restarts_keep_the_legacy_collection(chroma_never_opened: ChromaGuard) -> None:
     deployment = Deployment("s4_legacy_repeat", "chroma")
     _, collection_id, conversation_id, workspace_dir = _legacy_workspace(deployment)
@@ -342,7 +365,7 @@ def test_workspace_deletion_and_expiry_remove_a_legacy_workspace(
     chroma_never_opened.arm()
 
     with TestClient(deployment.app(document_index_backend="sqlite")) as client:
-        repository = client.app.state.repository  # type: ignore[attr-defined]
+        repository = client.app.state.repository
         if how == "delete":
             assert client.delete(f"/api/v1/workspaces/{workspace_id}").status_code == 204
         else:
@@ -465,11 +488,20 @@ def test_an_investigation_over_unusable_documents_is_refused_before_planning(
     provider_calls: list[str] = []
     adapters = deployment.adapters
     planning, execution = adapters.planning, adapters.execution
-    adapters.planning = lambda: provider_calls.append("planning") or planning()
-    adapters.execution = lambda: provider_calls.append("execution") or execution()
+
+    def counted_planning() -> Any:
+        provider_calls.append("planning")
+        return planning()
+
+    def counted_execution() -> Any:
+        provider_calls.append("execution")
+        return execution()
+
+    adapters.planning = counted_planning  # type: ignore[method-assign]
+    adapters.execution = counted_execution  # type: ignore[method-assign]
     with TestClient(deployment.app()) as client:
         workspace_id, conversation_id, message_id = _proposal(client)
-        repository = client.app.state.repository  # type: ignore[attr-defined]
+        repository = client.app.state.repository
         collection = DocumentCollectionRecord(
             id="docs_" + "e" * 32,
             workspace_id=workspace_id,
@@ -499,5 +531,5 @@ def test_an_investigation_over_unusable_documents_is_refused_before_planning(
 
         assert refused.status_code == 409, refused.text
         assert refused.json()["error"]["code"] == code
-        assert len(client.app.state.investigation_records.records()) == 0  # type: ignore[attr-defined]
+        assert len(client.app.state.investigation_records.records()) == 0
         assert provider_calls == [], "no planning or specialist provider was built"

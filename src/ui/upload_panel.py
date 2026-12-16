@@ -18,7 +18,13 @@ from packages.analytics import (
 )
 from src.documents.chunker import chunk_document_pages
 from src.documents.embedding import EmbeddingError, SentenceTransformerEmbedder
-from src.documents.index_selection import DocumentIndexStore, index_directory, open_document_index
+from src.documents.index_selection import (
+    DocumentIndexStore,
+    index_directory,
+    legacy_chroma_index_present,
+    open_document_index,
+)
+from src.documents.index_types import LEGACY_INDEX_MESSAGE
 from src.documents.retriever import DocumentRetriever
 from src.ingestion.pdf_loader import PDFLoadError, count_pdf_pages, load_pdf_file
 from src.ingestion.tabular_loader import TabularLoadError
@@ -99,6 +105,10 @@ def render_upload_panel(settings: Settings) -> None:
             _remove_table_storage(settings)
             clear_table_state(st.session_state)
         st.info("Upload a CSV or Excel file to begin.")
+
+    legacy_notice = _legacy_index_notice(settings)
+    if legacy_notice is not None and DOCUMENT_STATUS not in st.session_state:
+        st.info(legacy_notice)
 
     pdf_files = st.file_uploader(
         "Upload PDF document(s)",
@@ -318,6 +328,20 @@ def _pdf_signature(
 @st.cache_resource(show_spinner=False)
 def _get_embedder(model_name: str) -> SentenceTransformerEmbedder:
     return SentenceTransformerEmbedder(model_name)
+
+
+def _legacy_index_notice(settings: Settings) -> str | None:
+    """The re-upload message when the session holds a retired Chroma index (SEC-2 S4).
+
+    Contract section 11: the legacy ``vectorstore/`` directory is detected by name and file
+    existence only and is never opened. Only the explicit ``DOCUMENT_INDEX_BACKEND=chroma``
+    rollback still uses it.
+    """
+    if settings.document_index_backend == "chroma" or settings.session_dir is None:
+        return None
+    if legacy_chroma_index_present(settings.session_dir):
+        return LEGACY_INDEX_MESSAGE
+    return None
 
 
 def _document_directory(settings: Settings) -> Path:

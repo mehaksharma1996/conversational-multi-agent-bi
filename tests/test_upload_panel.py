@@ -12,7 +12,13 @@ import pytest
 pytest.importorskip("streamlit")
 
 from config.settings import Settings  # noqa: E402
-from src.ui.upload_panel import _remove_session_storage, _remove_table_storage  # noqa: E402
+from src.documents.index_types import LEGACY_INDEX_MESSAGE  # noqa: E402
+from src.ui import upload_panel  # noqa: E402
+from src.ui.upload_panel import (  # noqa: E402
+    _legacy_index_notice,
+    _remove_session_storage,
+    _remove_table_storage,
+)
 from tests.test_utils import isolated_directory_path  # noqa: E402
 
 
@@ -91,3 +97,50 @@ def test_remove_table_storage_only_removes_the_current_tenants_database() -> Non
 
     assert not tenant_a.sqlite_db_path.exists()
     assert tenant_b.sqlite_db_path.exists()
+
+
+# --- SEC-2 S4: a session holding a retired Chroma index (contract section 11) ---------------------
+
+LEGACY_BYTES = b"legacy bytes that are not a database"
+
+
+def _legacy_session(name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Settings, Path]:
+    settings = _settings_for(isolated_directory_path(name), "a" * 32, "c" * 32)
+    legacy = _require_session_dir(settings) / "vectorstore" / "chroma.sqlite3"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(LEGACY_BYTES)
+
+    def never_open(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the legacy index must not be opened")
+
+    monkeypatch.setattr(upload_panel, "open_document_index", never_open)
+    return settings, legacy
+
+
+def test_a_legacy_session_index_shows_the_reupload_message_without_opening_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, legacy = _legacy_session("legacy_session_notice", monkeypatch)
+    assert settings.document_index_backend == "sqlite"
+
+    assert _legacy_index_notice(settings) == LEGACY_INDEX_MESSAGE
+    assert legacy.read_bytes() == LEGACY_BYTES
+    assert not (_require_session_dir(settings) / "docindex").exists()
+
+
+def test_the_legacy_notice_clears_once_a_sqlite_index_exists_or_chroma_is_selected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, _ = _legacy_session("legacy_session_cleared", monkeypatch)
+    # The explicit rollback backend still uses its own directory, so no notice.
+    assert _legacy_index_notice(replace(settings, document_index_backend="chroma")) is None
+
+    current = _require_session_dir(settings) / "docindex" / "index.sqlite3"
+    current.parent.mkdir()
+    current.write_bytes(b"")
+    assert _legacy_index_notice(settings) is None
+
+
+def test_a_session_without_a_legacy_index_shows_no_notice() -> None:
+    settings = _settings_for(isolated_directory_path("legacy_session_none"), "a" * 32, "c" * 32)
+    assert _legacy_index_notice(settings) is None

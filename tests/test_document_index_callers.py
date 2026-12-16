@@ -198,7 +198,7 @@ def test_api_refuses_a_wrong_key_for_an_existing_index_without_disclosure() -> N
         # and marked unavailable, never silently dropped, and the index is still never served.
         assert restored.status_code == 200
         assert restored.json()["status"] == "unavailable"
-        repository = client.app.state.repository  # type: ignore[attr-defined]
+        repository = client.app.state.repository
         record = repository.get_document_collection(collection["id"], LOCAL_DEV_TENANT_ID)
         assert record.retriever is None and record.failure == "index_key_mismatch"
     assert hashlib.sha256(index_files[0].read_bytes()).hexdigest() == before
