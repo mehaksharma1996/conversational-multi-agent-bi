@@ -7,6 +7,7 @@ controls). Every case is offline and deterministic; keys are synthetic.
 from __future__ import annotations
 
 import os
+from dataclasses import fields as dataclass_fields
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -92,8 +93,13 @@ def test_supported_backends_are_selected_explicitly(clean_env, backend: str) -> 
     assert settings.document_index_cache_max_mb == 256
 
 
-def test_default_backend_stays_chroma(clean_env) -> None:
-    assert get_settings().document_index_backend == "chroma"
+def test_default_backend_is_sqlite(clean_env) -> None:
+    """SEC-2 S4 cutover: an unset DOCUMENT_INDEX_BACKEND selects sqlite, never chroma."""
+    settings = get_settings()
+    assert settings.document_index_backend == "sqlite"
+    defaults = {field.name: field.default for field in dataclass_fields(Settings)}
+    assert defaults["document_index_backend"] == "sqlite"
+    assert IndexDocumentsCommand.__dataclass_fields__["index_backend"].default == "sqlite"
 
 
 @pytest.mark.parametrize("value", ["faiss", "sqlite3", "Chroma-legacy", ""])
@@ -136,11 +142,20 @@ def test_the_renamed_variable_never_configures_the_sqlite_backend(clean_env, tmp
     assert str(tmp_path) not in str(raised.value)
 
 
-def test_chroma_keeps_its_existing_variable(clean_env, tmp_path) -> None:
+def test_chroma_keeps_its_existing_variable_when_selected_explicitly(clean_env, tmp_path) -> None:
+    """The S4 rollback (contract section 11) selects chroma explicitly and keeps its directory."""
+    clean_env.setenv("DOCUMENT_INDEX_BACKEND", "chroma")
     clean_env.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "old"))
     settings = get_settings()
     assert settings.document_index_backend == "chroma"
     assert settings.chroma_persist_dir == tmp_path / "old"
+
+
+def test_the_old_variable_alone_no_longer_selects_or_configures_chroma(clean_env, tmp_path) -> None:
+    """After the cutover CHROMA_PERSIST_DIR without a backend fails closed, naming the new one."""
+    clean_env.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "old"))
+    with pytest.raises(ValueError, match="DOCUMENT_INDEX_DIR"):
+        get_settings()
 
 
 def test_document_index_dir_is_configurable_and_per_session(clean_env, tmp_path) -> None:

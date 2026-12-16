@@ -1329,7 +1329,7 @@ class LocalResourceRepository:
         page_count: int,
         chunk_count: int,
         retriever: DocumentRetriever,
-        index_backend: str = "chroma",
+        index_backend: str = "sqlite",
     ) -> DocumentCollectionRecord:
         with self._lock:
             self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")

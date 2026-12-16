@@ -482,7 +482,7 @@ def test_pgvector_without_environment_credentials_fails_closed(
         _with(tmp_path, **overrides).validate_document_index_configuration()
 
 
-def test_defaults_stay_on_chroma_and_the_dsn_is_never_in_the_repr(tmp_path: Path) -> None:
+def test_defaults_are_sqlite_and_the_dsn_is_never_in_the_repr(tmp_path: Path) -> None:
     default = _with(tmp_path)
     default.validate_document_index_configuration()
     pg = _with(
@@ -491,7 +491,7 @@ def test_defaults_stay_on_chroma_and_the_dsn_is_never_in_the_repr(tmp_path: Path
 
     pg.validate_document_index_configuration()
 
-    assert default.document_index_backend == "chroma" and default.postgres_auto_migrate is False
+    assert default.document_index_backend == "sqlite" and default.postgres_auto_migrate is False
     assert "SECRETPASS" not in repr(pg)
 
 
@@ -546,7 +546,7 @@ def test_the_service_builds_the_selected_backend() -> None:
             pgvector_connect=db.connect,
         )
     )
-    chroma = service.index(_command(Path(".")))
+    chroma = service.index(_command(Path("."), index_backend="chroma"))  # selectable until S5
 
     try:
         assert isinstance(pg.retriever.store, PgvectorDocumentStore)

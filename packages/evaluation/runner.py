@@ -172,7 +172,7 @@ def run_suite(
     extra_results: list[CaseResult] | None = None,
     provider: str = "scripted",
     model: str = "scripted-fixture-v1",
-    index_backend: str = "chroma",
+    index_backend: str = "sqlite",
 ) -> dict[str, Any]:
     cases = [case for case in fixtures.cases if case_filter is None or case_filter(case)]
     results: list[CaseResult] = []

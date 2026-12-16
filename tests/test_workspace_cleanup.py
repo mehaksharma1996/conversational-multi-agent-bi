@@ -72,7 +72,7 @@ def _populate(deployment: Deployment, client: TestClient) -> tuple[Context, str,
 
 def _assert_populated(deployment: Deployment, client: TestClient, ctx: Context) -> None:
     files = {path.name for path in _populated_files(deployment.root)}
-    assert {"content.db", "app.db", "chroma.sqlite3"} <= files
+    assert {"content.db", "app.db", "index.sqlite3"} <= files  # sqlite is the default since S4
     assert any(name.startswith("upl_") for name in files), "the uploaded file is on disk"
     rows = _metadata_rows(deployment.metadata_db)
     for table in ("workspaces", "uploads", "datasets", "analyses", "document_collections"):

@@ -35,7 +35,7 @@ class IndexDocumentsCommand:
     retrieval_max_distance: float | None
     retrieval_hybrid: bool = True
     # Backend selection (server configuration only). The connection factory holds the DSN privately.
-    index_backend: str = "chroma"
+    index_backend: str = "sqlite"
     index_scope: str | None = None
     pgvector_connect: Callable[[], object] | None = field(default=None, repr=False)
     pgvector_auto_migrate: bool = False

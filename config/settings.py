@@ -96,7 +96,7 @@ class Settings:
     oidc_client_secret: str | None = field(default=None, repr=False)
     oidc_redirect_uri: str | None = None
     oidc_scopes: tuple[str, ...] = ("openid",)
-    document_index_backend: str = "chroma"
+    document_index_backend: str = "sqlite"
     # The sqlite backend's directory (``DOCUMENT_INDEX_DIR``); never the Chroma directory.
     document_index_dir: Path | None = None
     document_index_cache_max_mb: int = DOCUMENT_INDEX_CACHE_DEFAULT_MB
@@ -489,7 +489,7 @@ class Settings:
 
 def get_settings() -> Settings:
     data_dir = Path(os.getenv("APP_DATA_DIR", "data"))
-    backend = os.getenv("DOCUMENT_INDEX_BACKEND", "chroma").strip().lower()
+    backend = os.getenv("DOCUMENT_INDEX_BACKEND", "sqlite").strip().lower()
     if backend == "sqlite" and _optional_text("CHROMA_PERSIST_DIR") is not None:
         # The renamed variable never silently configures the new backend (contract section 12).
         raise ValueError(

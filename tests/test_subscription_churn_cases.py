@@ -99,6 +99,7 @@ def test_document_index_contains_only_the_four_approved_pdfs(tmp_path: Path) -> 
             documents=payloads,
             persist_dir=tmp_path / "vectors",
             embedding_model="deterministic-term-embedder",
+            index_scope="tests/subscription-churn",
             max_pages=500,
             max_chunks=5_000,
             retrieval_top_k=4,

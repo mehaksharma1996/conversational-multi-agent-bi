@@ -310,8 +310,9 @@ def probe_pdf_index(pages: int, real_embedder: bool) -> dict[str, object]:
             result = service.index(
                 IndexDocumentsCommand(
                     documents=(DocumentPayload("bench.pdf", payload),),
-                    persist_dir=Path(directory) / "vectorstore",
+                    persist_dir=Path(directory) / "docindex",
                     embedding_model="benchmark",
+                    index_scope="benchmark/measure-limits",
                     max_pages=100_000,
                     max_chunks=1_000_000,
                     retrieval_top_k=4,

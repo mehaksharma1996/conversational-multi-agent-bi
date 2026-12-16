@@ -35,9 +35,9 @@ class EvaluationEnvironment:
         fixtures: FixtureSet,
         workdir: Path,
         store_factory: Callable[[str, Any], Any] | None = None,
-        index_backend: str = "chroma",
+        index_backend: str = "sqlite",
     ) -> None:
-        # SEC-2 S2: the backend is a parameter (chroma stays the default until SEC-2 S4).
+        # SEC-2 S4: sqlite is the default; chroma stays selectable until SEC-2 S5.
         if index_backend not in {"chroma", "sqlite"}:
             raise ValueError("The evaluation runs on the chroma or sqlite document index.")
         self._index_backend = index_backend

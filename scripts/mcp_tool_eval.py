@@ -28,7 +28,7 @@ from packages.evaluation.fakes import HashingEmbedder
 from packages.evaluation.models import CaseResult, Check
 from packages.governance import AuditRecorder, InMemoryAuditSink
 from src.documents.chunker import chunk_document_pages
-from src.documents.index_selection import open_document_index
+from src.documents.index_selection import index_directory, open_document_index
 from src.documents.retriever import DocumentRetriever
 from src.storage.sqlite_store import SQLiteStore
 from src.utils.identity import LOCAL_DEV_TENANT_ID
@@ -121,11 +121,11 @@ def _poisoned_retriever(tmp: Path) -> DocumentRetriever:
     embedder = HashingEmbedder()
     # The frozen MCP safety cases run on the default backend through the shared selector.
     store = open_document_index(
-        "chroma",
-        directory=tmp / "vectors",
+        "sqlite",
+        directory=index_directory(tmp / "mcp-documents", "sqlite"),
         embedder=embedder,
         embedding_model=embedder.name,
-        scope=None,
+        scope="evaluation/mcp-poisoned-policy",
     )
     store.replace_chunks(chunks)
     return DocumentRetriever(store, max_distance=None, default_top_k=4)

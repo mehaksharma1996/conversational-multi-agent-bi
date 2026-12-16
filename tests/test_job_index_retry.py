@@ -50,6 +50,8 @@ def _command(persist_dir: Path, pdf: bytes, name: str) -> IndexDocumentsCommand:
         documents=(DocumentPayload(name, pdf),),
         persist_dir=persist_dir,
         embedding_model="test",
+        # Inspects Chroma internals (_live_state); adapted to sqlite in SEC-2 S5.
+        index_backend="chroma",
         max_pages=10_000,
         max_chunks=100_000,
         retrieval_top_k=4,

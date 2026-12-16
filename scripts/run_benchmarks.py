@@ -256,7 +256,7 @@ def _sql_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
                 yield Case(f"sql_execute/{label}/rows={rows}", rows, "rows", 1, execute)
 
 
-_INDEX_BACKEND = {"name": "chroma"}  # set by --index-backend (SEC-2 S2); chroma until S4
+_INDEX_BACKEND = {"name": "sqlite"}  # set by --index-backend; sqlite since SEC-2 S4
 
 
 def _open_bench_store(directory: Path, embedder: HashingEmbedder) -> DocumentIndexStore:
@@ -551,8 +551,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--index-backend",
         choices=("chroma", "sqlite"),
-        default="chroma",
-        help="document index for the retrieval and pdf groups (SEC-2; chroma until S4)",
+        default="sqlite",
+        help="document index for the retrieval and pdf groups (SEC-2 S4: sqlite; chroma until S5)",
     )
     args = parser.parse_args(argv)
     _INDEX_BACKEND["name"] = args.index_backend
