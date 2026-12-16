@@ -24,8 +24,8 @@ from src.documents.index_selection import (
     legacy_chroma_index_present,
     open_document_index,
 )
-from src.documents.index_types import LEGACY_INDEX_MESSAGE
-from src.documents.retriever import DocumentRetriever
+from src.documents.index_types import LEGACY_INDEX_MESSAGE, DocumentIndexError
+from src.documents.retriever import DocumentRetriever, RetrievalFilter, RetrievalResult
 from src.ingestion.pdf_loader import PDFLoadError, count_pdf_pages, load_pdf_file
 from src.ingestion.tabular_loader import TabularLoadError
 from src.memory.session_keys import (
@@ -43,11 +43,40 @@ from src.memory.state_management import (
     clear_document_state,
     clear_table_state,
 )
+from src.storage.session_cleanup import SessionLease
 from src.utils.error_reporting import report_error
 from src.utils.hashing import sha256_bytes
 
 LOGGER = logging.getLogger(__name__)
 TABULAR_SERVICE = TabularApplicationService()
+
+
+class SessionDocumentRetriever(DocumentRetriever):
+    """Reject an expired tab even between cleanup sweeps or during a long retrieval."""
+
+    def __init__(self, store: DocumentIndexStore, settings: Settings) -> None:
+        super().__init__(
+            store,
+            max_distance=settings.retrieval_max_distance,
+            default_top_k=settings.retrieval_top_k,
+        )
+        if settings.session_dir is None:
+            raise ValueError("Streamlit retrieval requires a session directory.")
+        self._lease = SessionLease(settings.session_dir, settings.session_retention_hours, self)
+
+    def retrieve(
+        self, question: str, top_k: int = 4, filters: RetrievalFilter | None = None
+    ) -> RetrievalResult:
+        if not self._lease.active():
+            raise DocumentIndexError("index_retired")
+        result = super().retrieve(question, top_k, filters)
+        if not self._lease.active():
+            raise DocumentIndexError("index_retired")
+        return result
+
+    def close(self) -> None:
+        self._lease.release()
+        super().close()
 
 
 def render_upload_panel(settings: Settings) -> None:
@@ -292,11 +321,7 @@ def _handle_pdf_uploads(
         _restore_previous_document_retriever(settings)
         return
 
-    st.session_state[DOCUMENT_RETRIEVER] = DocumentRetriever(
-        store,
-        max_distance=settings.retrieval_max_distance,
-        default_top_k=settings.retrieval_top_k,
-    )
+    st.session_state[DOCUMENT_RETRIEVER] = SessionDocumentRetriever(store, settings)
     st.session_state[DOCUMENT_STATUS] = {
         "document_count": len(documents),
         "chunk_count": len(chunks),
@@ -312,11 +337,7 @@ def _restore_previous_document_retriever(settings: Settings) -> None:
     if DOCUMENT_STATUS not in st.session_state:
         return
     store = _open_document_store(settings)
-    st.session_state[DOCUMENT_RETRIEVER] = DocumentRetriever(
-        store,
-        max_distance=settings.retrieval_max_distance,
-        default_top_k=settings.retrieval_top_k,
-    )
+    st.session_state[DOCUMENT_RETRIEVER] = SessionDocumentRetriever(store, settings)
 
 
 def _pdf_signature(
