@@ -1,0 +1,37 @@
+{
+ "source_sha256": "eccaaac37858858f80df74dca8517d9f7164a22864caa6fadfe8fdf901864a8f",
+ "results": {
+  "C1 recency by first occurrence": [
+   "KILLED",
+   "1 failed, 24 passed in 10.32s"
+  ],
+  "C2 lock batch drops a key": [
+   "KILLED",
+   "1 failed, 36 passed in 8.43s"
+  ],
+  "C3 no LRU refresh on hit": [
+   "KILLED",
+   "1 failed, 6 passed in 8.22s"
+  ],
+  "C4 key omits workspace": [
+   "KILLED",
+   "1 failed in 8.24s"
+  ],
+  "C5 evict at most one per batch": [
+   "KILLED",
+   "1 failed, 24 passed in 8.38s"
+  ],
+  "C6 fast path ignores duplicates": [
+   "KILLED",
+   "1 failed, 18 passed in 8.30s"
+  ],
+  "C7 hits counted per distinct text": [
+   "KILLED",
+   "1 failed, 18 passed in 8.28s"
+  ],
+  "C8 entries share the batch buffer": [
+   "KILLED",
+   "1 failed, 6 passed in 8.25s"
+  ]
+ }
+}
