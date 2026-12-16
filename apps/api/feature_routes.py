@@ -36,6 +36,7 @@ from apps.api.dependencies import (
     get_repository,
 )
 from apps.api.errors import STANDARD_ERROR_RESPONSES, ApiError, ResourceConflictError
+from apps.api.evidence_dispatch import DispatchRetriever
 from apps.api.http_semantics import DOWNLOAD_SEMANTICS, NON_IDEMPOTENT_CREATE_SEMANTICS
 from apps.api.models import (
     ConsentNoticeResponse,
@@ -58,6 +59,7 @@ from apps.api.observability import ApiObservability
 from apps.api.pagination import decode_cursor, encode_cursor
 from apps.api.rate_limit import InMemoryRateLimiter, enforce_rate_limit
 from apps.api.repository import (
+    ConversationRecord,
     DocumentCollectionRecord,
     LocalResourceRepository,
     WorkspaceRecord,
@@ -84,6 +86,7 @@ from src.documents.index_types import LEGACY_INDEX_MESSAGE, DocumentIndexError
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.ingestion.pdf_loader import PDFLoadError
 from src.llm.base import LLMClient, LLMConfigurationError, LLMGenerationError
+from src.llm.dispatch import AuthorizedClient
 from src.memory.session_memory import remember_question
 from src.orchestration.investigation_routing import INVESTIGATION_ROUTE_VERSION
 from src.orchestration.langgraph_orchestrator import OrchestratorResult, QuestionOrchestrator
@@ -343,6 +346,25 @@ def _require_question_consent(workspace: WorkspaceRecord, settings: Settings) ->
             "gemini_consent_required",
             "Accept the Gemini data-sharing notice before asking model-backed questions.",
         )
+
+
+def _question_client(
+    client: LLMClient,
+    repository: LocalResourceRepository,
+    conversation: ConversationRecord,
+    tenant_id: str,
+    settings: Settings,
+    retriever: DispatchRetriever | None,
+) -> AuthorizedClient:
+    def authorize() -> None:
+        if retriever is not None and not retriever.is_current():
+            raise LLMConfigurationError("The document index changed.")
+        workspace = repository.workspace_for_dispatch(
+            conversation.workspace_id, tenant_id, conversation.document_collection_id
+        )
+        _require_question_consent(workspace, settings)
+
+    return AuthorizedClient(client, authorize)
 
 
 WORKSPACE_EXPORT_RESPONSES = {
@@ -707,10 +729,17 @@ def create_message(
 
     message_id = f"msg_{uuid4().hex}"
     thread_id = f"{identity.tenant_id}:{conversation.workspace_id}:{message_id}"
+    retriever = (
+        DispatchRetriever(documents.retriever)
+        if documents is not None and documents.retriever is not None
+        else None
+    )
     orchestrator = QuestionOrchestrator(
-        llm_client=llm_client,
+        llm_client=_question_client(
+            llm_client, repository, conversation, identity.tenant_id, settings, retriever
+        ),
         stored_table=dataset.stored_table if dataset is not None else None,
-        document_retriever=documents.retriever if documents is not None else None,
+        document_retriever=retriever,
         session_memory=conversation.memory,
         debug_log_raw_content=settings.debug_log_raw_content,
         checkpointer=approval_checkpoints.saver,
@@ -863,10 +892,17 @@ def decide_sql_approval(
         else None
     )
     _require_searchable_documents(documents)
+    retriever = (
+        DispatchRetriever(documents.retriever)
+        if documents is not None and documents.retriever is not None
+        else None
+    )
     orchestrator = QuestionOrchestrator(
-        llm_client=llm_client,
+        llm_client=_question_client(
+            llm_client, repository, conversation, identity.tenant_id, settings, retriever
+        ),
         stored_table=dataset.stored_table if dataset is not None else None,
-        document_retriever=documents.retriever if documents is not None else None,
+        document_retriever=retriever,
         session_memory=conversation.memory,
         debug_log_raw_content=settings.debug_log_raw_content,
         checkpointer=approval_checkpoints.saver,

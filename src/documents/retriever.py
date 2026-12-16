@@ -35,6 +35,8 @@ class RetrievalResult:
     # the index kept changing during retrieval.
     generation_retries: int = 0
     generation_conflict: bool = False
+    # Request-local provenance for the API dispatch check. Never export to telemetry.
+    generation: int | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -113,7 +115,7 @@ class DocumentRetriever:
             except IndexGenerationChanged:
                 continue
             if generation_of() == generation:
-                return replace(result, generation_retries=attempt)
+                return replace(result, generation_retries=attempt, generation=generation)
         LOGGER.warning("retrieval_generation_conflict attempts=%d", GENERATION_ATTEMPTS)
         return RetrievalResult(
             question=question,

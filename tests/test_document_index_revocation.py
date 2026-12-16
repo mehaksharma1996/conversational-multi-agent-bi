@@ -1,6 +1,6 @@
 """SEC-2 S2: a revocation detected before evidence is sent prevents the model call (contract 10).
 
-Each case runs the real API on the sqlite backend with a recording provider. "No evidence was
+Each case runs the real API with a recording provider. "No evidence was
 sent" means no provider prompt carried the document-answer instruction or any indexed text; the
 route classifier may still have been called, because it sees only the question.
 
@@ -14,14 +14,17 @@ Offline and deterministic; keys synthetic.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
+from threading import Event
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 import src.documents.sqlite_index as sqlite_index
+from src.documents.retriever import DocumentRetriever
 from src.llm.base import LLMResponse
 from src.utils.identity import LOCAL_DEV_TENANT_ID
 from tests.test_api_features import FakeLLM
@@ -193,3 +196,95 @@ def test_deletion_during_retrieval_refuses_before_the_model_call(
         assert not llm.evidence_sent()
         for text in INDEXED_TEXT:
             assert text not in response.text
+
+
+@pytest.mark.parametrize(
+    ("key", "durable"),
+    [(None, False), (KEY, True)],
+    ids=["plaintext", "encrypted-durable"],
+)
+@pytest.mark.parametrize("change", ["withdraw", "delete", "expire", "unavailable", "collection"])
+def test_dispatch_rechecks_after_retrieval(
+    key: bytes | None, durable: bool, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pause after the last generation check with real evidence ready to send (#262).
+
+    The dispatch recheck sits above the store, so it is backend-independent. The former
+    ``chroma`` row used the same plaintext, non-durable deployment as ``plaintext``; after
+    SEC-2 S5 the Chroma backend fails closed at startup and a legacy Chroma collection is
+    refused before retrieval (``test_document_index_cutover``), so it can no longer reach here.
+    """
+    deployment = Deployment("dispatch", key, durable_metadata=durable)
+    llm = RecordingLLM()
+    app = _app(deployment, llm)
+    ready, resume = Event(), Event()
+    retrieve = DocumentRetriever.retrieve
+
+    def paused(self: DocumentRetriever, **kwargs: Any) -> Any:
+        result = retrieve(self, **kwargs)
+        assert result.chunks
+        ready.set()
+        assert resume.wait(15)
+        return result
+
+    def unavailable(*args: Any) -> None:
+        raise RuntimeError("private repository failure")
+
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as worker:
+        workspace_id, conversation_id = _prepared(client)
+        repository = app.state.repository
+        monkeypatch.setattr(DocumentRetriever, "retrieve", paused)
+        future = worker.submit(_ask, client, conversation_id)
+        try:
+            assert ready.wait(15), "retrieval did not pause with evidence"
+            if change == "withdraw":
+                assert (
+                    client.delete(f"/api/v1/workspaces/{workspace_id}/consent").status_code == 200
+                )
+            elif change == "delete":
+                assert client.delete(f"/api/v1/workspaces/{workspace_id}").status_code == 204
+            elif change == "collection":
+                collection_id = repository.get_conversation(
+                    conversation_id, LOCAL_DEV_TENANT_ID
+                ).document_collection_id
+                assert (
+                    client.delete(f"/api/v1/document-collections/{collection_id}").status_code
+                    == 204
+                )
+            elif change == "expire":
+                workspace = repository._workspaces[workspace_id]
+                repository._workspaces[workspace_id] = replace(
+                    workspace, expires_at=workspace.expires_at - timedelta(days=365)
+                )
+            else:
+                monkeypatch.setattr(repository, "workspace_for_dispatch", unavailable)
+        finally:
+            resume.set()
+        response = future.result(timeout=15)
+        assert not llm.evidence_sent()
+        assert response.status_code == 422, response.text
+        assert "private repository failure" not in response.text
+        assert all(text not in response.text for text in INDEXED_TEXT)
+
+
+@pytest.mark.parametrize("key", [None, KEY], ids=["plaintext", "encrypted"])
+def test_generation_change_before_dispatch_with_collection_still_bound(
+    key: bytes | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment = Deployment("dispatch_reset", key)
+    llm = RecordingLLM()
+    retrieve = DocumentRetriever.retrieve
+
+    def reset_after_retrieval(self: DocumentRetriever, **kwargs: Any) -> Any:
+        result = retrieve(self, **kwargs)
+        assert result.chunks
+        self.clear()
+        return result
+
+    with TestClient(_app(deployment, llm)) as client:
+        _, conversation_id = _prepared(client)
+        monkeypatch.setattr(DocumentRetriever, "retrieve", reset_after_retrieval)
+        response = _ask(client, conversation_id)
+        assert response.status_code == 422
+        assert response.json()["error"]["message"] == "Model dispatch is not authorized."
+        assert not llm.evidence_sent()

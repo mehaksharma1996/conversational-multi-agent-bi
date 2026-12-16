@@ -43,6 +43,8 @@ from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 from apps.api.consent_notices import effective_recipients
+from apps.api.errors import ResourceNotFoundError
+from apps.api.evidence_dispatch import DispatchRetriever
 from apps.api.investigation_content import (
     VerifiedContent,
     read_verified_content,
@@ -224,17 +226,23 @@ class _WorkspaceAuthority:
         repository: LocalResourceRepository,
         clock: _SystemClock,
         recipients: Callable[[InvestigationScope], frozenset[str] | None],
+        documents: _DocumentResolver | None = None,
     ) -> None:
         self._repository = repository
         self._clock = clock
         self._recipients = recipients
+        self._documents = documents
 
     def current(self, scope: InvestigationScope, epoch: int) -> AuthorityStatus:
         if epoch != AUTHORITY_EPOCH:
             return AuthorityStatus.REVOKED
+        if self._documents is not None and not self._documents.is_current():
+            return AuthorityStatus.REVOKED
         try:
-            workspace = self._repository.get_workspace(scope.workspace_id, scope.tenant_id)
-        except LookupError:
+            workspace = self._repository.workspace_for_dispatch(
+                scope.workspace_id, scope.tenant_id, scope.document_collection_id
+            )
+        except (LookupError, ResourceNotFoundError):
             return AuthorityStatus.REVOKED
         if workspace.expires_at <= self._clock.now():
             return AuthorityStatus.REVOKED
@@ -260,6 +268,10 @@ class _TableResolver:
 class _DocumentResolver:
     def __init__(self, repository: LocalResourceRepository) -> None:
         self._repository = repository
+        self._retriever: DispatchRetriever | None = None
+
+    def is_current(self) -> bool:
+        return self._retriever is None or self._retriever.is_current()
 
     def resolve(self, scope: InvestigationScope, epoch: int) -> Retriever | None:
         if scope.document_collection_id is None:
@@ -269,7 +281,9 @@ class _DocumentResolver:
         )
         if collection.workspace_id != scope.workspace_id or collection.retriever is None:
             return None  # an unusable index is never searched (SEC-2 S4)
-        return collection.retriever
+        if self._retriever is None:
+            self._retriever = DispatchRetriever(collection.retriever)
+        return self._retriever
 
 
 def _consent(workspace: WorkspaceRecord) -> ConsentSnapshot:
@@ -661,15 +675,18 @@ class InvestigationRuntime:
                 provider_envelope=provider.envelope,
             )
             self._records.update(investigation_id, tenant, status=S.RUNNING)
+            documents = _DocumentResolver(self._repository)
             run = InvestigationExecutionRun(
                 proposal=proposal,
                 authority=authority,
                 approvals=self.approvals,
                 grant=grant,
-                live=self._live_check,
+                live=_WorkspaceAuthority(
+                    self._repository, self._clock, self._required_recipients, documents
+                ),
                 clock=self._clock,
                 cancellation=ctx,
-                document_resolver=_DocumentResolver(self._repository),
+                document_resolver=documents,
                 llm_client=provider.llm_client,
                 max_input_tokens_per_call=provider.max_input_tokens_per_call,
                 table_resolver=_TableResolver(self._repository),

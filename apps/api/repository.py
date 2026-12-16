@@ -1034,6 +1034,28 @@ class LocalResourceRepository:
         with self._lock:
             return self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
 
+    def workspace_for_dispatch(
+        self, workspace_id: str, tenant_id: str, collection_id: str | None
+    ) -> WorkspaceRecord:
+        """Read current authority without extending retention or hydrating deleted resources."""
+        with self._lock:
+            workspace = self._workspaces.get(workspace_id)
+            if (
+                workspace is None
+                or workspace.tenant_id != tenant_id
+                or workspace.expires_at <= _now()
+            ):
+                raise ResourceNotFoundError("Workspace")
+            if collection_id is not None:
+                collection = self._document_collections.get(collection_id)
+                if (
+                    collection is None
+                    or collection.workspace_id != workspace_id
+                    or collection.tenant_id != tenant_id
+                ):
+                    raise ResourceNotFoundError("Document collection")
+            return workspace
+
     def list_workspaces(self, tenant_id: str) -> list[WorkspaceRecord]:
         """The caller's unexpired workspaces, newest first.
 
