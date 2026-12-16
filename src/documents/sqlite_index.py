@@ -1216,7 +1216,7 @@ class SqliteDocumentStore:
             return _Prepared(rows=[], dimensions=0)
         embedder = self.embedder
         if is_array_native(embedder):
-            matrix = normalize_rows(_embed_arrays(embedder, chunks, batch_size))
+            matrix = _embed_arrays(embedder, chunks, batch_size)
         else:
             matrix = normalize_rows(self._embed_lists(chunks, batch_size))
         dimensions = int(matrix.shape[1])
@@ -1755,14 +1755,17 @@ def _parse_where(where: dict | None) -> str | None:
 
 def _embed_arrays(
     embedder: ArrayTextEmbedder, chunks: list[DocumentChunk], batch_size: int
-) -> npt.NDArray[Any]:
+) -> npt.NDArray[np.float32]:
     """The ``ArrayTextEmbedder`` path: no Python float objects between model and index.
 
-    Copy each validated batch directly into owned storage before the next provider call.
-    Mixed batches promote exactly as concatenation did: float16/32 widen without rounding.
+    Normalise each validated batch straight into the float32 output, before the next provider
+    call, so the full float64 matrix (39 MiB at 5,000 x 1,024) is never held (SEC-2 P9). Every
+    row is widened exactly to float64 and divided as ``normalize_rows`` does, so the stored bytes
+    are identical. Provider, count and width errors keep their precedence over non-finite values.
     """
-    matrix: npt.NDArray[Any] | None = None
+    normalized: npt.NDArray[np.float32] | None = None
     widths: set[int] = set()
+    finite = True
     for start in range(0, len(chunks), batch_size):
         batch = chunks[start : start + batch_size]
         block = embedder.embed_array([chunk.text for chunk in batch])
@@ -1776,18 +1779,24 @@ def _embed_arrays(
             # Preserve the old precedence of later provider/shape errors over width errors.
             del block
             continue
-        dtype = block.dtype.newbyteorder("=")
-        if matrix is None:
-            matrix = np.empty((len(chunks), width), dtype=dtype)
-        elif dtype.itemsize > matrix.itemsize:
-            wider = np.empty((len(chunks), width), dtype=dtype)
-            wider[:start] = matrix[:start]
-            matrix = wider
-        matrix[start : start + len(batch)] = block
+        values = np.ascontiguousarray(block, dtype=np.float64)
         del block
+        if not finite or not np.isfinite(values).all():
+            finite = False
+            continue
+        if normalized is None:
+            normalized = np.empty((len(chunks), width), dtype="<f4")
+        norms = np.sqrt(np.einsum("ij,ij->i", values, values))
+        safe = np.where(norms > 0.0, norms, 1.0)
+        np.divide(
+            values, safe[:, None], dtype=np.float64, out=normalized[start : start + len(batch)]
+        )
+        del values
     _check_width(widths)
-    assert matrix is not None
-    return matrix
+    if not finite:
+        raise ValueError("Embeddings must be finite numbers.")
+    assert normalized is not None
+    return normalized
 
 
 def _check_width(widths: set[int]) -> None:

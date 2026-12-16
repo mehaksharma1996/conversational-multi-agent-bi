@@ -26,7 +26,12 @@ from src.documents.embedding import (
 )
 from src.documents.embedding_cache import CachingTextEmbedder, EmbeddingVectorCache
 from src.documents.index_types import DocumentIndexError
-from src.documents.sqlite_index import MAX_DIMENSIONS, VectorCache, _embed_arrays
+from src.documents.sqlite_index import (
+    MAX_DIMENSIONS,
+    VectorCache,
+    _embed_arrays,
+    normalize_rows,
+)
 from tests.document_index_support import check_r1, reference
 from tests.document_index_support import open_store as _support_open
 
@@ -314,9 +319,9 @@ def test_direct_batch_copy_matches_owned_concatenation(dtypes: tuple[str, ...]) 
     embedder.override = provide
     result = _embed_arrays(embedder, chunks, 3)
     sources[-1].fill(np.nan)
-    reference_matrix = np.concatenate(expected)
+    reference_matrix = normalize_rows(np.concatenate(expected))
     assert embedder.calls == 4
-    assert result.dtype == reference_matrix.dtype and result.dtype.isnative
+    assert result.dtype == np.dtype("<f4")
     assert result.shape == (11, 4)
     assert result.flags.owndata and result.flags.c_contiguous and result.flags.writeable
     assert result.tobytes() == reference_matrix.tobytes()
@@ -339,10 +344,52 @@ def test_fixed_width_writer_uses_one_destination(monkeypatch: pytest.MonkeyPatch
         patch.setattr(np, "empty", measured)
         patch.setattr(np, "concatenate", MagicMock(side_effect=AssertionError("second matrix")))
         result = _embed_arrays(embedder, chunks, 64)
-    assert allocations == [65 * 384 * 8]
+    # One float32 destination: the full float64 matrix is never allocated (SEC-2 P9).
+    assert allocations == [65 * 384 * 4]
     assert not np.shares_memory(result, source)
-    assert np.array_equal(result[:64], source)
-    assert np.array_equal(result[64], source[0])
+    expected = normalize_rows(np.concatenate([source, source[:1]]))
+    assert result.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("dims", [1, 7, 33, 384, 1024])
+@pytest.mark.parametrize("batch_size", [1, 3, 64, 1000])
+def test_fused_normalisation_is_bitwise_identical_to_normalize_rows(
+    dims: int, batch_size: int
+) -> None:
+    rng = np.random.default_rng(dims * 1000 + batch_size)
+    matrix = rng.standard_normal((131, dims)) * rng.uniform(1e-3, 1e3, size=(131, 1))
+    matrix[5] = 0.0
+    matrix[17] = matrix[16]
+    dtypes = ["<f8", ">f4", "<f2", ">f8"]
+    embedder = ArrayEmbedder({})
+    blocks: list[np.ndarray] = []
+
+    def provide(texts: list[str]) -> np.ndarray:
+        start = sum(len(block) for block in blocks)
+        block = matrix[start : start + len(texts)].astype(dtypes[len(blocks) % len(dtypes)])
+        blocks.append(block)
+        return block
+
+    embedder.override = provide
+    result = _embed_arrays(embedder, _chunks(131), batch_size)
+    widened = np.concatenate([block.astype(np.float64) for block in blocks])
+    assert result.tobytes() == normalize_rows(widened).tobytes()
+    assert not result[5].any()
+
+
+def test_non_finite_is_reported_only_after_later_errors() -> None:
+    chunks = _chunks(6)
+    embedder = ArrayEmbedder({})
+    batches = iter([np.full((2, 8), np.nan), np.ones((2, 8)), np.ones((3, 8))])
+    embedder.override = lambda texts: next(batches)
+    with pytest.raises(ValueError, match="count did not match"):
+        _embed_arrays(embedder, chunks, 2)
+    batches = iter([np.full((2, 8), np.inf), np.ones((2, 8)), np.ones((2, 9))])
+    with pytest.raises(ValueError, match="share one dimension"):
+        _embed_arrays(embedder, chunks, 2)
+    batches = iter([np.ones((2, 8)), np.ones((2, 8)), np.array([[1.0] * 8, [np.nan] * 8])])
+    with pytest.raises(ValueError, match="finite"):
+        _embed_arrays(embedder, chunks, 2)
 
 
 def test_later_count_error_precedes_width_error(tmp_path: Path) -> None:

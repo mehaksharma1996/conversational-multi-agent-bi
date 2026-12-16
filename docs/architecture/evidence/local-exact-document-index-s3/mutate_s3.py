@@ -239,10 +239,21 @@ S3_MUTATIONS = [
     },
     {
         "id": "A5",
-        "control": "array path bypasses normalize_rows (no finite check, no normalisation)",
+        "control": "array path skips fused normalisation (no finite check, no normalisation)",
         "file": IDX,
-        "old": "            matrix = normalize_rows(_embed_arrays(embedder, chunks, batch_size))\n",
-        "new": '            matrix = np.ascontiguousarray(_embed_arrays(embedder, chunks, batch_size).astype("<f4"))\n',
+        "old": "        if not finite or not np.isfinite(values).all():\n"
+        "            finite = False\n"
+        "            continue\n"
+        "        if normalized is None:\n"
+        '            normalized = np.empty((len(chunks), width), dtype="<f4")\n'
+        '        norms = np.sqrt(np.einsum("ij,ij->i", values, values))\n'
+        "        safe = np.where(norms > 0.0, norms, 1.0)\n"
+        "        np.divide(\n"
+        "            values, safe[:, None], dtype=np.float64, out=normalized[start : start + len(batch)]\n"
+        "        )\n",
+        "new": "        if normalized is None:\n"
+        '            normalized = np.empty((len(chunks), width), dtype="<f4")\n'
+        "        normalized[start : start + len(batch)] = values\n",
         "tests": [
             f"{ARR}::test_list_and_array_paths_store_digest_and_rank_identically",
             f"{ARR}::test_invalid_arrays_are_refused_and_the_previous_index_stays_served",
