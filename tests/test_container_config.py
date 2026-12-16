@@ -299,14 +299,29 @@ def test_web_image_uses_reproducible_installs_and_an_unprivileged_server() -> No
     assert "EXPOSE 8080" in DOCKERFILE_WEB
 
 
+# Alpine 3.24 fixed CVE-2026-140044 in busybox 1.37.0-r32. A repin may move up, never below it.
+BUSYBOX_CVE_2026_140044_FIXED = (1, 37, 0, 32)
+
+
+def _alpine_version(version: str) -> tuple[int, ...]:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-r(\d+)", version)
+    assert match is not None, version
+    return tuple(int(part) for part in match.groups())
+
+
 def test_web_image_upgrades_every_busybox_package_to_the_patched_release() -> None:
     # CVE-2026-140044: busybox, busybox-binsh and ssl_client are built from one source package,
     # so they move together in a single exact-pinned apk transaction.
     install = _instructions(DOCKERFILE_WEB, "RUN apk")
     assert install == [
-        "RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32"
+        "RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34"
     ]
     assert "apk upgrade" not in DOCKERFILE_WEB
+    pins = dict(re.findall(r"\b(busybox|busybox-binsh|ssl_client)=(\S+)", install[0]))
+    assert set(pins) == {"busybox", "busybox-binsh", "ssl_client"}
+    assert len(set(pins.values())) == 1, "one source package, one release"
+    for version in pins.values():
+        assert _alpine_version(version) >= BUSYBOX_CVE_2026_140044_FIXED
 
 
 def test_toolchain_versions_match_the_repository_declarations() -> None:
