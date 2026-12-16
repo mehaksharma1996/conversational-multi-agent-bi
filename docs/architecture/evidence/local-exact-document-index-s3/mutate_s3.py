@@ -84,6 +84,17 @@ REANCHORED = {
         "old": "    dots = np.vecdot(rows, query)\n",
         "new": "    dots = rows @ query\n",
     },
+    # Writes and reloads digest through ``_digest_block`` since 1ea1a26; the S1 anchor in
+    # ``_digest_row`` no longer reaches production and survived on 2026-12-16. Drop the same fields.
+    "M17": {
+        "old": "                    map(named.__getitem__, filenames),\n"
+        "                    _length_prefixes(list(map(len, bodies))),\n"
+        "                    bodies,\n"
+        "                    _length_prefixes(list(map(len, metas))),\n"
+        "                    metas,\n",
+        "new": "                    _length_prefixes(list(map(len, bodies))),\n"
+        "                    bodies,\n",
+    },
 }
 EXTRA_TESTS = {
     "M15": [f"{S3}::test_r1_and_streamed_equality_at_1024_dimensions"],
