@@ -105,6 +105,9 @@ source documents. The previous Chroma index cannot be opened by the replacement 
 - A SQLite index that is missing, corrupt or under a wrong or missing key is kept, reported as
   `unavailable`, and refused with `document_index_unavailable`; remove the documents and upload them
   again. It is never rebuilt, overwritten or opened as plaintext.
+- API clients: the collection `status` is now one of `ready`, `requires_reupload` or `unavailable`
+  (owner decision, 2026-12-16). The OpenAPI change is additive, but a client that switches on the
+  status exhaustively must treat any value other than `ready` as not searchable.
 
 **Rollback (until SEC-2 S5 removes Chroma).** Set `DOCUMENT_INDEX_BACKEND=chroma` and restart: Chroma
 collections open again from their retained `vectorstore/` directories. Each collection records the

@@ -911,11 +911,23 @@ Detection reads names and file existence only. It never imports chromadb or read
 - **API rehydration.** A legacy collection row is **kept**, marked `requires_reupload`, and not
   rehydrated. Today a failed reopen deletes the row with only a warning log (silent loss); SEC-2 S4 removes
   that path for the legacy case.
-- **API surface.** The collection resource gains an additive status (`ready` or
-  `requires_reupload`). The OpenAPI compatibility check must classify the change as additive.
-  Document questions in that workspace return a deterministic refusal with error code
-  `legacy_index_requires_reupload` and the message "These documents were indexed by a retired
-  search backend. Upload the PDFs again to search them." No model call is made.
+- **API surface.** The collection resource gains a status. **Owner decision (2026-12-16): exactly
+  three values, `ready`, `requires_reupload` and `unavailable`.**
+  - `ready`: the index opened under the recorded backend, scope, model and key; questions run.
+  - `requires_reupload`: a legacy Chroma collection (the detection rules above). Document questions
+    in that workspace return a deterministic refusal with error code
+    `legacy_index_requires_reupload` and the message "These documents were indexed by a retired
+    search backend. Upload the PDFs again to search them."
+  - `unavailable`: a SQLite index that is missing, corrupt, or under a wrong or missing key, or that
+    otherwise failed closed on reopen. It is refused with the existing code
+    `document_index_unavailable` and never shown the legacy message, because re-uploading does not
+    explain a key or integrity failure to the operator. The index file is kept unchanged; there is
+    no plaintext fallback.
+  - In both refusals no model is called and no specialist is dispatched, before any retrieval; the
+    response names no path, key, failure category or recorded backend.
+  - The OpenAPI compatibility check classifies the change as additive (a response enum widened
+    from `ready`). A client that handles the status exhaustively can still break on a value it does
+    not know, so every client must treat any value other than `ready` as not searchable.
 - **Web UI.** The documents stage shows that message on the collection with the existing upload
   control. No new screen.
 - **Streamlit.** If a legacy `vectorstore/` directory exists, it shows the same message and does not
@@ -929,6 +941,7 @@ Detection reads names and file existence only. It never imports chromadb or read
   | Surface | Detects legacy state | What the user or operator sees | Model call |
   |---|---|---|---|
   | API | Row recorded as `chroma`, or a legacy directory | Status `requires_reupload`; refusal code `legacy_index_requires_reupload` and the message above | None |
+  | API (SQLite failure, not legacy) | Reopen fails closed | Status `unavailable`; refusal code `document_index_unavailable`; never the legacy message | None |
   | Web UI | API status | The same message, with the existing upload control | None |
   | Streamlit | Legacy directory | The same message; the directory is not opened | None |
   | MCP | `MCP_VECTORSTORE_DIR` set | Startup fails with a message naming `MCP_DOCUMENT_INDEX_PATH` | n/a (MCP makes no model calls) |

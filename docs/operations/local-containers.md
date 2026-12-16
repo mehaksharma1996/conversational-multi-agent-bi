@@ -178,8 +178,11 @@ anchor proves where the retained chain starts, not what came before. This proced
 ## Backup and restore (workspace state)
 
 `scripts/workspace_backup.py` writes one `.tar.gz` holding a consistent copy of the metadata database,
-every file of every workspace it knows, and a manifest of SHA-256 digests. Stop the API first for a clean
-point-in-time image of workspace files (the database copy is consistent either way):
+every file of every workspace it knows, and a manifest of SHA-256 digests. **Stop the API first.** The
+metadata copy is consistent either way, but workspace files, including each SQLite document index and its
+write-ahead log, are copied as files: a copy taken while the API writes can hold an index that verifies
+by digest yet fails closed as `unavailable` after restore. `restore` refuses while the API holds the
+database; `backup` does not check, so stopping the API before a backup is an operator requirement:
 
 ```powershell
 docker compose stop api
