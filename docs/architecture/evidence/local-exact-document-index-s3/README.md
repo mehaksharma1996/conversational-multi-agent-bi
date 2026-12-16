@@ -6,6 +6,10 @@ Evidence for the mandatory SEC-2 S3 owner checkpoint of
 threshold change. Measurements are indicative (`docs/operations/benchmarks.md`). All of it is
 AI-produced; no human review is recorded here.
 
+**Status (2026-12-16): S3 is accepted** for production implementation `0e6485e`; see
+[s3-acceptance-record.md](s3-acceptance-record.md). The paragraph below is the earlier status, kept as
+history.
+
 **Status at `1dfd211` (2026-12-15): S3 is not accepted.** On the Windows reference machine the
 API's real path (array behind the embedding cache) still misses P13's 25 ms. The embedding-cache
 change `ee32069` lowered it by about 21-22 ms in matched rounds (record section 11) but not below
@@ -31,6 +35,7 @@ Start with [array-interface-2026-12-14.md](array-interface-2026-12-14.md).
 | `p13-matrix-windows-49a0c49.json` | Raw controlled Windows P13 matrix after the cache change: list, array and array cached, 4 rounds |
 | [`mutate_cache.py`](mutate_cache.py) | Embedding-cache negative controls C1-C8 (8 of 8 killed) |
 | `mutation_log_cache-p9-fused.json` | C1-C8 re-run on the P9 candidate (cache code changed in `99800da`): 8 of 8 killed |
+| [s3-acceptance-record.md](s3-acceptance-record.md) | S3 acceptance record: accepted production SHA `0e6485e`, document-index identity, CI runs, R6 on Linux, checkpoint correction |
 | [s3-acceptance-packet.md](s3-acceptance-packet.md) | S3 owner acceptance packet: candidate, R1-R10, P1-P13, controls, review, limitations |
 | `p13-matrix-cached-windows-17e1a3e.json` | Raw matched Windows P13 matrix, array against array cached (API path), 4 rotated rounds |
 | `p13-keyed1024-ddbe3d0/` | Keyed 1,024-d stage diagnostic (list and array, GIL probe), one fine-instrumented round, and three isolated experiment scripts |
