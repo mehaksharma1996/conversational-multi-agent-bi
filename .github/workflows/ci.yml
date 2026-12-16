@@ -82,10 +82,13 @@ jobs:
         run: python -m scripts.run_pytest --cov --cov-report=term-missing
       - name: R4 distance export (SEC-2, synthetic fixtures only)
         # Exact store and reference distances for the frozen R1 fixtures, compared across
-        # platforms with scripts/document_index_r4_compare.py (contract section 7, R4).
+        # platforms with scripts/document_index_r4_compare.py (contract section 7, R4). The replay
+        # re-runs the 1,024-d fixture on identical committed inputs for its two platform rows.
         env:
           DOCUMENT_INDEX_R4_EXPORT: ${{ github.workspace }}/r4-export
-        run: python -m scripts.run_pytest --target tests/test_document_index_r4_export.py -q
+        run: >-
+          python -m scripts.run_pytest --target tests/test_document_index_r4_export.py
+          --target tests/test_document_index_r4_replay.py -q
       - name: Upload R4 distances
         if: always()
         uses: actions/upload-artifact@v7
