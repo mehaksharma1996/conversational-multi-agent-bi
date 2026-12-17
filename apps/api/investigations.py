@@ -43,6 +43,8 @@ from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 from apps.api.consent_notices import effective_recipients
+from apps.api.errors import ResourceNotFoundError
+from apps.api.evidence_dispatch import DispatchRetriever
 from apps.api.investigation_content import (
     VerifiedContent,
     read_verified_content,
@@ -136,6 +138,8 @@ ErrorCode = Literal[
     "investigation_not_pending",
     "decision_refused",
     "sql_wave_not_pending",
+    "legacy_index_requires_reupload",
+    "document_index_unavailable",
 ]
 
 
@@ -222,17 +226,23 @@ class _WorkspaceAuthority:
         repository: LocalResourceRepository,
         clock: _SystemClock,
         recipients: Callable[[InvestigationScope], frozenset[str] | None],
+        documents: _DocumentResolver | None = None,
     ) -> None:
         self._repository = repository
         self._clock = clock
         self._recipients = recipients
+        self._documents = documents
 
     def current(self, scope: InvestigationScope, epoch: int) -> AuthorityStatus:
         if epoch != AUTHORITY_EPOCH:
             return AuthorityStatus.REVOKED
+        if self._documents is not None and not self._documents.is_current():
+            return AuthorityStatus.REVOKED
         try:
-            workspace = self._repository.get_workspace(scope.workspace_id, scope.tenant_id)
-        except LookupError:
+            workspace = self._repository.workspace_for_dispatch(
+                scope.workspace_id, scope.tenant_id, scope.document_collection_id
+            )
+        except (LookupError, ResourceNotFoundError):
             return AuthorityStatus.REVOKED
         if workspace.expires_at <= self._clock.now():
             return AuthorityStatus.REVOKED
@@ -258,6 +268,10 @@ class _TableResolver:
 class _DocumentResolver:
     def __init__(self, repository: LocalResourceRepository) -> None:
         self._repository = repository
+        self._retriever: DispatchRetriever | None = None
+
+    def is_current(self) -> bool:
+        return self._retriever is None or self._retriever.is_current()
 
     def resolve(self, scope: InvestigationScope, epoch: int) -> Retriever | None:
         if scope.document_collection_id is None:
@@ -265,9 +279,15 @@ class _DocumentResolver:
         collection = self._repository.get_document_collection(
             scope.document_collection_id, scope.tenant_id
         )
-        if collection.workspace_id != scope.workspace_id:
-            return None
-        return collection.retriever
+        if collection.workspace_id != scope.workspace_id or collection.retriever is None:
+            return None  # an unusable index is never searched (SEC-2 S4)
+        if self._retriever is None:
+            workspace_id = scope.workspace_id
+            self._retriever = DispatchRetriever(
+                collection.retriever,
+                version=lambda: self._repository.document_version(workspace_id),
+            )
+        return self._retriever
 
 
 def _consent(workspace: WorkspaceRecord) -> ConsentSnapshot:
@@ -439,6 +459,16 @@ class InvestigationRuntime:
         message = self._repository.get_message(message_id, tenant_id)
         if message.conversation_id != conversation.id or not source_is_proposal(message):
             raise InvestigationRequestError("source_message_invalid", 422)
+        if conversation.document_collection_id is not None:
+            # SEC-2 S4: documents that cannot answer stop the request before any planning model
+            # or specialist runs, with the same codes as a question.
+            documents = self._repository.get_document_collection(
+                conversation.document_collection_id, tenant_id
+            )
+            if documents.status == "requires_reupload":
+                raise InvestigationRequestError("legacy_index_requires_reupload", 409)
+            if documents.status != "ready":
+                raise InvestigationRequestError("document_index_unavailable", 409)
         with self._lock:
             try:
                 existing = self._records.replay(
@@ -649,15 +679,18 @@ class InvestigationRuntime:
                 provider_envelope=provider.envelope,
             )
             self._records.update(investigation_id, tenant, status=S.RUNNING)
+            documents = _DocumentResolver(self._repository)
             run = InvestigationExecutionRun(
                 proposal=proposal,
                 authority=authority,
                 approvals=self.approvals,
                 grant=grant,
-                live=self._live_check,
+                live=_WorkspaceAuthority(
+                    self._repository, self._clock, self._required_recipients, documents
+                ),
                 clock=self._clock,
                 cancellation=ctx,
-                document_resolver=_DocumentResolver(self._repository),
+                document_resolver=documents,
                 llm_client=provider.llm_client,
                 max_input_tokens_per_call=provider.max_input_tokens_per_call,
                 table_resolver=_TableResolver(self._repository),

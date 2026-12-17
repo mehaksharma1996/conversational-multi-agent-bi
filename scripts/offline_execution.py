@@ -1,10 +1,11 @@
 """Run offline Python tools without exposing the repository's dotenv file.
 
-ChromaDB 1.5.x asks Pydantic Settings to read ``.env`` from the process working
-directory, independently of python-dotenv.  Offline tools therefore need both a
-dotenv-disable flag and a working directory that cannot contain the repository's
-``.env``.  This module is deliberately standard-library-only so entry points can
-import and invoke it before importing application or ChromaDB modules.
+A dependency can read ``.env`` from the process working directory independently of
+python-dotenv (ChromaDB 1.5.x did, through Pydantic Settings, until SEC-2 S5 removed
+it).  Offline tools therefore keep both a dotenv-disable flag and a working directory
+that cannot contain the repository's ``.env``.  This module is deliberately
+standard-library-only so entry points can import and invoke it before importing
+application modules.
 """
 
 from __future__ import annotations

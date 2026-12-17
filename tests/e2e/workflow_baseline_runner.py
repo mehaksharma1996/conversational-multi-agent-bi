@@ -8,9 +8,9 @@ The pytest suite runs it as the CI check (``tests/test_workflow_baseline.py``); 
     python -m tests.e2e.workflow_baseline_runner --update --justification "why this is right"
 
 The module entry point automatically re-execs from a temporary working directory with
-``PYTHON_DOTENV_DISABLED=1`` and the repository on ``PYTHONPATH``. ChromaDB reads ``.env`` from the
-working directory on its own, so disabling python-dotenv alone is not enough. The inner command
-still refuses to run if that isolation contract is missing.
+``PYTHON_DOTENV_DISABLED=1`` and the repository on ``PYTHONPATH``. ChromaDB (removed in SEC-2 S5)
+read ``.env`` from the working directory on its own; the isolation stays so no dependency can.
+The inner command still refuses to run if that isolation contract is missing.
 
 The harness adds instrumentation around the unchanged application; it changes no product code:
 
@@ -256,7 +256,6 @@ def run_baseline(
     settings = Settings(
         app_data_dir=data_dir,
         sqlite_db_path=data_dir / "sqlite" / "app.db",
-        chroma_persist_dir=data_dir / "vectorstore",
         gemini_api_key=SCRIPTED_SECRET,
         gemini_model=MODEL,
         embedding_model="deterministic-scripted",
@@ -368,7 +367,7 @@ def isolation_problems() -> list[str]:
         problems.append("set PYTHON_DOTENV_DISABLED=1")
     cwd = Path.cwd().resolve()
     if (cwd / ".env").exists():
-        problems.append("start from a working directory that has no .env (ChromaDB reads it)")
+        problems.append("start from a working directory that has no .env")
     if cwd == ROOT.resolve():
         problems.append("do not start from the repository root")
     return problems

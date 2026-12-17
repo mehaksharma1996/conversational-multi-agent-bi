@@ -24,6 +24,9 @@ shape, determinism of the data, and that no content reaches the report.
 
 ## Baseline (2026-10-06, commit f252cef)
 
+These are Chroma-era figures. Since SEC-2 S5 the retrieval and pdf groups run on the sqlite document
+index only (`--index-backend sqlite`), so rerun them before comparing.
+
 Machine: Windows 11 (10.0.26300), AMD64 Family 25 Model 80 (12 logical CPUs), CPython 3.14.3,
 pandas 3.0.6, numpy 2.5.3, scikit-learn 1.9.1, chromadb 1.5.9. Seed 20261006. Medians in ms.
 
@@ -108,3 +111,26 @@ original inputs from #31b.
 
 Single machine, single run of five repeats, a laptop with background load, Python 3.14. The hashing
 embedder is much cheaper than a transformer. Treat differences under ~20% as noise.
+
+## Controlled Linux document-index run (SEC-2 amendment A1 / A1-M)
+
+The `document_index` group above stays indicative. For SEC-2 performance acceptance, contract
+section 15 decision 11 makes Linux the binding platform for P1-P8, P10 and P13 and keeps P9, P11 and
+P12 binding on Windows and Linux. `.github/workflows/sec2-linux-benchmark.yml` produces that
+evidence in one job on a fresh GitHub-hosted runner, with every measurement run in sequence:
+
+```bash
+python -m scripts.document_index_benchmark "$WORK/p13" p13-matrix 4 8 \
+  384,1024 sqlite,sqlite-keyed array,array-cached,array-bound,list no-replace > p13-matrix.json
+python -m scripts.document_index_benchmark "$WORK/p9" p9-matrix 3 \
+  384,1024 sqlite,sqlite-keyed list,array,array-cached,array-bound > p9-matrix.json
+python -m scripts.run_benchmarks --only document_index --output document-index-standard.json
+python -m scripts.document_index_linux_acceptance p13-matrix.json p9-matrix.json
+```
+
+Each P13 and P9 child records load averages and `/proc/stat` CPU ticks before and after it; the
+summary reports steal and busy share per round and flags rounds above 5 % steal without dropping
+them. The runner's CPU, memory, kernel, image and installed packages go into `runner.txt`. A shared
+runner is not production hardware: these figures never validate a production machine.
+`array-bound` is `array-cached` with `bind_workspace=True`, as `packages/retrieval/service.py`
+composes the API embedder.

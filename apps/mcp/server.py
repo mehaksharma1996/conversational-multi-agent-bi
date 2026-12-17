@@ -32,8 +32,9 @@ from apps.mcp.core import (
 from packages.governance import AuditRecorder, JsonlAuditSink
 from packages.observability import Telemetry
 from src.documents.embedding import SentenceTransformerEmbedder
+from src.documents.index_selection import open_document_index
 from src.documents.retriever import DocumentRetriever, Retriever
-from src.documents.vector_store import ChromaDocumentStore
+from src.documents.sqlite_index import configure_vector_cache
 
 SERVER_NAME = "conversational-bi-guarded-data"
 SERVER_INSTRUCTIONS = (
@@ -117,12 +118,24 @@ def _guard(operation):
 def build_core_from_config(config: McpConfig) -> GuardedDataCore:
     recorder = AuditRecorder(JsonlAuditSink(config.audit_dir), Telemetry())
     retriever: Retriever | None = None
-    if config.vectorstore_dir is not None:
-        store = ChromaDocumentStore(
-            config.vectorstore_dir,
-            SentenceTransformerEmbedder(config.settings.embedding_model),
-            collection_name=config.collection_name,
+    settings = config.settings
+    store = None
+    if config.document_index_path is not None:
+        # Read-only (mode=ro): a write raises PermissionError, and the open fails closed when it
+        # would need recovery. The recorded scope must equal this server's tenant and workspace.
+        configure_vector_cache(settings.document_index_cache_max_mb)
+        store = open_document_index(
+            "sqlite",
+            directory=config.document_index_path.parent,
+            embedder=SentenceTransformerEmbedder(settings.embedding_model),
+            embedding_model=settings.embedding_model,
+            scope=config.document_index_scope,
+            encryption_key=settings.sqlite_encryption_key,
+            encryption_required=settings.document_index_encryption_required,
+            read_only=True,
+            index_file=config.document_index_path,
         )
+    if store is not None:
         retriever = DocumentRetriever(
             store,
             max_distance=config.settings.retrieval_max_distance,

@@ -70,7 +70,7 @@ embedding model download; it is covered by the API tests and evaluations.
 
 | Volume | Mounted at | Holds | Persists across restart | Back up? |
 |---|---|---|---|---|
-| `bi-data` | `/data` | Workspace metadata database (`api/.metadata/`), uploaded files, per-workspace SQLite and Chroma files | Everything a user creates in a workspace does (see below); only a pending SQL approval and jobs do not | **Yes** ([workspace backup](#backup-and-restore-workspace-state)) |
+| `bi-data` | `/data` | Workspace metadata database (`api/.metadata/`), uploaded files, per-workspace SQLite files, including the document index (`docindex/`), and any legacy Chroma index (`vectorstore/`) | Everything a user creates in a workspace does (see below); only a pending SQL approval and jobs do not | **Yes** ([workspace backup](#backup-and-restore-workspace-state)) |
 | `bi-audit` | `/audit` | Append-only audit log (`<tenant>.jsonl`) | Yes | **Yes** |
 | `bi-models` | `/models` | Hugging Face model cache | Yes | Optional |
 
@@ -91,6 +91,21 @@ account for. Local development without Compose keeps the old process-local behav
 
 Other knobs (limits, retention, retrieval distance) are environment variables listed in
 `.env.example`; add any of them under `environment:` in a `compose.override.yaml`.
+
+**Settings that are refused or ignored.** The application has no external tracing and no remote
+vector store, so configuration cannot add either:
+
+- The API, the Streamlit UI, and the MCP server refuse to start when LangSmith or LangChain
+  tracing is configured (`config/tracing_guard.py`). The refused variables are
+  `LANGSMITH_TRACING`, `LANGSMITH_TRACING_V2`, `LANGCHAIN_TRACING`, `LANGCHAIN_TRACING_V2`, the
+  `*_OTEL_ENABLED` and `*_OTEL_ONLY` variables, `LANGCHAIN_HANDLER`, and `*_RUNS_ENDPOINTS`, in
+  both the `LANGSMITH_` and `LANGCHAIN_` forms. The error names the variable but never prints its
+  value. Unset it, or set it to `false`, and restart. Otherwise LangSmith tracing is disabled
+  process-wide.
+- The Chroma backend was removed in SEC-2 S5. `DOCUMENT_INDEX_BACKEND=chroma` and
+  `CHROMA_PERSIST_DIR` stop startup with a message; other `CHROMA_*` variables and
+  `ANONYMIZED_TELEMETRY` are no longer read. Use `DOCUMENT_INDEX_BACKEND=pgvector` for the
+  supported server backend ([migration and rollback](migration-and-rollback.md)).
 
 ## Stop, restart, reset
 
@@ -162,8 +177,11 @@ anchor proves where the retained chain starts, not what came before. This proced
 ## Backup and restore (workspace state)
 
 `scripts/workspace_backup.py` writes one `.tar.gz` holding a consistent copy of the metadata database,
-every file of every workspace it knows, and a manifest of SHA-256 digests. Stop the API first for a clean
-point-in-time image of workspace files (the database copy is consistent either way):
+every file of every workspace it knows, and a manifest of SHA-256 digests. **Stop the API first.** The
+metadata copy is consistent either way, but workspace files, including each SQLite document index and its
+write-ahead log, are copied as files: a copy taken while the API writes can hold an index that verifies
+by digest yet fails closed as `unavailable` after restore. `restore` refuses while the API holds the
+database; `backup` does not check, so stopping the API before a backup is an operator requirement:
 
 ```powershell
 docker compose stop api
@@ -176,7 +194,9 @@ docker compose up -d --wait api
 ```
 
 `verify` and `restore` check every digest, reject unsafe archive paths, run SQLite integrity checks on the
-metadata and on any Chroma index database, and confirm ownership: each file lives under the tenant its row
+metadata and on every plaintext document index, legacy Chroma index or content database (an encrypted index is
+covered by its digest and reopened with the deployment's key on start), report any legacy Chroma index (kept
+and restored where it was, never into the SQLite store), and confirm ownership: each file lives under the tenant its row
 names, each upload matches its recorded digest, and no file exists that metadata does not own. To restore:
 
 ```powershell
@@ -246,8 +266,8 @@ docker compose --profile streamlit up -d --wait streamlit   # http://127.0.0.1:8
 ```
 
 It uses its own developer-only image (`Dockerfile.streamlit`, `requirements-streamlit.lock`), never
-the API image, and keeps its own per-session data below `/data/sessions`. That lock keeps Pillow
-12.3.0, which has known advisories, so use the profile only for trusted local development; see
+the API image, and keeps its own per-session data below `/data/sessions`. CI does not audit that
+lock, so use the profile only for trusted local development; see
 [the Streamlit developer environment](streamlit-developer-environment.md). Streamlit does not
 emit the API's audit events. Its disposition is governed by [ADR 0009](../adr/0009-streamlit-migration.md).
 
@@ -278,3 +298,7 @@ emit the API's audit events. Its disposition is governed by [ADR 0009](../adr/00
   both images; it is not a deployed monitoring or supply-chain service.
 - Compose and the smoke test were validated in CI on Linux; other Docker hosts (Docker Desktop on
   Windows/macOS) use the same images but are not part of CI.
+- Supported production deployment environment (owner decision, 2026-12-15): Linux containers built
+  from these images only. Windows and Linux are supported development environments. No hosting
+  provider, hardware size or production deployment has been selected or validated; that is DEP-1.
+  Performance acceptance for production uses a controlled Linux run (ADR 0027, amendment A1).

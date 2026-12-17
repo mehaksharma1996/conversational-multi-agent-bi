@@ -71,3 +71,33 @@ describe("DocumentUpload (UI-5, #153)", () => {
     expect(screen.getByRole("button", { name: "Remove policy.pdf from the selection" })).toBeDisabled();
   });
 });
+
+describe("DocumentUpload: SEC-2 S4 indexes that cannot answer", () => {
+  it("shows the exact re-upload message for a legacy collection and keeps the upload control", () => {
+    setup({ collection: { ...documentCollectionFixture, status: "requires_reupload" } });
+
+    const sources = screen.getByRole("region", { name: "Indexed documents" });
+    expect(within(sources).getByRole("status")).toHaveTextContent(
+      "These documents were indexed by a retired search backend. Upload the PDFs again to search them.",
+    );
+    expect(sources).toHaveTextContent("conversation history are kept");
+    expect(sources).not.toHaveTextContent("Indexed 1 document(s)");
+    expect(sources).not.toHaveTextContent("Answers may cite");
+    expect(within(sources).getByRole("list", { name: "Documents to upload again" })).toHaveTextContent(
+      "policy.pdf",
+    );
+    expect(screen.getByLabelText("PDF documents")).toBeEnabled();
+  });
+
+  it("never shows the legacy message for an index that failed closed, and offers removal first", async () => {
+    const user = userEvent.setup();
+    const props = setup({ collection: { ...documentCollectionFixture, status: "unavailable" } });
+
+    const sources = screen.getByRole("region", { name: "Indexed documents" });
+    expect(sources).toHaveTextContent("The search index for these documents cannot be used.");
+    expect(sources).toHaveTextContent("Remove the indexed documents, then upload the PDFs again.");
+    expect(sources).not.toHaveTextContent("retired search backend");
+    await user.click(screen.getByRole("button", { name: "Remove indexed documents" }));
+    expect(props.onRemove).toHaveBeenCalledTimes(1);
+  });
+});

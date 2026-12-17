@@ -1,0 +1,99 @@
+{
+ "chroma": {
+  "metrics": {
+   "cases": 5,
+   "recall_at_k": 1.0,
+   "precision_at_k": 0.6,
+   "mrr": 0.8,
+   "dense_control_recall_at_k": 0.6,
+   "dense_control_mrr": 0.4667,
+   "rerank_recall_at_k": 1.0,
+   "rerank_mrr": 0.9
+  },
+  "passed": 6,
+  "cases": 6,
+  "failed": []
+ },
+ "exact": {
+  "metrics": {
+   "cases": 5,
+   "recall_at_k": 1.0,
+   "precision_at_k": 0.6,
+   "mrr": 0.8,
+   "dense_control_recall_at_k": 0.6,
+   "dense_control_mrr": 0.4667,
+   "rerank_recall_at_k": 1.0,
+   "rerank_mrr": 0.9
+  },
+  "passed": 6,
+  "cases": 6,
+  "failed": []
+ },
+ "ranking_lists_compared": 18,
+ "ranking_lists_differing": 2,
+ "max_abs_distance_diff_same_item": 0.0,
+ "differences": {
+  "retrieval-rare-word-missed-by-dense/hybrid": {
+   "chroma": [
+    [
+     11,
+     "handbook.pdf",
+     0.661938
+    ],
+    [
+     12,
+     "handbook.pdf",
+     null
+    ],
+    [
+     4,
+     "handbook.pdf",
+     0.687228
+    ]
+   ],
+   "exact": [
+    [
+     11,
+     "handbook.pdf",
+     0.661938
+    ],
+    [
+     12,
+     "handbook.pdf",
+     null
+    ],
+    [
+     7,
+     "handbook.pdf",
+     0.687228
+    ]
+   ]
+  },
+  "retrieval-rare-word-missed-by-dense/dense": {
+   "chroma": [
+    [
+     11,
+     "handbook.pdf",
+     0.661938
+    ],
+    [
+     4,
+     "handbook.pdf",
+     0.687228
+    ]
+   ],
+   "exact": [
+    [
+     11,
+     "handbook.pdf",
+     0.661938
+    ],
+    [
+     7,
+     "handbook.pdf",
+     0.687228
+    ]
+   ]
+  }
+ }
+}

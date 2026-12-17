@@ -1,0 +1,26 @@
+{
+  "a": {
+    "commit": "f8af2080583997948a0c550fb79350983e7da8cb",
+    "platform": "Windows-11-10.0.26300-SP0"
+  },
+  "b": {
+    "commit": "f8af2080583997948a0c550fb79350983e7da8cb",
+    "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43"
+  },
+  "same_commit": true,
+  "tau": 1e-06,
+  "distances_compared": 11036,
+  "one_sided_near_tie_members": 0,
+  "max_store_distance_difference": 1.7881393432617188e-07,
+  "max_reference_distance_difference": 0.0,
+  "inputs_differing": {
+    "r1-1024-streamed": {
+      "rows": 2,
+      "queries": 0
+    }
+  },
+  "results_skipped_for_differing_inputs": 8,
+  "violations": [],
+  "violation_count": 0,
+  "r4": "pass_on_identical_inputs"
+}

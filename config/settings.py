@@ -34,13 +34,18 @@ ALLOWED_OIDC_SIGNING_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "ES256",
 INVESTIGATION_MODEL_PROVIDERS = ("none", "openai_responses")
 _MODEL_SNAPSHOT = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}-\d{4}-\d{2}-\d{2}")
 _REVIEW_ID = re.compile(r"[a-z0-9][a-z0-9.\-]{0,63}")
+# ADR 0027: ``sqlite`` is the default since SEC-2 S4; the ``chroma`` backend was removed in S5.
+DOCUMENT_INDEX_BACKENDS = ("sqlite", "pgvector")
+# Must equal src/documents/sqlite_index.py (asserted by tests; settings never import NumPy).
+DOCUMENT_INDEX_CACHE_DEFAULT_MB = 256
+DOCUMENT_INDEX_CACHE_MIN_MB = 32
+DOCUMENT_INDEX_CACHE_MAX_MB = 4096
 
 
 @dataclass(frozen=True)
 class Settings:
     app_data_dir: Path
     sqlite_db_path: Path
-    chroma_persist_dir: Path
     gemini_api_key: str | None
     gemini_model: str
     embedding_model: str
@@ -90,7 +95,10 @@ class Settings:
     oidc_client_secret: str | None = field(default=None, repr=False)
     oidc_redirect_uri: str | None = None
     oidc_scopes: tuple[str, ...] = ("openid",)
-    document_index_backend: str = "chroma"
+    document_index_backend: str = "sqlite"
+    # The sqlite backend's directory (``DOCUMENT_INDEX_DIR``); never the Chroma directory.
+    document_index_dir: Path | None = None
+    document_index_cache_max_mb: int = DOCUMENT_INDEX_CACHE_DEFAULT_MB
     postgres_dsn: str | None = field(default=None, repr=False)
     postgres_auto_migrate: bool = False
     llm_providers: tuple[str, ...] = ("gemini",)
@@ -286,10 +294,60 @@ class Settings:
         if review is not None and _REVIEW_ID.fullmatch(review) is None:
             raise ValueError("INVESTIGATION_MODEL_REVIEW must be a review record identifier.")
 
+    @property
+    def confidential_production(self) -> bool:
+        """Interim confidential-production signal (ADR 0027 decision 5): ``API_AUTH_MODE=oidc``.
+
+        OIDC is the only mode that serves users other than the local operator. This is a proxy
+        until DEP-1 (#159) defines an explicit production profile; it is not a classification.
+        """
+        return self.api_auth_mode == "oidc"
+
+    @property
+    def document_index_encryption_required(self) -> bool:
+        """Whether a sqlite document index must be keyed (contract section 8, layer 2)."""
+        return self.confidential_production
+
+    @property
+    def document_index_encrypted(self) -> bool:
+        """True when this application writes the document index encrypted (telemetry only)."""
+        return self.document_index_backend == "sqlite" and self.sqlite_encryption_key is not None
+
+    def validate_encryption_configuration(self) -> None:
+        """Confidential production persistence needs a valid key (contract section 8, layer 1).
+
+        Refuses startup in ``API_AUTH_MODE=oidc`` without ``APP_ENCRYPTION_KEY``, whatever the
+        document index backend, so no backend choice can bypass it. It covers ``app.db`` and
+        ``content.db`` as well as the document index. Messages name the variable, never a value.
+        """
+        key = self.sqlite_encryption_key
+        if key is not None and len(key) != 32:
+            raise ValueError("APP_ENCRYPTION_KEY must decode to exactly 32 bytes.")
+        if self.confidential_production and key is None:
+            raise ValueError(
+                "API_AUTH_MODE=oidc is treated as confidential production and requires "
+                "APP_ENCRYPTION_KEY (64 hexadecimal characters); refusing to start unencrypted."
+            )
+
     def validate_document_index_configuration(self) -> None:
-        """The pgvector backend is opt-in; it fails closed without a DSN from the environment."""
-        if self.document_index_backend not in {"chroma", "pgvector"}:
-            raise ValueError("DOCUMENT_INDEX_BACKEND must be 'chroma' or 'pgvector'.")
+        """Known backend, bounded cache ceiling; pgvector fails closed without a DSN."""
+        if self.document_index_backend == "chroma":
+            raise ValueError(
+                "DOCUMENT_INDEX_BACKEND=chroma was removed; use sqlite (the default). Collections "
+                "it built are kept and must be uploaded again."
+            )
+        if self.document_index_backend not in DOCUMENT_INDEX_BACKENDS:
+            raise ValueError("DOCUMENT_INDEX_BACKEND must be 'sqlite' or 'pgvector'.")
+        ceiling = self.document_index_cache_max_mb
+        if (
+            isinstance(ceiling, bool)
+            or not isinstance(ceiling, int)
+            or not DOCUMENT_INDEX_CACHE_MIN_MB <= ceiling <= DOCUMENT_INDEX_CACHE_MAX_MB
+        ):
+            raise ValueError(
+                f"DOCUMENT_INDEX_CACHE_MAX_MB must be an integer between "
+                f"{DOCUMENT_INDEX_CACHE_MIN_MB} and {DOCUMENT_INDEX_CACHE_MAX_MB}."
+            )
         if self.document_index_backend == "pgvector":
             dsn = (self.postgres_dsn or "").strip()
             if not dsn.startswith(("postgresql://", "postgres://")):
@@ -426,7 +484,7 @@ class Settings:
         return replace(
             self,
             sqlite_db_path=session_dir / "sqlite" / "app.db",
-            chroma_persist_dir=session_dir / "vectorstore",
+            document_index_dir=session_dir / "docindex",
             tenant_id=tenant_id,
             session_id=session_id,
         )
@@ -434,11 +492,17 @@ class Settings:
 
 def get_settings() -> Settings:
     data_dir = Path(os.getenv("APP_DATA_DIR", "data"))
+    backend = os.getenv("DOCUMENT_INDEX_BACKEND", "sqlite").strip().lower()
+    if _optional_text("CHROMA_PERSIST_DIR") is not None:
+        # The retired variable never silently configures anything (contract section 13).
+        raise ValueError(
+            "CHROMA_PERSIST_DIR configured the Chroma backend, which was removed; unset it. "
+            "DOCUMENT_INDEX_DIR names the local index directory of the default sqlite backend."
+        )
 
     settings = Settings(
         app_data_dir=data_dir,
         sqlite_db_path=Path(os.getenv("SQLITE_DB_PATH", data_dir / "sqlite" / "app.db")),
-        chroma_persist_dir=Path(os.getenv("CHROMA_PERSIST_DIR", data_dir / "vectorstore")),
         gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
         embedding_model=os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
@@ -489,7 +553,11 @@ def get_settings() -> Settings:
         oidc_client_secret=_optional_text("OIDC_CLIENT_SECRET"),
         oidc_redirect_uri=_optional_text("OIDC_REDIRECT_URI"),
         oidc_scopes=_scopes("OIDC_SCOPES"),
-        document_index_backend=os.getenv("DOCUMENT_INDEX_BACKEND", "chroma").strip().lower(),
+        document_index_backend=backend,
+        document_index_dir=_optional_path("DOCUMENT_INDEX_DIR") or data_dir / "docindex",
+        document_index_cache_max_mb=_integer(
+            "DOCUMENT_INDEX_CACHE_MAX_MB", DOCUMENT_INDEX_CACHE_DEFAULT_MB
+        ),
         postgres_dsn=os.getenv("POSTGRES_DSN") or None,
         postgres_auto_migrate=_flag("POSTGRES_AUTO_MIGRATE"),
         llm_providers=tuple(name.lower() for name in _csv_values("LLM_PROVIDERS", ("gemini",))),
@@ -532,6 +600,7 @@ def get_settings() -> Settings:
         openai_api_key=os.getenv("OPENAI_API_KEY") or None,
     )
     settings.validate_identity_configuration()
+    settings.validate_encryption_configuration()
     settings.validate_llm_pricing()
     settings.validate_llm_configuration()
     settings.validate_document_index_configuration()
@@ -564,6 +633,16 @@ def _positive_int(name: str, default: int) -> int:
     if value < 1:
         raise ValueError(f"{name} must be at least 1.")
     return value
+
+
+def _integer(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer.") from exc
 
 
 def _optional_positive_int(name: str) -> int | None:

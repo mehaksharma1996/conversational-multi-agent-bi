@@ -12,6 +12,11 @@ exclude = [".venv", "data", "work", "outputs"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 
+[tool.ruff.lint.isort]
+# Declared rather than detected from the tree, so the historical SEC-2 evidence scripts that import
+# the removed src.documents.vector_store keep their original import order (SEC-2 S5).
+known-first-party = ["apps", "config", "packages", "scripts", "src", "tests"]
+
 [tool.mypy]
 python_version = "3.14"
 check_untyped_defs = true

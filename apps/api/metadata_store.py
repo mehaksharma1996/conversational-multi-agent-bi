@@ -142,7 +142,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         3,
-        "document collections (the index itself lives in Chroma or pgvector)",
+        "document collections (the index itself lives in the SQLite index or pgvector)",
         (
             """
             CREATE TABLE document_collections (

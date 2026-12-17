@@ -18,6 +18,12 @@ from packages.analytics.contracts import (
 )
 from packages.retrieval import DocumentApplicationService, IndexDocumentsCommand
 from src.analytics.pipeline import AnalysisBundle
+from src.documents.index_selection import (
+    index_directory,
+    legacy_chroma_index_present,
+    sqlite_index_path,
+)
+from src.documents.index_types import DocumentIndexError
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.documents.retriever import DocumentRetriever
 from src.ingestion.tabular_loader import LoadedTable
@@ -72,14 +78,29 @@ class ApiRehydrator:
         index_backend: str,
         chunk_count: int,
     ) -> DocumentRetriever:
-        """Reopen the persisted index with the backend it was built with and verify its size."""
+        """Reopen the persisted index with the backend it was built with and verify its size.
+
+        A Chroma-built index is legacy (SEC-2 S4, contract section 11). It is refused before any
+        path is touched: no file is opened or read. The Chroma backend was removed in SEC-2 S5.
+        """
         settings = self._settings
+        if index_backend == "chroma":
+            raise DocumentIndexError("legacy_index_requires_reupload")
         if self._documents is None:
             raise ValueError("Document recovery is not configured.")
+        # The row's recorded backend picks the directory and the store: an index is never read
+        # as another backend's (ADR 0027).
+        directory = index_directory(workspace_dir, index_backend)
+        if index_backend == "sqlite" and not sqlite_index_path(directory).is_file():
+            # A missing file fails closed without a read-write open creating an empty one. A Chroma
+            # ``vectorstore/`` index beside it makes the workspace legacy (contract section 11).
+            if legacy_chroma_index_present(workspace_dir):
+                raise DocumentIndexError("legacy_index_requires_reupload")
+            raise DocumentIndexError("index_unreadable")
         return self._documents.open_existing(
             IndexDocumentsCommand(
                 documents=(),
-                persist_dir=workspace_dir / "vectorstore",
+                persist_dir=directory,
                 embedding_model=settings.embedding_model,
                 max_pages=settings.max_pdf_pages,
                 max_chunks=settings.max_document_chunks,
@@ -96,6 +117,8 @@ class ApiRehydrator:
                 pgvector_auto_migrate=False,
                 cache_tenant_id=tenant_id,
                 cache_workspace_id=workspace_id,
+                encryption_key=settings.sqlite_encryption_key,
+                encryption_required=settings.document_index_encryption_required,
             ),
             chunk_count,
         )

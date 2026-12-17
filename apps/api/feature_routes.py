@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
@@ -35,6 +36,7 @@ from apps.api.dependencies import (
     get_repository,
 )
 from apps.api.errors import STANDARD_ERROR_RESPONSES, ApiError, ResourceConflictError
+from apps.api.evidence_dispatch import DispatchRetriever
 from apps.api.http_semantics import DOWNLOAD_SEMANTICS, NON_IDEMPOTENT_CREATE_SEMANTICS
 from apps.api.models import (
     ConsentNoticeResponse,
@@ -56,7 +58,12 @@ from apps.api.models import (
 from apps.api.observability import ApiObservability
 from apps.api.pagination import decode_cursor, encode_cursor
 from apps.api.rate_limit import InMemoryRateLimiter, enforce_rate_limit
-from apps.api.repository import LocalResourceRepository, WorkspaceRecord
+from apps.api.repository import (
+    ConversationRecord,
+    DocumentCollectionRecord,
+    LocalResourceRepository,
+    WorkspaceRecord,
+)
 from apps.api.serializers import (
     conversation_response,
     document_collection_response,
@@ -74,9 +81,12 @@ from src.agents.rag_agent import RAGAgentError
 from src.agents.report_agent import report_to_markdown
 from src.agents.sql_agent import SQLAgentError
 from src.documents.embedding import EmbeddingError
+from src.documents.index_selection import index_directory
+from src.documents.index_types import LEGACY_INDEX_MESSAGE, DocumentIndexError
 from src.documents.pgvector_store import psycopg_connection_factory
 from src.ingestion.pdf_loader import PDFLoadError
 from src.llm.base import LLMClient, LLMConfigurationError, LLMGenerationError
+from src.llm.dispatch import AuthorizedClient
 from src.memory.session_memory import remember_question
 from src.orchestration.investigation_routing import INVESTIGATION_ROUTE_VERSION
 from src.orchestration.langgraph_orchestrator import OrchestratorResult, QuestionOrchestrator
@@ -309,6 +319,25 @@ def _consent_response(
     )
 
 
+UNAVAILABLE_INDEX_MESSAGE = (
+    "The workspace's document index cannot be used. Delete the documents and upload them again."
+)
+
+
+def _require_searchable_documents(documents: DocumentCollectionRecord | None) -> None:
+    """Refuse before any model or specialist runs when the collection cannot answer (SEC-2 S4).
+
+    A legacy collection gets the contract's code and sentence (section 11). One that failed closed
+    after a restart gets the existing ``document_index_unavailable`` code. Neither reveals a path,
+    a category or the recorded backend.
+    """
+    if documents is None or documents.status == "ready":
+        return
+    if documents.status == "requires_reupload":
+        raise ResourceConflictError("legacy_index_requires_reupload", LEGACY_INDEX_MESSAGE)
+    raise ResourceConflictError("document_index_unavailable", UNAVAILABLE_INDEX_MESSAGE)
+
+
 def _require_question_consent(workspace: WorkspaceRecord, settings: Settings) -> None:
     """Refuse a model-backed step unless consent in force covers the question model's recipients."""
     recipients = settings.hosted_recipients()
@@ -317,6 +346,39 @@ def _require_question_consent(workspace: WorkspaceRecord, settings: Settings) ->
             "gemini_consent_required",
             "Accept the Gemini data-sharing notice before asking model-backed questions.",
         )
+
+
+def _dispatch_retriever(
+    repository: LocalResourceRepository,
+    conversation: ConversationRecord,
+    documents: DocumentCollectionRecord | None,
+) -> DispatchRetriever | None:
+    """Bind dispatch to the workspace's document-change version (#262); only usable indexes."""
+    if documents is None or documents.retriever is None:
+        return None
+    workspace_id = conversation.workspace_id
+    return DispatchRetriever(
+        documents.retriever, version=lambda: repository.document_version(workspace_id)
+    )
+
+
+def _question_client(
+    client: LLMClient,
+    repository: LocalResourceRepository,
+    conversation: ConversationRecord,
+    tenant_id: str,
+    settings: Settings,
+    retriever: DispatchRetriever | None,
+) -> AuthorizedClient:
+    def authorize() -> None:
+        if retriever is not None and not retriever.is_current():
+            raise LLMConfigurationError("The document index changed.")
+        workspace = repository.workspace_for_dispatch(
+            conversation.workspace_id, tenant_id, conversation.document_collection_id
+        )
+        _require_question_consent(workspace, settings)
+
+    return AuthorizedClient(client, authorize)
 
 
 WORKSPACE_EXPORT_RESPONSES = {
@@ -448,48 +510,72 @@ async def create_document_collection(
         ) as operation:
             # Extraction, embedding, and index writes are blocking and can run for many seconds;
             # keep them off the event loop so health checks and other requests stay responsive.
-            indexed = await run_in_threadpool(
-                service.index,
-                IndexDocumentsCommand(
-                    documents=tuple(payloads),
-                    persist_dir=repository.workspace_dir(workspace_id, identity.tenant_id)
-                    / "vectorstore",
-                    embedding_model=settings.embedding_model,
-                    max_pages=settings.max_pdf_pages,
-                    max_chunks=settings.max_document_chunks,
-                    retrieval_top_k=settings.retrieval_top_k,
-                    retrieval_max_distance=settings.retrieval_max_distance,
-                    retrieval_hybrid=settings.retrieval_hybrid,
-                    index_backend=settings.document_index_backend,
-                    index_scope=f"{identity.tenant_id}/{workspace_id}",
-                    pgvector_connect=(
-                        psycopg_connection_factory(str(settings.postgres_dsn))
-                        if settings.document_index_backend == "pgvector"
-                        else None
+            # The index write and the record swap are one marked document change: a question or
+            # resumed approval that retrieved before it cannot dispatch until it ends (#262).
+            with (
+                repository.document_change(workspace_id),
+                (
+                    repository.sqlite_index_build(workspace_id, identity.tenant_id)
+                    if settings.document_index_backend == "sqlite"
+                    else nullcontext(None)
+                ) as register,
+            ):
+                indexed = await run_in_threadpool(
+                    service.index,
+                    IndexDocumentsCommand(
+                        documents=tuple(payloads),
+                        register_open=register,
+                        persist_dir=index_directory(
+                            repository.workspace_dir(workspace_id, identity.tenant_id),
+                            settings.document_index_backend,
+                        ),
+                        embedding_model=settings.embedding_model,
+                        max_pages=settings.max_pdf_pages,
+                        max_chunks=settings.max_document_chunks,
+                        retrieval_top_k=settings.retrieval_top_k,
+                        retrieval_max_distance=settings.retrieval_max_distance,
+                        retrieval_hybrid=settings.retrieval_hybrid,
+                        index_backend=settings.document_index_backend,
+                        index_scope=f"{identity.tenant_id}/{workspace_id}",
+                        pgvector_connect=(
+                            psycopg_connection_factory(str(settings.postgres_dsn))
+                            if settings.document_index_backend == "pgvector"
+                            else None
+                        ),
+                        pgvector_auto_migrate=settings.postgres_auto_migrate,
+                        cache_tenant_id=identity.tenant_id,
+                        cache_workspace_id=workspace_id,
+                        encryption_key=settings.sqlite_encryption_key,
+                        encryption_required=settings.document_index_encryption_required,
                     ),
-                    pgvector_auto_migrate=settings.postgres_auto_migrate,
-                    cache_tenant_id=identity.tenant_id,
-                    cache_workspace_id=workspace_id,
-                ),
-            )
+                )
+                record = repository.create_document_collection(
+                    workspace_id=workspace_id,
+                    tenant_id=identity.tenant_id,
+                    filenames=indexed.filenames,
+                    document_hashes=indexed.document_hashes,
+                    page_count=indexed.page_count,
+                    chunk_count=indexed.chunk_count,
+                    retriever=indexed.retriever,
+                    index_backend=settings.document_index_backend,
+                )
             operation.set(
                 document_count=len(indexed.filenames),
                 page_count=indexed.page_count,
                 chunk_count=indexed.chunk_count,
+                **_document_index_attributes(settings),
             )
+    except DocumentIndexError as exc:
+        # A closed category only: the message never carries a path or content (section 6).
+        raise ApiError(
+            503 if exc.category == "index_resource_exhausted" else 422,
+            "document_index_unavailable",
+            "The workspace's document index cannot be written. Delete the documents and upload "
+            "them again, or try again later.",
+        ) from exc
     except (PDFLoadError, EmbeddingError, ValueError) as exc:
         raise ApiError(422, "invalid_document_collection", str(exc)) from exc
 
-    record = repository.create_document_collection(
-        workspace_id=workspace_id,
-        tenant_id=identity.tenant_id,
-        filenames=indexed.filenames,
-        document_hashes=indexed.document_hashes,
-        page_count=indexed.page_count,
-        chunk_count=indexed.chunk_count,
-        retriever=indexed.retriever,
-        index_backend=settings.document_index_backend,
-    )
     observability.audit(
         "documents.indexed",
         identity,
@@ -538,10 +624,11 @@ def delete_document_collection(
     repository: RepositoryDependency,
     observability: ObservabilityDependency,
 ) -> Response:
-    record = repository.delete_document_collection(collection_id, identity.tenant_id)
-    cache = getattr(request.app.state, "embedding_cache", None)
-    if cache is not None:
-        cache.delete_workspace(identity.tenant_id, record.workspace_id)
+    record = repository.delete_document_collection(
+        collection_id,
+        identity.tenant_id,
+        purge_cache=request.app.state.embedding_cache.delete_workspace,
+    )
     observability.audit(
         "documents.deleted",
         identity,
@@ -652,6 +739,7 @@ def create_message(
         if conversation.document_collection_id is not None
         else None
     )
+    _require_searchable_documents(documents)
     if dataset is not None and dataset.stored_table is None:
         raise ResourceConflictError(
             "schema_mapping_not_confirmed",
@@ -660,10 +748,13 @@ def create_message(
 
     message_id = f"msg_{uuid4().hex}"
     thread_id = f"{identity.tenant_id}:{conversation.workspace_id}:{message_id}"
+    retriever = _dispatch_retriever(repository, conversation, documents)
     orchestrator = QuestionOrchestrator(
-        llm_client=llm_client,
+        llm_client=_question_client(
+            llm_client, repository, conversation, identity.tenant_id, settings, retriever
+        ),
         stored_table=dataset.stored_table if dataset is not None else None,
-        document_retriever=documents.retriever if documents is not None else None,
+        document_retriever=retriever,
         session_memory=conversation.memory,
         debug_log_raw_content=settings.debug_log_raw_content,
         checkpointer=approval_checkpoints.saver,
@@ -692,10 +783,14 @@ def create_message(
                     retrieval_candidates=exc.candidates_considered,
                     retrieval_accepted=0,
                     retrieval_rejected_distance=exc.candidates_rejected_by_distance,
+                    document_index_failure=exc.index_failure,
+                    retrieval_generation_conflict=exc.generation_conflict or None,
                 )
                 raise
             finally:
                 operation.set(route=orchestrator.last_route)
+                if documents is not None:
+                    operation.set(**_document_index_attributes(settings))
             operation.set(**_answer_attributes(result))
     except (
         LLMConfigurationError,
@@ -811,10 +906,14 @@ def decide_sql_approval(
         if conversation.document_collection_id is not None
         else None
     )
+    _require_searchable_documents(documents)
+    retriever = _dispatch_retriever(repository, conversation, documents)
     orchestrator = QuestionOrchestrator(
-        llm_client=llm_client,
+        llm_client=_question_client(
+            llm_client, repository, conversation, identity.tenant_id, settings, retriever
+        ),
         stored_table=dataset.stored_table if dataset is not None else None,
-        document_retriever=documents.retriever if documents is not None else None,
+        document_retriever=retriever,
         session_memory=conversation.memory,
         debug_log_raw_content=settings.debug_log_raw_content,
         checkpointer=approval_checkpoints.saver,
@@ -1086,6 +1185,18 @@ def get_export_content(
         size_bytes=len(export.payload),
     )
     return _download(export.payload, export.filename, export.media_type)
+
+
+def _document_index_attributes(settings: Settings) -> dict[str, object]:
+    """The selected backend token, only for sqlite.
+
+    The process-wide vector cache counters aggregate every tenant's activity, so they are exposed
+    as service-level metrics (``bi_document_index_cache_*`` on ``/metrics``), not on this
+    tenant's request span.
+    """
+    if settings.document_index_backend != "sqlite":
+        return {}
+    return {"document_index_backend": "sqlite"}
 
 
 def _answer_attributes(result: OrchestratorResult) -> dict[str, object]:
