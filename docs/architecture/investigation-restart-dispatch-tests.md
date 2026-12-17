@@ -5,52 +5,32 @@ checkpoint or parallel specialist implementation was exercised. [#149](https://g
 is design only. [ADR 0025](../adr/0025-durable-encrypted-investigation-checkpoints.md)
 remains proposed. A separate implementation issue follows approval.
 
-## Decisions to settle before approval
+## Owner decisions before implementation
 
-Verified against `3a44269`. Each is an owner decision; the recommendation is ours.
+ADR 0024 already sets the encryption requirement with no plaintext fallback, interaction between
+approval expiry and workspace retention, and sequential execution pending parallel evaluation.
+The decisions below refine these constraints. Each recommendation awaits owner approval. The
+baseline restarts unfinished runs as interrupted, with terminal records and reports preserved.
 
-- **D1. Accept ADR 0025, amended by D2-D7.** It is still Proposed; #149's acceptance needs it
-  approved. Recommend accepting it only together with the amendments below, because decisions
-  2, 3 and 6 as written cannot be implemented against today's trust seams (D2, D3).
-- **D2. What a reviewer sees after a restart.** `proposal_review` returns nothing without the
-  live wrapper (`apps/api/investigations.py`), and missing information is not checkpointed
-  (`src/orchestration/investigation_proposal.py`; the INV-4 brief left its persistence to later
-  work). Cost is in `ProposalRecord`; requirements derive from the plan
-  (`approval_requirements_for`). Recommend storing the validated missing information, pending
-  approval and planning consent recipients in the same encrypted envelope, revalidated on read,
-  display-only, and still treated as untrusted model output. Without them, interrupt. Restoring
-  a pause without its omissions would ask a person to approve less than they saw.
-- **D3. A trusted rehydration seam.** The approval service and the execution handoff accept
-  only an exact `InvestigationProposalRun`. They read it through a live graph on a strict
-  in-memory saver (`investigation_approval.py`, `_verify_handoff` in
-  `investigation_execution.py`). A run cannot be rebuilt without its planning gateway and
-  adapter, and `update_state` would bypass the guarded writers. Recommend a frozen, trusted
-  "approved proposal source" value that only the proposal run and the restorer can mint, carrying
-  a revalidated state view and `schema_fields`. The service and handoff would accept that value.
-  This changes shared orchestration code: an integration request, not this workstream's change.
-- **D4. Commit order across the two stores.** Records are in `metadata.db`, content in the
-  workspace's `investigations.db`; reports write content then digest. Recommend: write the
-  checkpoint row, then publish the record's sequence and digest; to leave the pause, retire
-  the record first and then delete the row. A half without the other interrupts. Rows are
-  deleted, never read, on any keyed open even with the setting off. ADR 0025's rollback text
-  ("never read") and decision 7 ("deleted on interruption") conflict until this is said. A lost
-  key leaves logical invalidation only; erasure comes with the workspace directory.
-- **D5. Paired backup replay.** `scripts/workspace_backup.py` copies `metadata.db` and every
-  workspace file, `investigations.db` included, so an older archive restores a matching pair.
-  Its verification integrity-checks `content.db` and Chroma files, not `investigations.db`.
-  The metadata copy and the file copies are not one atomic snapshot. Recommend that
-  `restore_backup` leaves a marker that makes the next start interrupt every checkpointed pause
-  (a fixed code), rather than accepting ADR 0025's residual risk. A torn archive then still
-  fails closed through the sequence and digest checks.
-- **D6. What the epoch binding proves.** `AUTHORITY_EPOCH` is the constant `1`
-  (`apps/api/investigations.py`), so binding it detects no revocation. Restore relies on the
-  live consent, workspace and capability checks at decision time. Recommend stating that in the
-  ADR and testing withdrawal during downtime, rather than adding an epoch store now.
-- **D7. Startup integration and reporting.** `_reconcile_investigations` runs before the orphan
-  sweep and counts every change as `investigations_interrupted`. Recommend restoring after
-  `repository.recover()` and workspace expiry, re-occupying the conversation slot without a
-  second `agent.investigation_proposed`, and adding an allowlisted `investigations_restored`
-  count.
+| Decision identifier | Existing proposal | Recommended owner decision | Alternatives | Engineering consequences | Security implications | Implementation dependencies | Acceptance tests |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| INV-12 D1 · ADR 0025 and first scope | Proposed ADR covers plan and SQL approval pauses. The current #265 test matrix exercises a plan-only first slice. | Accept only after recording D2–D7. Restore plan approval first. Record a separate gate for restoring SQL approval. | Keep Proposed and interrupt all live work. Approve both pauses together after designing durable grants and waves. | Add a default-off, versioned, JSON-only checkpoint and a compatible metadata migration. Keep legacy and ineligible states interruptible. | SQL-wave grants and in-flight calls cannot inherit authority from disk. Require a keyed SQLCipher store with no fallback, and bind records to the workspace. | Owner acceptance, separate implementation issue, green main and exact-head review of the keyed store. | Default off, legacy metadata, missing or wrong key, plaintext/corrupt store, fresh-process restart and SQL-pause interruption. |
+| INV-12 D2 · Review reconstruction | Rebuild the pending review from state. The live review currently also needs missing information, pending approval and planning recipients. | Persist validated missing information, pending approval and recipient facts in the encrypted envelope. Derive requirements from the checked plan. | Show a reduced review, restore only empty omissions, or serialize the whole live wrapper. | Reconstruct the original display and deadline from a versioned envelope. Invalid or incomplete reviews interrupt. | Treat model text as untrusted and display-only. Keep it outside audit, telemetry and exports. | D1 schema, existing review contract and D3 validation. | Compare the interrupted and uninterrupted review text, costs and deadline. Tamper with each omitted or recipient field independently. |
+| INV-12 D3 · Trusted rehydration seam | Existing approval and execution require the exact live proposal wrapper and guarded graph state. | Allow a narrowly minted, frozen proposal source from the live graph or trusted restorer. Revalidate state and bind schema fields, scope and plan digest before a fresh decision. | Replay guarded writers into a restored graph, or retain restart interruption. Direct graph seeding would bypass existing writers. | Change approval and execution handoffs together; retain one live slot and replay protection. | Never trust an instance reconstructed from caller JSON. Require a fresh authorized decision and one claim. | D1/D2, shared runtime coordination, existing guarded loader and approval/claim paths. | Reject foreign scope, forged source, altered schema, invalid state with recomputed digest, and concurrent or repeated decisions. Execute zero calls on restore. |
+| INV-12 D4 · Publication, retirement and cancellation | Content and metadata live in separate stores. ADR requires checkpoint deletion on exit and no reads when disabled. | Publish encrypted row before metadata sequence/digest. On exit commit retirement first, then remove the row. On keyed open delete orphan rows without parsing, including with the feature off. With a lost key, invalidate logically and rely on workspace deletion for removal. | Move payload into metadata or retire content first. | Add nullable metadata fields and a versioned encrypted table. Separate publication and retiring commits make crashes testable. | No partial pair or acknowledged cancellation can authorize a run. Keep metadata content-free. | D1 store, retention and existing cancellation/approval status transitions. | Crash after each write, missing/mismatched halves, cancellation and duplicate decisions, disabled toggle, expiry and delete, wrong-key cleanup. |
+| INV-12 D5 · Paired backup replay | An old archive can restore a matching metadata and encrypted content pair. ADR documents replay risk. | Require a restore marker that invalidates pending pauses before startup serves them. Clear it only after durable reconciliation. Keep restore verification and consistency under DEP-1. | Accept fresh reapproval of resurrected requests, or consult the audit archive for later decisions. | A restore loses checkpointed pauses. Review paired restore, marker handling and intentional rollback as one operation. | Prevent stale paired backups from resurrecting cancelled or rejected work or reverting authority. | D4 plus coordinated DEP-1 backup path and consistent snapshot or quiescence. | Restore an old matched pair after cancellation or decision, crash during marker processing, restart again, and verify no resume and no lost terminal report. |
+| INV-12 D6 · Authority epoch | The epoch in the current API is fixed per investigation. | Treat the epoch as a binding field. Use live checks for consent, capability, ownership and expiry at approval and dispatch. | Add a durable, revocable authority counter in a separate design. | Reuse existing admission decisions and preserve the original deadline. | A valid encrypted checkpoint cannot confer authority revoked while offline. | D3 and SEC-2 consent reconciliation. | Withdraw consent or capability during downtime, swap tenant or workspace, and test immediately before, at and after expiry. Observe zero admissions when refused. |
+| INV-12 D7 · Startup, budget and reporting | Startup reconciles live runs as interrupted. Current planning closes its ledger at the pause and execution starts a fresh ledger after approval. | Restore after recovery and expiry, reoccupy the conversation slot without a duplicate proposal event, and record an allowlisted count. Preserve the observed pause budget behavior and original deadline. | Keep interruption, or introduce a charged pause and revisit the budget contract explicitly. | Split interruption and restoration counters. Hold zero reservations during the human pause. | Keep startup diagnostics content-free and fail closed if the store or authority is unavailable. | D1–D6, startup reconciliation, observability review, pause-budget skeleton. | Restart twice, compare reporting and slot occupancy, move the monotonic clock forward, preserve usage, and require fresh approval to start a ledger. |
+| INV-13.1 · Dispatch and ordering | #150 proposes opt-in LangGraph `Send`, cap two. Shared gateways and guarded graph writers refuse concurrent use. | After #147 and #148, fan out only independent eligible tasks in plan order. Use task-scoped work ports and one guarded fan-in writer that publishes in the original plan order. | Retain sequential mode, or use a shared writer/reducer design with separately proved ownership. | Distinguish running from SQL-wave parked tasks. Commit owner/state changes through one sink. | Recheck scope and authorization at each call and at publication. Never merge results across workspaces. | Green main, #147/#148, reviewed task ports and state ownership. | Fork/join with both completion orders, no third worker or early dependency, failed prerequisite skipped, cross-tenant interleave, default off and deterministic parity. |
+| INV-13.2 · Budget and provider concurrency | The ledger reserves worst-case usage. A second reservation can close the ledger even when sequential execution would fit. Adapter retry and limit semantics differ. | Serialize admission where concurrent headroom is insufficient, without issuing a speculative refusal that closes the ledger. Apply the tighter of provider and task caps. Preserve each adapter's retry contract. | Document divergence at budget edges and obtain explicit acceptance, or keep sequential mode. | Requires atomic admission with deterministic plan-order deferral and shared accounting. | Never oversubscribe limits, waive reservation, or retry for an adapter that promises one request. Charge unknown outcomes conservatively. | INV-13.1, #148 evidence, ledger/limiter review and provider policy. | 100 + 100 reservations under a 150-token cap with 40 settled usage, simultaneous near-cap admission, 429/backoff, unknown use, provider isolation and exact settlement. |
+| INV-13.3 · Failure and cancellation | Current cancellation stops further work while already-started calls can finish. Parallel failure and fan-in format remain open. | Preserve the sequential terminal and dependency policy. Stop new admissions after cancellation or revocation, settle admitted work once, and discard late evidence from publication. Keep opt-in default off. | Cancel provider work only where the reviewed adapter proves termination, or remain sequential. Any default change is separately approved. | Workers report typed outcomes, and one owner settles graph state and publication. | No late claim, duplicate audit or lost charge after revocation or cancel. | INV-13.1/2, approved failure policy and provider evidence. | Cancel or revoke between admission and fan-in, mixed success/failure, late completions, duplicate settlement, pending SQL wave and default-off control. |
+
+Implementation order after green main and owner approval: D1 and the keyed store, D2/D3 review and
+fresh approval path, D4/D5 persistence and backup boundaries, then D6/D7 restart integration.
+For INV-13, complete EVAL-2 and EVAL-3 first, then implement deterministic fan-in, atomic admission
+and provider limits, followed by cancellation and parity controls. The existing keyed-store,
+pause-budget, durable-checkpoint and parallel-readiness skeletons are in the local
+`sprint/d-inv12-impl` worktree. They remain independent preparation.
 
 ## INV-12 offline test matrix
 
