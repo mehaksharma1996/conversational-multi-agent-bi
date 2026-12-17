@@ -252,6 +252,9 @@ def test_python_images_pin_the_patched_debian_packages(dockerfile: str) -> None:
     # CVE-2026-136270 (glibc): libc6 and libc-bin move together.
     for package in ("libc6", "libc-bin"):
         assert f"{package}=2.36-9+deb12u15" in dockerfile
+    # CVE-2026-150246 (shadow, DSA-6714-1): login and passwd move together.
+    for package in ("login", "passwd"):
+        assert f"{package}=1:4.13.1+dfsg1-0+deb12u1" in dockerfile
     assert "apt-get install --no-install-recommends --yes" in dockerfile
     assert "rm -rf /var/lib/apt/lists/*" in dockerfile
 
