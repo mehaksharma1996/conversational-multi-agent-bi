@@ -148,7 +148,9 @@ object sees a replacement immediately (contract test `test_another_live_reader_s
 WAL gives readers a consistent snapshot, and the per-query `generation` check stops a process from
 serving a stale matrix. Each process holds its own matrix copy, so memory scales with processes ×
 open indexes. MCP opens read-only (`mode=ro` URI): it needs read access to the `-wal` and `-shm`
-files, and it cannot run crash recovery, so it fails closed while a hot journal exists.
+files, and it cannot run crash recovery, so it fails closed on a hot rollback journal or any state
+that needs recovery. SQLite may create the volatile `-shm` and an empty `-wal`; MCP never writes
+index data (section 15, decision 12, which replaced "fails closed while a hot journal exists").
 
 **Not supported.** Several hosts sharing one index file, network file systems, or more than one
 writer process per index. Multi-host deployment uses pgvector (ADR 0018). Nothing in S1–S5 adds a
@@ -1238,7 +1240,9 @@ on top: allow about one review day per slice.
   - An unknown backend value, an out-of-range cache ceiling, and an old variable name each fail
     closed with a message.
   - Confidential production without a valid key fails startup; local mode without a key starts.
-  - The MCP read-only open cannot write: a write attempt fails, and so does a hot journal.
+  - The MCP read-only open cannot write: a write attempt fails, and so does a hot rollback journal
+    or a snapshot that needs recovery or cannot be verified (amended by section 15, decision 12;
+    formerly "and so does a hot journal").
   - The hybrid generation check: an injected replacement between the dense and lexical calls
     yields one retry and then no evidence, never a mixed result.
 - **Negative controls:** an unknown backend; a path outside the workspace; MCP pointed at a
@@ -1592,6 +1596,32 @@ and the mandatory S3 owner checkpoint stay.
       completed 99800da matrix (36 of 56 rounds and 14 of 20 configuration medians above 25 ms),
       and the two Windows P9 exceedances at 99800da stay recorded as failures against the original
       contract. No evidence is deleted or rewritten.
+
+12. **MCP read-only journal amendment I.3 (owner, 2026-12-16).** Conditionally approved. It resolves
+    the S2 hot-journal discrepancy recorded in the S2 implementation record, on the evidence in
+    [`evidence/local-exact-document-index-s2/mcp-read-only-journals.md`](evidence/local-exact-document-index-s2/mcp-read-only-journals.md)
+    and `tests/test_mcp_document_index_journals.py` (#269). The MCP connection rule and the S2
+    acceptance line now read:
+
+    > MCP must open the document index with `mode=ro` and serve only a committed snapshot that
+    > passes the existing scope, key, generation, integrity and content-digest checks. It must
+    > refuse a hot rollback journal and any snapshot that requires durable recovery or cannot be
+    > verified. SQLite may create or update the volatile `-shm` WAL index and create an empty
+    > `-wal` when absent. An uncommitted WAL tail alone does not require refusal. MCP must never
+    > write database pages, append WAL frames, checkpoint, roll back a writer, truncate or delete
+    > a journal, or retry with write access. If safe read-only access is unavailable, fail closed.
+
+    Binding conditions (owner). The permitted sidecar activity is SQLite-managed filesystem
+    coordination needed for supported read-only access; it is never a modification of application
+    data. Preserved without exception: no application content writes; no index generation change;
+    no schema migration; no application-initiated checkpoint; no recovery write that modifies
+    persisted index contents; no deletion or replacement of index data; no plaintext exposure (the
+    `-shm` WAL index carries no page content and the created `-wal` is empty); no change to an
+    authorization boundary. MCP fails closed when the committed index state cannot be opened safely
+    under these restrictions. A requirement of zero sidecar writes is not adopted. Production MCP
+    verification remains a DEP-1 prerequisite: the tests above ran on Windows with the stdlib SQLite
+    3.50.4 and SQLCipher 4.12.0 drivers and do not prove every filesystem or SQLite version behaves
+    identically.
 
 **Content integrity (owner clarification, 2026-12-13).** The content digest (section 2) covers
 security-relevant metadata (filename, page metadata, identity and ordering) as well as text and

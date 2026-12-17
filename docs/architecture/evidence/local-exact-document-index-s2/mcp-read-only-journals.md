@@ -1,5 +1,9 @@
 # SEC-2 S2 interpretation 5 — MCP and interrupted SQLite writes
 
+> **Status (2026-12-16):** the proposed wording below was conditionally approved by the owner and
+> recorded as contract section 15, decision 12, with binding conditions. The record below is
+> unchanged.
+
 **Decision pending.** The tested MCP reader served only verified, committed evidence and
 preserved every existing recovery input. It did write SQLite coordination files. A strict
 zero-filesystem-write requirement therefore remains unmet. This AI review proposes wording for
