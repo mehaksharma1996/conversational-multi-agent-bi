@@ -625,6 +625,7 @@ def _reconcile_investigations(
         raise RuntimeError(
             f"Investigation records cannot be used; refusing to start. {exc}"
         ) from exc
+    runtime.prune_checkpoint_orphans()
     for record, reason in settled:
         observability.recorder.record(
             "agent.investigation_reconciled",

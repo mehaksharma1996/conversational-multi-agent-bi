@@ -391,7 +391,8 @@ Method and limits: [evaluation methodology](governance/evaluation.md#scripted-in
   consent, and the approver's current API authority. Revalidation uses the active browser session
   or the verified bearer credential and its expiry. Upstream role changes take effect through
   session revocation, credential expiry, or refreshed credentials under the existing OIDC policy.
-  Keep durable checkpoint restoration off in deployments until INV-12 acceptance is complete.
+  Keep durable checkpoint restoration off in deployments until
+  [INV-12 acceptance](architecture/investigation-checkpoint-acceptance.md) is complete.
 - **Sequential only.** Parallel specialists are not implemented
   ([#150](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/150)).
 - **A budget consequence remains open.** Independent checks spend SQL executions and no limit was raised,

@@ -31,6 +31,8 @@ from apps.api.main import create_app
 from packages.connectors import IdentityContext
 from packages.jobs import JobContext
 from src.agents import sql_agent
+from src.orchestration.investigation_proposal import InvestigationProposalRun
+from src.orchestration.investigation_proposal_source import ProposalSource
 from src.storage import keyed_sqlite
 from tests.investigation_planning_fakes import ENVELOPE, ScriptedDeadlineAdapter, evidence, pricing
 from tests.test_api_auth import TEST_ENCRYPTION_KEY
@@ -442,6 +444,12 @@ def test_an_eligible_plan_pause_survives_two_restarts_unchanged() -> None:
         store, record = _store(client, investigation_id)
         assert record.checkpoint_sequence == 1 and record.checkpoint_digest is not None
         assert store.load(investigation_id, 1)  # encrypted content was published
+        original = _runtime(client)._live[investigation_id].proposal
+        assert isinstance(original, InvestigationProposalRun)
+        planning = original.state().proposal_record
+        assert planning is not None
+        assert planning.planning_usage.closed_reason == "completed"
+        assert planning.planning_usage.outstanding_reservations == 0
     assert len(deployment.names("agent.investigation_proposed")) == 1
     for _ in range(2):
         with TestClient(deployment.app()) as client:
@@ -452,6 +460,11 @@ def test_an_eligible_plan_pause_survives_two_restarts_unchanged() -> None:
             assert after["plan"] == before["plan"] and after["plan_digest"] == before["plan_digest"]
             assert deployment.started()["investigations_restored"] == 1
             assert deployment.started()["investigations_interrupted"] == 0
+            live_pause = _runtime(client)._live[investigation_id]
+            assert isinstance(live_pause.proposal, ProposalSource)
+            assert live_pause.proposal.state.proposal_record == planning
+            assert live_pause.proposal.state.budget_usage is None
+            assert live_pause.grant is None and live_pause.run is None
             _, live = _store(client, investigation_id)
             busy = _create(client, live.conversation_id, live.message_id, key="k2")
             assert busy.status_code == 409  # the conversation's one slot is taken
@@ -695,6 +708,61 @@ def test_retired_checkpoints_remain_inaccessible_when_cleanup_cannot_run(
             assert after["status"] == "cancelled" and after["proposal"] is None
             assert _approve(client, before).status_code == 409
             assert deployment.started()["investigations_restored"] == 0
+            store, _ = _store(client, investigation_id)
+            with pytest.raises(CheckpointError, match="checkpoint_missing"):
+                store.load(investigation_id, 1)
+    assert deployment.adapters.execution_calls == 0
+
+
+def test_startup_sweeps_stale_rows_and_keeps_the_one_published_checkpoint() -> None:
+    deployment = Deployment("inv12_sweep_sequences")
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, before = _paused(client)
+        store, record = _store(client, investigation_id)
+        database = _records(client).content_path(record)
+        original = store.load(investigation_id, 1)
+        stale_rows = [(investigation_id, 2), ("inv_retired_fixture", 1)]
+        data = b"unused orphan fixture"
+        with closing(
+            keyed_sqlite.connect_keyed(database, encryption_key=TEST_ENCRYPTION_KEY, create=False)
+        ) as connection:
+            connection.executemany(
+                f"INSERT INTO {CHECKPOINT_TABLE} (investigation_id, sequence, digest, payload) "
+                "VALUES (?, ?, ?, ?)",
+                [
+                    (identifier, sequence, checkpoint_digest(data), data)
+                    for identifier, sequence in stale_rows
+                ],
+            )
+            connection.commit()
+    with TestClient(deployment.app()) as client:
+        assert (
+            client.get(f"/api/v1/investigations/{investigation_id}").json()["proposal"]
+            == (before["proposal"])
+        )
+        assert store.load(investigation_id, 1) == original
+        for identifier, sequence in stale_rows:
+            with pytest.raises(CheckpointError, match="checkpoint_missing"):
+                store.load(identifier, sequence)
+    assert deployment.adapters.execution_calls == 0
+
+
+def test_expired_workspace_is_removed_before_any_checkpoint_reconciliation() -> None:
+    deployment = Deployment("inv12_workspace_expired")
+    with TestClient(deployment.app()) as client:
+        workspace_id, investigation_id, _ = _paused(client)
+        _, record = _store(client, investigation_id)
+        directory = _records(client).content_path(record).parent
+        metadata = client.app.state.repository.metadata_store
+        metadata.update_expiry(workspace_id, datetime.now(UTC) - timedelta(seconds=1))
+        assert directory.exists()
+    with TestClient(deployment.app()) as client:
+        assert deployment.started()["workspaces_expired_on_start"] == 1
+        assert deployment.started()["investigations_restored"] == 0
+        assert deployment.started()["investigations_interrupted"] == 0
+        assert client.get(f"/api/v1/workspaces/{workspace_id}").status_code == 404
+        assert client.get(f"/api/v1/investigations/{investigation_id}").status_code == 404
+        assert not directory.exists()
     assert deployment.adapters.execution_calls == 0
 
 

@@ -42,6 +42,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from apps.api.consent_notices import effective_recipients
@@ -66,6 +67,7 @@ from apps.api.investigation_store import (
     INTERRUPTED_BY_RESTART,
     RESTORED,
     InvestigationConflictError,
+    InvestigationContentError,
     InvestigationRecord,
     InvestigationRecordStore,
 )
@@ -728,6 +730,11 @@ class InvestigationRuntime:
             )
         except InvestigationConflictError:
             self.approvals.cancel(live.scope)  # cancelled meanwhile: the proposal goes too
+            if checkpoint is not None:
+                try:
+                    self.retire_checkpoint(record)
+                except CheckpointError:
+                    LOGGER.warning("investigation_checkpoint_cleanup_failed")
 
     # --- INV-12: durable plan-pause checkpoints (ADR 0025) ---------------------------------------
 
@@ -793,6 +800,27 @@ class InvestigationRuntime:
         if not self._records.content_path(record).is_file():
             return  # no content was ever written for this workspace
         self._checkpoint_store(record).remove(record.id)
+
+    def prune_checkpoint_orphans(self) -> None:
+        """Sweep keyed workspace files after reconciliation without decoding retired payloads."""
+        if self._encryption_key is None:
+            return
+        retained: dict[Path, set[tuple[str, int]]] = {}
+        for record in self._records.records():
+            try:
+                path = self._records.content_path(record)
+            except InvestigationContentError:
+                continue
+            keep = retained.setdefault(path, set())
+            if record.status is S.AWAITING_PLAN_APPROVAL and record.checkpoint_sequence is not None:
+                keep.add((record.id, record.checkpoint_sequence))
+        for path, keep in retained.items():
+            if path.is_file():
+                try:
+                    store = InvestigationCheckpointStore(path, encryption_key=self._encryption_key)
+                    store.prune_orphans(keep)
+                except CheckpointError:
+                    LOGGER.warning("investigation_checkpoint_cleanup_failed")
 
     def _current_schema(self, scope: InvestigationScope) -> tuple[tuple[str, str], ...]:
         if scope.dataset_id is None:

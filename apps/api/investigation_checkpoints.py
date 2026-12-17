@@ -424,11 +424,7 @@ class InvestigationCheckpointStore:
         """Delete every checkpoint row of one investigation; return how many were removed."""
         with self._connection(create=False) as connection:
             try:
-                exists = connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                    (CHECKPOINT_TABLE,),
-                ).fetchone()
-                if exists is None:
+                if not self._has_table(connection):
                     return 0
                 cursor = connection.execute(
                     f"DELETE FROM {CHECKPOINT_TABLE} WHERE investigation_id = ?",
@@ -439,6 +435,34 @@ class InvestigationCheckpointStore:
                 connection.rollback()
                 raise CheckpointError("store_unavailable") from None
         return int(cursor.rowcount)
+
+    def prune_orphans(self, keep: set[tuple[str, int]]) -> None:
+        """Sweep one workspace after startup durably settles all published checkpoint metadata."""
+        with self._connection(create=False) as connection:
+            try:
+                if not self._has_table(connection):
+                    return
+                keys = connection.execute(
+                    f"SELECT investigation_id, sequence FROM {CHECKPOINT_TABLE}"
+                ).fetchall()
+                connection.executemany(
+                    f"DELETE FROM {CHECKPOINT_TABLE} WHERE investigation_id = ? AND sequence = ?",
+                    (key for key in keys if key not in keep),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise CheckpointError("store_unavailable") from None
+
+    @staticmethod
+    def _has_table(connection: Any) -> bool:
+        return (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (CHECKPOINT_TABLE,),
+            ).fetchone()
+            is not None
+        )
 
 
 __all__ = [

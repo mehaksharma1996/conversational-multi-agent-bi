@@ -244,6 +244,7 @@ class InvestigationRecordStore:
         ``RESTORED`` (the record stays ``awaiting_plan_approval``), ``APPROVAL_EXPIRED`` (it
         becomes ``expired``), or a failure code. Everything else becomes ``interrupted``, with the
         failure code (or ``interrupted_by_restart``) as the reason.
+        Startup sweeps encrypted orphans after these metadata commits complete.
         """
         with self._lock:
             settled: list[tuple[InvestigationRecord, str]] = []
@@ -268,6 +269,7 @@ class InvestigationRecordStore:
                             record,
                             status=InvestigationStatus.EXPIRED,
                             explanation_code=APPROVAL_EXPIRED,
+                            retire_content=False,
                         )
                         settled.append((expired, reason))
                         continue
@@ -277,11 +279,8 @@ class InvestigationRecordStore:
                     record,
                     status=InvestigationStatus.INTERRUPTED,
                     explanation_code=INTERRUPTED_BY_RESTART,
+                    retire_content=False,
                 )
-                if record.checkpoint_digest is None:
-                    # D4 orphan rule: content written before a crash, or retired in metadata but
-                    # not yet removed, is purged when its record is settled here.
-                    self._retire_content(record)
                 settled.append((interrupted, reason))
             return settled
 
@@ -521,6 +520,7 @@ class InvestigationRecordStore:
         explanation_code: str | None = None,
         terminal_category: str | None = None,
         checkpoint: tuple[int, str] | None = None,
+        retire_content: bool = True,
     ) -> InvestigationRecord:
         changes: dict[str, object] = {}
         if status is not None and status is not record.status:
@@ -571,7 +571,7 @@ class InvestigationRecordStore:
         if self._metadata is not None:
             self._metadata.save_investigation(updated.stored())
         self._records[updated.id] = updated
-        if retiring:
+        if retiring and retire_content:
             self._retire_content(record)  # content second; an orphan is unreachable
         if updated.terminal and not record.terminal and self._on_terminal is not None:
             try:
