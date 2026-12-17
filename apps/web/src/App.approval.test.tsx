@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
+import { LEGACY_INDEX_MESSAGE } from "./components/documentIndexStatus";
 import {
   ApiClientError,
   decideSqlApproval,
@@ -119,6 +120,20 @@ describe("SQL approval", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("already decided or cancelled");
     expect(screen.getByText("Not executed")).toBeInTheDocument();
     expect(announcer()).toHaveTextContent("SQL decision not applied");
+  });
+
+  it("a document index refusal keeps the request pending and is never called already decided", async () => {
+    vi.mocked(decideSqlApproval).mockRejectedValue(
+      new ApiClientError(LEGACY_INDEX_MESSAGE, "legacy_index_requires_reupload", "req-409", 409),
+    );
+    render(<App />);
+    fireEvent.click(await approveButton());
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Nothing was executed and the SQL request is still pending.");
+    expect(alert).toHaveTextContent(LEGACY_INDEX_MESSAGE);
+    expect(alert).not.toHaveTextContent("already decided");
+    expect(await approveButton()).toBeInTheDocument();
   });
 
   it("a refused decision says nothing was executed", async () => {

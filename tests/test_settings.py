@@ -12,7 +12,6 @@ def _settings() -> Settings:
     return Settings(
         app_data_dir=Path("data"),
         sqlite_db_path=Path("data/sqlite/app.db"),
-        chroma_persist_dir=Path("data/vectorstore"),
         gemini_api_key=None,
         gemini_model="gemini-2.5-flash",
         embedding_model="all-MiniLM-L6-v2",
@@ -24,7 +23,7 @@ def test_for_session_isolates_storage_paths() -> None:
     second = _settings().for_session("a" * 32, "d" * 32)
 
     assert first.sqlite_db_path != second.sqlite_db_path
-    assert first.chroma_persist_dir != second.chroma_persist_dir
+    assert first.document_index_dir != second.document_index_dir
     assert first.session_dir == Path("data/sessions") / ("a" * 32) / ("c" * 32)
 
 
@@ -35,7 +34,7 @@ def test_for_session_isolates_storage_paths_across_tenants() -> None:
 
     assert tenant_a.session_dir != tenant_b.session_dir
     assert tenant_a.sqlite_db_path != tenant_b.sqlite_db_path
-    assert tenant_a.chroma_persist_dir != tenant_b.chroma_persist_dir
+    assert tenant_a.document_index_dir != tenant_b.document_index_dir
 
 
 def test_for_session_rejects_path_like_tenant_id() -> None:

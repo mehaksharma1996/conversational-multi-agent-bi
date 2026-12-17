@@ -5,16 +5,22 @@ from __future__ import annotations
 from uuid import uuid4
 
 from config.runtime import load_runtime_dotenv
+from config.tracing_guard import enforce_local_only_tracing
 
 # Streamlit reruns this module. Loading is idempotent because existing process values win.
 load_runtime_dotenv()
+# Refuse external LangSmith/LangChain tracing before any graph or tracing client exists.
+enforce_local_only_tracing()
 
 import streamlit as st  # noqa: E402 - runtime dotenv must load before framework imports
 
 from config.settings import get_settings  # noqa: E402
-from src.memory.session_keys import SESSION_ID  # noqa: E402
+from src.documents.sqlite_index import configure_vector_cache  # noqa: E402
+from src.memory.session_keys import SESSION_ID, UPLOADER_GENERATION  # noqa: E402
+from src.memory.state_management import clear_all_workflow_state  # noqa: E402
 from src.storage.session_cleanup import (  # noqa: E402
     maybe_run_periodic_cleanup,
+    renew_session_heartbeat,
     touch_session_heartbeat,
 )
 from src.ui.chat_panel import render_chat_panel  # noqa: E402
@@ -77,13 +83,23 @@ def main() -> None:
     if tenant_id is None:
         return
 
+    base_settings = get_settings()
+    if SESSION_ID in st.session_state:
+        settings = base_settings.for_session(tenant_id, st.session_state[SESSION_ID])
+        if settings.session_dir is None or not renew_session_heartbeat(
+            settings.session_dir, base_settings.session_retention_hours
+        ):
+            clear_all_workflow_state(st.session_state)
+            st.session_state[UPLOADER_GENERATION] = st.session_state.get(UPLOADER_GENERATION, 0) + 1
+            del st.session_state[SESSION_ID]
     if SESSION_ID not in st.session_state:
         st.session_state[SESSION_ID] = uuid4().hex
-    base_settings = get_settings()
-    settings = base_settings.for_session(tenant_id, st.session_state[SESSION_ID])
+        settings = base_settings.for_session(tenant_id, st.session_state[SESSION_ID])
+        if settings.session_dir is not None:
+            touch_session_heartbeat(settings.session_dir)
+    if settings.document_index_backend == "sqlite":
+        configure_vector_cache(settings.document_index_cache_max_mb)
 
-    if settings.session_dir is not None:
-        touch_session_heartbeat(settings.session_dir)
     maybe_run_periodic_cleanup(
         base_settings.app_data_dir,
         base_settings.session_retention_hours,

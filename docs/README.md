@@ -38,6 +38,7 @@ checked by `tests/test_docs_index.py`, which also fails when a page in `architec
 | [Accessibility baseline](architecture/accessibility-baseline.md) | Accessibility rules for the web client |
 | [Frontend bundle budget](architecture/frontend-bundle-budget.md) | Bundle budgets and how to change them |
 | [Local container release](architecture/local-container-release.md) | The local container topology |
+| [Local exact document index](architecture/local-exact-document-index.md) | Accepted implementation contract for replacing ChromaDB (ADR 0027, #250) |
 
 **Historical records from the modernization phases.** These are kept for history and may describe
 an earlier state of the code: [modernization baseline](architecture/modernization-baseline.md),
@@ -80,6 +81,7 @@ an earlier state of the code: [modernization baseline](architecture/modernizatio
 | [Threat model](security/threat-model.md) | Threats and mitigations |
 | [Image scanning](security/image-scanning.md) | Image scanning, SBOMs, and base-image updates |
 | [License policy](security/license-policy.md) | Dependency license policy |
+| [LangGraph SDK advisory review](security/langgraph-sdk-259.md) | The #259 streaming advisory assessment (the issue stays open) |
 
 ## Evaluation evidence
 

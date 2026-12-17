@@ -149,7 +149,7 @@ class HashingEmbedder:
     """Bag-of-words hashing embedder: fully deterministic, no model download.
 
     It is a stand-in for the real SentenceTransformer so the retrieval *pipeline*
-    (chunking, Chroma storage, distance rejection, dedup, citation plumbing) is
+    (chunking, index storage, distance rejection, dedup, citation plumbing) is
     exercised offline. It says nothing about the quality of the real embedding
     model; that is what the opt-in real-provider tests are for.
     """

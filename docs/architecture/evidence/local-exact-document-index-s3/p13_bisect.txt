@@ -1,0 +1,41 @@
+r1 revert=validate AttributeError: 'NoneType' object has no attribute '__dict__'. Did you mean: '__dir__'?
+r1 revert=kernel AttributeError: 'NoneType' object has no attribute '__dict__'. Did you mean: '__dir__'?
+r1 revert=select AttributeError: 'NoneType' object has no attribute '__dict__'. Did you mean: '__dir__'?
+r1 revert=locked {"P13_p95": 90.076, "n": 1650, "replaced_p95": 600.741, "errors": 0, "mixed": 0}
+r2 revert=validate AttributeError: 'NoneType' object has no attribute '__dict__'. Did you mean: '__dir__'?
+r2 revert=kernel AttributeError: 'NoneType' object has no attribute '__dict__'. Did you mean: '__dir__'?
+r2 revert=select AttributeError: 'NoneType' object has no attribute '__dict__'. Did you mean: '__dir__'?
+r2 revert=locked {"P13_p95": 85.945, "n": 1625, "replaced_p95": 607.2, "errors": 0, "mixed": 0}
+r1 revert=validate {"P13_p95": 93.553, "n": 1138, "replaced_p95": 635.807, "errors": 0, "mixed": 0}
+r1 revert=kernel {"P13_p95": 93.543, "n": 1383, "replaced_p95": 602.89, "errors": 0, "mixed": 0}
+r1 revert=select {"P13_p95": 91.151, "n": 1512, "replaced_p95": 598.038, "errors": 0, "mixed": 0}
+r2 revert=validate {"P13_p95": 91.681, "n": 1186, "replaced_p95": 655.198, "errors": 0, "mixed": 0}
+r2 revert=kernel {"P13_p95": 92.652, "n": 1348, "replaced_p95": 647.513, "errors": 0, "mixed": 0}
+r2 revert=select {"P13_p95": 92.187, "n": 1455, "replaced_p95": 700.264, "errors": 0, "mixed": 0}
+r1 revert=all {"P13_p95": 19.652, "n": 1643, "replaced_p95": 645.523, "errors": 0, "mixed": 0}
+r1 base {"P13_p95": 33.966, "n": 1311, "replaced_p95": 691.529, "errors": 0, "mixed": 0}
+r2 revert=all {"P13_p95": 14.763, "n": 1640, "replaced_p95": 663.223, "errors": 0, "mixed": 0}
+r2 base {"P13_p95": 24.032, "n": 1801, "replaced_p95": 646.194, "errors": 0, "mixed": 0}
+r1 revert=validate locked=1 {"P13_p95": 122.563, "n": 939, "replaced
+r1 revert=kernel locked=1 {"P13_p95": 105.682, "n": 1047, "replace
+r1 revert=select locked=1 {"P13_p95": 24.546, "n": 1525, "replaced
+r1 revert=validate,kernel,select locked=0 {"P13_p95": 117.977, "n": 897, "replaced
+r1 revert=kernel,select locked=1 {"P13_p95": 105.701, "n": 1275, "replace
+r1 revert=validate,select locked=1 {"P13_p95": 105.322, "n": 1077, "replace
+r1 revert=validate,kernel locked=1 {"P13_p95": 102.423, "n": 1029, "replace
+r2 revert=validate locked=1 {"P13_p95": 108.188, "n": 999, "replaced
+r2 revert=kernel locked=1 {"P13_p95": 113.915, "n": 1074, "replace
+r2 revert=select locked=1 {"P13_p95": 108.568, "n": 1179, "replace
+r2 revert=validate,kernel,select locked=0 {"P13_p95": 111.563, "n": 976, "replaced
+r2 revert=kernel,select locked=1 {"P13_p95": 33.298, "n": 1314, "replaced
+r2 revert=validate,select locked=1 {"P13_p95": 110.998, "n": 1053, "replace
+r2 revert=validate,kernel locked=1 {"P13_p95": 56.24, "n": 1406, "replaced_
+r1 base {"P13_p95": 24.719, "n": 1586, "replaced
+r1 all-revert {"P13_p95": 22.615, "n": 1665, "replaced
+r1 new {"P13_p95": 94.367, "n": 1266, "replaced
+r2 base {"P13_p95": 89.569, "n": 1371, "replaced
+r2 all-revert {"P13_p95": 23.717, "n": 1553, "replaced
+r2 new {"P13_p95": 93.781, "n": 1335, "replaced
+r3 base {"P13_p95": 14.219, "n": 1665, "replaced
+r3 all-revert {"P13_p95": 25.35, "n": 1601, "replaced_
+r3 new {"P13_p95": 95.808, "n": 1290, "replaced

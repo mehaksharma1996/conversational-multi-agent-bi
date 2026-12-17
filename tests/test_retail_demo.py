@@ -15,8 +15,8 @@ from scripts.generate_retail_demo import (
     generate_assets,
 )
 from src.agents.sql_agent import answer_with_sql, summarize_sql_result
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 from src.ingestion.pdf_loader import load_pdf_file
 from src.ingestion.tabular_loader import load_tabular_file
 from src.llm.base import LLMResponse

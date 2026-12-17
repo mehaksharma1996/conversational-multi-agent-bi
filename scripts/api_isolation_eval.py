@@ -83,7 +83,6 @@ def _run(tmp: Path) -> list[CaseResult]:
         settings=Settings(
             app_data_dir=tmp,
             sqlite_db_path=tmp / "sqlite" / "app.db",
-            chroma_persist_dir=tmp / "vectorstore",
             gemini_api_key=None,
             gemini_model="scripted",
             embedding_model="hashing",

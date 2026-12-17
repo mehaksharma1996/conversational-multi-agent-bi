@@ -348,7 +348,10 @@ class AnalysisResponse(StrictModel):
 class DocumentCollectionResponse(StrictModel):
     id: str
     workspace_id: str
-    status: Literal["ready"]
+    # SEC-2 S4 (additive): ``requires_reupload`` marks documents indexed by the retired Chroma
+    # backend; ``unavailable`` marks an index that failed closed after a restart. Neither answers
+    # questions; uploading the PDFs again (after deleting an unavailable collection) restores it.
+    status: Literal["ready", "requires_reupload", "unavailable"]
     document_count: int
     page_count: int
     chunk_count: int

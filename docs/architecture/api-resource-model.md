@@ -61,7 +61,7 @@ an API in this iteration.
 | `POST /datasets/{dataset_id}/analyses` | Run deterministic analysis | Includes anomaly configuration. |
 | `GET /analyses/{analysis_id}` | Read analytics, anomalies, charts, capabilities | Results are explicitly serialized. |
 | `POST /workspaces/{workspace_id}/document-collections` | Upload/index PDFs | Enforce byte/page/chunk limits. |
-| `GET /document-collections/{collection_id}` | Read index status and document metadata | No raw excerpts by default. |
+| `GET /document-collections/{collection_id}` | Read index status and document metadata | No raw excerpts by default. `status` is `ready`, `requires_reupload` (legacy index: upload again) or `unavailable` (the index failed closed); treat any other value as not searchable. |
 | `POST /workspaces/{workspace_id}/conversations` | Start bounded conversation | References current dataset/collection versions. |
 | `POST /conversations/{conversation_id}/messages` | Ask a question | Synchronous in v1; duplicates may repeat model/SQL work. |
 | `GET /conversations/{conversation_id}/messages` | Read paginated history | Dataframe retention remains bounded. |

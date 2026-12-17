@@ -1,4 +1,4 @@
-"""Build real SQLite tables and Chroma indexes from synthetic fixtures.
+"""Build real SQLite tables and SQLite document indexes from synthetic fixtures.
 
 The evaluation exercises the production guard, retrieval, and orchestration
 code. Only the model and the embedding function are substituted.
@@ -16,8 +16,8 @@ import pandas as pd
 from packages.evaluation.fakes import HashingEmbedder, OverlapReranker
 from packages.evaluation.fixtures import FixtureSet
 from src.documents.chunker import chunk_document_pages
+from src.documents.index_selection import index_directory, open_document_index
 from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
 from src.memory.session_memory import SessionMemory
 from src.storage.query_executor import execute_read_query
 from src.storage.sqlite_store import SQLiteStore, StoredTable
@@ -35,7 +35,12 @@ class EvaluationEnvironment:
         fixtures: FixtureSet,
         workdir: Path,
         store_factory: Callable[[str, Any], Any] | None = None,
+        index_backend: str = "sqlite",
     ) -> None:
+        # SEC-2 S5: the Chroma backend was removed; the evaluation runs on the sqlite index.
+        if index_backend != "sqlite":
+            raise ValueError("The evaluation runs on the sqlite document index.")
+        self._index_backend = index_backend
         self._store_factory = store_factory
         self._fixtures = fixtures
         self._workdir = workdir
@@ -85,9 +90,12 @@ class EvaluationEnvironment:
             store = (
                 self._store_factory(name, embedder)
                 if self._store_factory is not None
-                else ChromaDocumentStore(
-                    persist_dir=self._workdir / "vectors" / name,
+                else open_document_index(
+                    self._index_backend,
+                    directory=index_directory(self._workdir / "indexes" / name, "sqlite"),
                     embedder=embedder,
+                    embedding_model=embedder.name,
+                    scope=f"evaluation/{name}",
                 )
             )
             store.replace_chunks(chunks)

@@ -1502,9 +1502,9 @@ export interface components {
             page_count: number;
             /**
              * Status
-             * @constant
+             * @enum {string}
              */
-            status: "ready";
+            status: "ready" | "requires_reupload" | "unavailable";
             /** Workspace Id */
             workspace_id: string;
         };
