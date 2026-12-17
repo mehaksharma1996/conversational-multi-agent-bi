@@ -74,13 +74,16 @@ the Azure design answer different questions.
 
 Sequential dispatch simplifies budgets and ordering at the cost of latency. Readback and locking
 protect against duplicate writes at the cost of leaving some actions unavailable while the outcome
-is unknown. Restart interruption favors safe termination and can require a new run. The proposed
-[ADR 0025](../adr/0025-durable-encrypted-investigation-checkpoints.md) describes restoring encrypted
-approval pauses, and INV-13 proposes capped parallel dispatch. Neither behavior is released.
+is unknown. Restart interruption favors safe termination and can require a new run.
+[ADR 0025](../adr/0025-durable-encrypted-investigation-checkpoints.md) (status still Proposed)
+describes restoring encrypted approval pauses. INV-12 implements and tests it offline behind
+`INVESTIGATION_DURABLE_CHECKPOINTS`, which is off by default, so the default remains interruption.
+INV-13's capped parallel dispatch is designed but not implemented. Neither behavior is active.
 
 ## What I would do next
 
-Approve and test the recovery contract before enabling durable checkpoints. Validate paired
-metadata and encrypted content against partial writes, old snapshots, revoked authority and
-duplicate decisions. Before enabling parallel dispatch, collect the required concurrency and
-rate-limit evidence and compare deterministic reports against sequential runs.
+Decide the ADR 0025 status and whether to enable durable checkpoints in a real deployment with
+real key custody; the offline acceptance covers partial writes, old snapshots, revoked authority and
+duplicate decisions, but not a deployed environment. Before implementing parallel dispatch, collect
+the required live concurrency and rate-limit evidence; the deterministic model only shows that
+naive concurrent admission can end a run early at a budget edge.
