@@ -55,6 +55,7 @@ an earlier state of the code: [modernization baseline](architecture/modernizatio
 |---|---|
 | [Local containers](operations/local-containers.md) | Running the stack with Docker Compose |
 | [Release readiness](operations/release-readiness.md) | What is verified, and how, before a release |
+| [Deployment decision packet](operations/deployment-decision-packet.md) | Deployment tiers, missing controls, hosting options and dated cost estimates (DEP-1; nothing deployed) |
 | [Investigation deployment evidence](operations/investigation-deployment-evidence.md) | The offline DEP-1 persistence and encryption review of a synthetic evidence record |
 | [Frontend usage and troubleshooting](operations/frontend-usage-and-troubleshooting.md) | Limits and common problems |
 | [Incident and debugging guide](operations/incident-debugging.md) | Diagnosing failures |

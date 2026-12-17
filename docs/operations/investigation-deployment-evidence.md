@@ -26,14 +26,25 @@ environment dumps, raw events, database files, document content or user data.
 | `document_index_backend` | The SEC-2 SQLite evidence path requires `sqlite`. `chroma` was removed by SEC-2 and is refused at startup; pgvector needs its own assessment. |
 | `sqlite_encrypted`, `document_index_encrypted` | Both booleans must be true on the same SEC-2 `service.started` event. Configuration intent alone cannot establish on-disk encryption. |
 | `index_canary_passed` | Fresh synthetic index round-trip succeeds with the intended key, rejects missing and incorrect keys without modification, and the plaintext marker is absent from the index and sidecars. A skipped scan leaves this field unset. |
+| `commit`, `image_digest` | Production only: the 40-character lowercase commit SHA and the `sha256:` digest of the release image the record describes. A tag such as `api:local` does not qualify. |
 
 For confidential production all rows apply regardless of provider or `LOCAL_ONLY_MODE`.
-Unkeyed local or synthetic use with local identity may omit the last four rows. These fields are
+Unkeyed local or synthetic use with local identity may omit the encryption rows (`key_valid` through
+`index_canary_passed`) and the provenance row. A record that is not a mapping, or a declaration that is
+not a plain string from the allowed set, blocks review. These fields are
 review inputs, **not runtime environment variables**. Before deployment, integrate explicit
 classification into startup and every storage opener, verify key failure without fallback and
 repeat the canary against the release image. Preserve [ADR 0021](../adr/0021-vector-store-encryption-waiver.md)
 without extending its scope. Review encrypted backups, swap, core dumps and peak process memory
 against the host budget, including native allocations outside the vector cache.
+
+**Current state: no production record exists.** SEC-2 (#250, merged as `ab22d90`) made `sqlite`
+the default `DOCUMENT_INDEX_BACKEND`, refuses `chroma` at startup and added
+`document_index_encrypted` to `service.started`. The schema-level blockers above are therefore no
+longer structural, but nothing has been deployed: no record has been captured from a release image,
+key custody, OIDC provider or host. The review must keep blocking `confidential_production` until
+such a record exists. The deployment options and the tier requirements are in the
+[deployment decision packet](deployment-decision-packet.md).
 
 ## Evidence still required
 
