@@ -93,9 +93,10 @@ class Deployment:
         )
 
 
-def _proposal(client: TestClient) -> tuple[str, str, str]:
+def _proposal(client: TestClient, *, workspace_id: str | None = None) -> tuple[str, str, str]:
     """A workspace, conversation, and INV-9 proposal message over a confirmed churn table."""
-    workspace_id = client.post("/api/v1/workspaces").json()["id"]
+    if workspace_id is None:
+        workspace_id = client.post("/api/v1/workspaces").json()["id"]
     upload = client.post(
         f"/api/v1/workspaces/{workspace_id}/tabular-uploads",
         files={"file": ("churn.csv", CSV, "text/csv")},

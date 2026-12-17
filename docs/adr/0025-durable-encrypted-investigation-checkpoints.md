@@ -95,7 +95,8 @@ still be waiting for that person after a restart, rather than lost.
 6. **JSON-only payloads.** The payload is the canonical JSON of the validated investigation state
    (`packages.investigation.state`) plus the closed planning usage. It is not a LangGraph msgpack blob and
    is never pickled. The binding digest is SHA-256 over the canonical payload and the binding fields.
-   SQLCipher's per-page HMAC protects integrity at rest; the digest binds the payload to its record.
+   Restore checks both copies of the digest, in the SQLCipher row and in the metadata record.
+   SQLCipher's per-page HMAC protects the row and its copy of the digest at rest.
    The digest is unkeyed, so it detects a swap or mismatch, not an attacker who holds the key.
 7. **Retention.** A checkpoint is deleted when its investigation leaves the pause (decided, expired,
    cancelled, or interrupted), and with the workspace directory on deletion or expiry (ADR 0022

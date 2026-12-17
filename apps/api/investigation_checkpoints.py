@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -48,6 +49,7 @@ CHECKPOINT_SCHEMA_VERSION = 1
 # A checkpoint holds one bounded plan and its review; anything larger is refused unread.
 MAX_CHECKPOINT_BYTES = 1_048_576
 CHECKPOINT_TABLE = "investigation_checkpoints"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 CheckpointErrorCode = Literal[
     "checkpoint_too_large",
@@ -386,27 +388,18 @@ class InvestigationCheckpointStore:
 
     def read(self, binding: CheckpointBinding, expected_digest: str) -> CheckpointContent:
         """Read and fully validate the checkpoint the metadata names; never repairs anything."""
-        with self._connection(create=False) as connection:
-            try:
-                row = connection.execute(
-                    f"SELECT payload FROM {CHECKPOINT_TABLE} "
-                    "WHERE investigation_id = ? AND sequence = ?",
-                    (binding.investigation_id, binding.sequence),
-                ).fetchone()
-            except Exception:
-                raise CheckpointError("store_unavailable") from None
-        if row is None:
-            raise CheckpointError("checkpoint_missing")
         return decode_checkpoint(
-            bytes(row[0]), expected_binding=binding, expected_digest=expected_digest
+            self.load(binding.investigation_id, binding.sequence),
+            expected_binding=binding,
+            expected_digest=expected_digest,
         )
 
     def load(self, investigation_id: str, sequence: int) -> bytes:
-        """The stored bytes of one checkpoint, unvalidated: pass them to ``decode_published``."""
+        """Validate the encrypted row's digest before handing its bytes to the envelope decoder."""
         with self._connection(create=False) as connection:
             try:
                 row = connection.execute(
-                    f"SELECT payload FROM {CHECKPOINT_TABLE} "
+                    f"SELECT digest, payload FROM {CHECKPOINT_TABLE} "
                     "WHERE investigation_id = ? AND sequence = ?",
                     (investigation_id, sequence),
                 ).fetchone()
@@ -414,7 +407,18 @@ class InvestigationCheckpointStore:
                 raise CheckpointError("store_unavailable") from None
         if row is None:
             raise CheckpointError("checkpoint_missing")
-        return bytes(row[0])
+        digest, payload = row
+        if type(payload) is not bytes:
+            raise CheckpointError("envelope_invalid")
+        if len(payload) > MAX_CHECKPOINT_BYTES:
+            raise CheckpointError("checkpoint_too_large")
+        if (
+            type(digest) is not str
+            or _SHA256.fullmatch(digest) is None
+            or not hmac.compare_digest(digest, checkpoint_digest(payload))
+        ):
+            raise CheckpointError("digest_mismatch")
+        return payload
 
     def remove(self, investigation_id: str) -> int:
         """Delete every checkpoint row of one investigation; return how many were removed."""

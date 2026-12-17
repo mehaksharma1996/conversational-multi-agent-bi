@@ -8,6 +8,8 @@ the scripted reviewed-adapter stand-ins; no provider, network, or private data i
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -17,13 +19,19 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from apps.api.auth import RequestIdentityProvider
-from apps.api.investigation_checkpoints import CheckpointError, InvestigationCheckpointStore
-from apps.api.investigation_store import InvestigationRecordStore
+from apps.api.investigation_checkpoints import (
+    CHECKPOINT_TABLE,
+    CheckpointError,
+    InvestigationCheckpointStore,
+    checkpoint_digest,
+)
+from apps.api.investigation_store import InvestigationRecord, InvestigationRecordStore
 from apps.api.investigations import InvestigationRuntime, PlanningProvider
 from apps.api.main import create_app
 from packages.connectors import IdentityContext
 from packages.jobs import JobContext
 from src.agents import sql_agent
+from src.storage import keyed_sqlite
 from tests.investigation_planning_fakes import ENVELOPE, ScriptedDeadlineAdapter, evidence, pricing
 from tests.test_api_auth import TEST_ENCRYPTION_KEY
 from tests.test_api_features import FakeEmbedder, FakeLLM, _settings
@@ -32,6 +40,7 @@ from tests.test_api_investigations import (
     ScriptedAdapters,
     _approve,
     _approve_wave,
+    _as,
     _create,
     _proposal,
     _status,
@@ -84,6 +93,7 @@ class Deployment:
         *,
         durable: bool | None = None,
         identity_provider: RequestIdentityProvider | None = None,
+        key: bytes = TEST_ENCRYPTION_KEY,
     ) -> FastAPI:
         from packages.observability import InMemoryTelemetrySink
 
@@ -92,7 +102,7 @@ class Deployment:
             _settings(self.root),
             durable_metadata=True,
             investigation_routing_enabled=True,
-            sqlite_encryption_key=TEST_ENCRYPTION_KEY,
+            sqlite_encryption_key=key,
             investigation_durable_checkpoints=self.durable if durable is None else durable,
         )
         return create_app(
@@ -132,18 +142,183 @@ def _consent_exact_provider(client: TestClient, workspace_id: str) -> None:
         )
 
 
-def _paused(client: TestClient, *, key: str = "k1") -> tuple[str, str, dict[str, Any]]:
-    workspace_id, conversation_id, message_id = _proposal(client)
+def _paused(
+    client: TestClient, *, key: str = "k1", workspace_id: str | None = None
+) -> tuple[str, str, dict[str, Any]]:
+    workspace_id, conversation_id, message_id = _proposal(client, workspace_id=workspace_id)
     investigation_id = _create(client, conversation_id, message_id, key=key).json()["id"]
     body = _until(client, investigation_id, _status("awaiting_plan_approval", "failed"))
     assert body["status"] == "awaiting_plan_approval", body
     return workspace_id, investigation_id, body
 
 
-def _store(client: TestClient, investigation_id: str) -> tuple[InvestigationCheckpointStore, Any]:
+def _store(
+    client: TestClient, investigation_id: str
+) -> tuple[InvestigationCheckpointStore, InvestigationRecord]:
     record = next(r for r in _records(client).records() if r.id == investigation_id)
     path = _records(client).content_path(record)
     return InvestigationCheckpointStore(path, encryption_key=TEST_ENCRYPTION_KEY), record
+
+
+def _assert_interrupted(
+    client: TestClient, identifier: str, proposal: dict[str, Any]
+) -> InvestigationRecord:
+    response = client.get(f"/api/v1/investigations/{identifier}")
+    assert response.is_success
+    after = response.json()
+    assert after["status"] == "interrupted"
+    assert after["proposal"] is None and after["progress"] is None and after["job_id"] is None
+    assert _approve(client, proposal).status_code == 409
+    _, record = _store(client, identifier)
+    assert record.checkpoint_digest is None and record.checkpoint_sequence is None
+    return record
+
+
+def assert_checkpoint_binding_refused(field: str) -> None:
+    """Exercise real startup using an independently damaged, synthetic checkpoint fixture."""
+    deployment = Deployment("inv12_checkpoint_integrity")
+    with TestClient(deployment.app()) as client:
+        _, identifier, proposal = _paused(client)
+    with TestClient(deployment.app()) as client:
+        # Positive control: the original checkpoint restores before the fixture changes.
+        assert (
+            client.get(f"/api/v1/investigations/{identifier}").json()["proposal"]
+            == (proposal["proposal"])
+        )
+        store, record = _store(client, identifier)
+        assert record.checkpoint_sequence is not None
+        data = store.load(identifier, record.checkpoint_sequence)
+        assert checkpoint_digest(data) == record.checkpoint_digest
+        parsed = json.loads(data)
+        reasons = {
+            "tenant_id": "binding_mismatch",
+            "workspace_id": "binding_mismatch",
+            "investigation_id": "binding_mismatch",
+            "conversation_id": "binding_mismatch",
+            "state_version": "envelope_invalid",
+            "plan_digest": "binding_mismatch",
+            "authority_epoch": "binding_mismatch",
+            "expires_at": "review_mismatch",
+            "sequence": "binding_mismatch",
+            "recipients": "digest_mismatch",
+            "malformed_json": "checkpoint_not_json",
+            "envelope_version": "schema_unsupported",
+            "invalid_state": "state_invalid",
+        }
+        if field == "recipients":
+            parsed["review"]["planning_consent_recipients"] = ["Synthetic different recipient"]
+        elif field == "envelope_version":
+            parsed["schema_version"] += 1
+        elif field == "invalid_state":
+            parsed["state"]["status"] = "invalid_status"
+        elif field != "malformed_json":
+            binding = parsed["binding"]
+            current = binding[field]
+            if field == "expires_at":
+                binding[field] = (datetime.fromisoformat(current) + timedelta(hours=1)).isoformat()
+            elif isinstance(current, int):
+                binding[field] += 1
+            else:
+                binding[field] = current[:-1] + ("d" if current[-1] != "d" else "e")
+        changed = (
+            b"{"
+            if field == "malformed_json"
+            else json.dumps(
+                parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        )
+        digest = checkpoint_digest(changed)
+        assert digest != record.checkpoint_digest
+        _rewrite(client, record, checkpoint_digest=digest)
+        database = _records(client).content_path(record)
+        # The digest in the authenticated row pins review-only inputs. The remaining cases
+        # supply a self-consistent content digest so the envelope checks are exercised.
+        row_digest = record.checkpoint_digest if field == "recipients" else digest
+        with closing(
+            keyed_sqlite.connect_keyed(database, encryption_key=TEST_ENCRYPTION_KEY, create=False)
+        ) as connection:
+            connection.execute(
+                f"UPDATE {CHECKPOINT_TABLE} SET payload = ?, digest = ? "
+                "WHERE investigation_id = ? AND sequence = ?",
+                (changed, row_digest, identifier, record.checkpoint_sequence),
+            )
+            connection.commit()
+    with TestClient(deployment.app()) as client:
+        _assert_interrupted(client, identifier, proposal)
+        assert deployment.started()["investigations_restored"] == 0
+        assert deployment.started()["investigations_interrupted"] == 1
+        _as(client.app, OTHER_TENANT)
+        assert client.get(f"/api/v1/investigations/{identifier}").status_code == 404
+    reason = reasons[field]
+    if not reason.startswith("checkpoint_"):
+        reason = "checkpoint_" + reason
+    assert deployment.names("agent.investigation_reconciled")[-1].attributes["reason"] == reason
+    assert deployment.adapters.planning_calls == 1
+    assert deployment.adapters.execution_calls == 0 and not deployment.adapters.llm.prompts
+
+
+@pytest.mark.parametrize("field", ["malformed_json", "envelope_version", "invalid_state"])
+def test_a_malformed_checkpoint_envelope_interrupts_during_startup(field: str) -> None:
+    assert_checkpoint_binding_refused(field)
+
+
+def assert_unreadable_store_interrupts(damage: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    deployment = Deployment("inv12_unreadable_store")
+    with TestClient(deployment.app()) as client:
+        workspace_id, first, first_review = _paused(client)
+        _, second, second_review = _paused(client, key="second", workspace_id=workspace_id)
+        store, first_record = _store(client, first)
+        _, second_record = _store(client, second)
+        database = _records(client).content_path(first_record)
+        assert database == _records(client).content_path(second_record)
+        for identifier, record in [(first, first_record), (second, second_record)]:
+            assert record.checkpoint_sequence is not None
+            assert store.load(identifier, record.checkpoint_sequence)
+    original = database.read_bytes()
+    assert not original.startswith(b"SQLite format 3\x00")
+    assert MISSING[0].encode() not in original
+
+    active_key = TEST_ENCRYPTION_KEY
+    with monkeypatch.context() as fault:
+        if damage == "wrong_key":
+            active_key = bytes(32)
+        elif damage == "plaintext":
+            database.unlink()
+            with closing(sqlite3.connect(database)) as connection:
+                connection.execute("CREATE TABLE legacy_fixture (body TEXT NOT NULL)")
+                connection.execute("INSERT INTO legacy_fixture VALUES ('legacy test content')")
+                connection.commit()
+        elif damage == "corrupt_page":
+            damaged = bytearray(original)
+            damaged[64] ^= 1  # the first encrypted page fails its integrity check
+            database.write_bytes(damaged)
+        else:
+            assert damage == "missing_driver"
+
+            def unavailable() -> None:
+                raise keyed_sqlite.KeyedStoreError("driver_unavailable")
+
+            fault.setattr(keyed_sqlite, "_driver", unavailable)
+        expected = database.read_bytes()
+        files = set(database.parent.iterdir())
+        with TestClient(deployment.app(key=active_key)) as client:
+            assert deployment.started()["investigations_restored"] == 0
+            assert deployment.started()["investigations_interrupted"] == 2
+            for identifier, review in [(first, first_review), (second, second_review)]:
+                _assert_interrupted(client, identifier, review)
+                assert client.get(f"/api/v1/investigations/{identifier}").json()["report"] is None
+        assert database.read_bytes() == expected
+        assert set(database.parent.iterdir()) == files
+    assert [
+        event.attributes["reason"] for event in deployment.names("agent.investigation_reconciled")
+    ] == ["checkpoint_store_unavailable"] * 2
+    # Even the original encrypted bytes and key cannot revive a durably interrupted pause.
+    database.write_bytes(original)
+    with TestClient(deployment.app()) as client:
+        _assert_interrupted(client, first, first_review)
+        _assert_interrupted(client, second, second_review)
+    assert deployment.adapters.planning_calls == 2
+    assert deployment.adapters.execution_calls == 0 and not deployment.adapters.llm.prompts
 
 
 class _ChangingIdentity:

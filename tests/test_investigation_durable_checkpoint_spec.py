@@ -1,17 +1,4 @@
-"""INV-12 (#275) acceptance specification for durable plan-approval checkpoints.
-
-ADR 0025 decisions D1–D7 are approved. Two kinds of test live here:
-
-1. Characterization tests (they pass today) of facts the design depends on: what a workspace
-   backup and a workspace export carry when a workspace holds ``investigations.db``.
-2. Executable skeletons, one per acceptance row of
-   ``docs/architecture/investigation-restart-dispatch-tests.md``. Each is a strict ``xfail`` that
-   raises ``NotImplementedError`` and names the approved decision it covers. Strict means a
-   skeleton that starts passing without being rewritten fails the suite. Replace its body and
-   remove its marker as the implementation lands under #275.
-
-Nothing here enables durable checkpoints, restores a record, or contacts a provider.
-"""
+"""Offline acceptance tests for durable plan-approval checkpoints (INV-12, ADR 0025)."""
 
 from __future__ import annotations
 
@@ -22,7 +9,6 @@ from contextlib import closing
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import NoReturn
 
 import pytest
 from fastapi.testclient import TestClient
@@ -102,19 +88,7 @@ def test_a_workspace_export_never_carries_investigation_content() -> None:
         assert all(CANARY.encode() not in archive.read(name) for name in names)
 
 
-# --- skeletons: approved acceptance rows awaiting implementation ---------------------------------
-
-
-def _pending(*decisions: str) -> NoReturn:
-    raise NotImplementedError("requires INV-12 #275 implementation of " + ", ".join(decisions))
-
-
-def _skeleton(*decisions: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(
-        strict=True,
-        raises=NotImplementedError,
-        reason="INV-12 #275 acceptance case awaiting implementation of " + ", ".join(decisions),
-    )
+# --- acceptance for D1–D7 ------------------------------------------------------------------------
 
 
 def test_enabling_durable_checkpoints_without_a_key_refuses_startup(tmp_path: Path) -> None:
@@ -143,12 +117,16 @@ def test_enabling_durable_checkpoints_without_a_key_refuses_startup(tmp_path: Pa
     assert list(tmp_path.rglob("*")) == []
 
 
-@_skeleton("D1", "D7")
-def test_an_unreadable_checkpoint_store_interrupts_each_affected_pause() -> None:
+def test_an_unreadable_checkpoint_store_interrupts_each_affected_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Wrong key, missing driver, plaintext legacy file, or corrupt page at startup: each affected
     ``awaiting_plan_approval`` record becomes ``interrupted`` with a fixed reason code, and nothing
     is converted, replaced, or deleted."""
-    _pending("D1", "D7")
+    from tests import test_api_investigation_durable_restore as api
+
+    for damage in ("wrong_key", "missing_driver", "plaintext", "corrupt_page"):
+        api.assert_unreadable_store_interrupts(damage, monkeypatch)
 
 
 def test_an_eligible_plan_pause_survives_two_restarts_unchanged() -> None:
@@ -234,7 +212,6 @@ def test_every_other_non_terminal_status_is_interrupted(status: str) -> None:
     api.test_every_other_non_terminal_status_is_interrupted(status)
 
 
-@_skeleton("D1", "D2")
 @pytest.mark.parametrize(
     "field",
     [
@@ -254,7 +231,9 @@ def test_a_binding_mismatch_interrupts_without_running_a_node(field: str) -> Non
     """Changing any one bound field (or injecting malformed JSON, an unsupported version, or a
     state that fails ``restore_state`` under a recomputed digest) interrupts the record; no guarded
     node runs and no gateway is built."""
-    _pending("D1", "D2")
+    from tests import test_api_investigation_durable_restore as api
+
+    api.assert_checkpoint_binding_refused(field)
 
 
 def test_a_restore_never_extends_the_approval_deadline() -> None:
