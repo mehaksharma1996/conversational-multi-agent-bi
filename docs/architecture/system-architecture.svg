@@ -628,8 +628,8 @@ svg[data-preset="editorial"][data-animation="trace"] [data-animate="node"] { ani
         <text x="960" y="512" class="t-muted" font-size="8.6" text-anchor="middle">Retrieve, answer, check citations</text>
         </g>
 
-        <g id="node-vector" data-node-id="vector" data-node-label="Vector index" tabindex="0" role="button" aria-label="Focus Vector index, Chroma or pgvector, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="Chroma or pgvector" data-node-context="Architecture component">
-          <title>Vector index · Chroma or pgvector · Architecture component</title>
+        <g id="node-vector" data-node-id="vector" data-node-label="Vector index" tabindex="0" role="button" aria-label="Focus Vector index, SQLite exact index or pgvector, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="Chroma or pgvector" data-node-context="Architecture component">
+          <title>Vector index · SQLite exact index or pgvector · Architecture component</title>
           <rect x="1150" y="460" width="180" height="76" rx="6" class="c-mask"/>
           <rect x="1150" y="460" width="180" height="76" rx="6" class="c-database" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(1156 466) scale(0.6875)">
@@ -637,7 +637,7 @@ svg[data-preset="editorial"][data-animation="trace"] [data-animate="node"] { ani
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
           <text data-node-label="" x="1240" y="496" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Vector index</text>
-        <text x="1240" y="512" class="t-muted" font-size="9" text-anchor="middle">Chroma or pgvector</text>
+        <text x="1240" y="512" class="t-muted" font-size="9" text-anchor="middle">SQLite exact or pgvector</text>
         </g>
 
         <!-- Connection labels -->
