@@ -53,7 +53,7 @@ REAL_PARTS = (
     "the routing gate, plan validation, and the approval service",
     "the SQL and document gateways, the read-only SQL guards, and SQLite execution",
     "the independent check, verdicts, Critic checks, and report verifier",
-    "ChromaDB retrieval and durable storage, under a temporary directory",
+    "local exact SQLite document index retrieval and durable storage, under a temporary directory",
 )
 STATEMENT = (
     "Scripted demonstration, not real-model performance. Scripted adapters supply every model "

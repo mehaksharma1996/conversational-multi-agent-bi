@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 import pandas as pd
 import pytest
 
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 from src.llm.base import LLMResponse
 from src.memory.session_memory import SessionMemory
 from src.orchestration.langgraph_orchestrator import (

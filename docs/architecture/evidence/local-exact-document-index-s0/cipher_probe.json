@@ -1,0 +1,108 @@
+{
+ "cipher_version": "4.12.0 community",
+ "temp_store_compile": [
+  "TEMP_STORE=2"
+ ],
+ "temp_store_pragma_default": 0,
+ "wal_journal_mode": "wal",
+ "wal_files_open_uncheckpointed": {
+  "index.sqlite3": {
+   "bytes": 4096,
+   "marker": false,
+   "vector": false
+  },
+  "index.sqlite3-shm": {
+   "bytes": 32768,
+   "marker": false,
+   "vector": false
+  },
+  "index.sqlite3-wal": {
+   "bytes": 704552,
+   "marker": false,
+   "vector": false
+  }
+ },
+ "wal_files_after_close": {
+  "index.sqlite3": {
+   "bytes": 692224,
+   "marker": false,
+   "vector": false
+  }
+ },
+ "journal_files_mid_transaction": {
+  "index.sqlite3": {
+   "bytes": 692224,
+   "marker": false,
+   "vector": false
+  },
+  "index.sqlite3-journal": {
+   "bytes": 685880,
+   "marker": false,
+   "vector": false
+  }
+ },
+ "temp_store_file_scan_during_sort": {
+  "index.sqlite3": {
+   "bytes": 4112384,
+   "marker": false,
+   "vector": false
+  }
+ },
+ "backup_to_unkeyed_dest": {
+  "error": "OperationalError",
+  "msg": "SQL logic error"
+ },
+ "backup_to_keyed_dest": {
+  "marker_plaintext": false
+ },
+ "reopen_correct_key_count": 500,
+ "wrong_key": {
+  "ok": false,
+  "error": "DatabaseError",
+  "msg": "file is not a database"
+ },
+ "sqlcipher_no_key": {
+  "ok": false,
+  "error": "DatabaseError",
+  "msg": "file is not a database"
+ },
+ "stdlib_sqlite3_on_keyed": {
+  "ok": false,
+  "error": "DatabaseError",
+  "msg": "file is not a database"
+ },
+ "keyed_open_of_plaintext_file": {
+  "ok": false,
+  "error": "DatabaseError",
+  "msg": "file is not a database"
+ },
+ "wrong_key_write_attempt": {
+  "ok": false,
+  "error": "MemoryError",
+  "msg": ""
+ },
+ "after_wrong_key_attempts_correct_key_count": 500,
+ "corrupt_page_full_scan": {
+  "ok": false,
+  "error": "DatabaseError",
+  "msg": "database disk image is malformed"
+ },
+ "corrupt_page_integrity_check": {
+  "ok": false,
+  "error": "MemoryError",
+  "msg": ""
+ },
+ "corrupt_page_cipher_integrity_check": {
+  "ok": true,
+  "value": [
+   [
+    "HMAC verification failed for page 4"
+   ]
+  ]
+ },
+ "truncated_file_open": {
+  "ok": false,
+  "error": "DatabaseError",
+  "msg": "database disk image is malformed"
+ }
+}

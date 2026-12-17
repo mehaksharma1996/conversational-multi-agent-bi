@@ -84,6 +84,7 @@ def churn_index(directory: Path | str) -> Any:
                 documents=_documents(),
                 persist_dir=Path(directory),
                 embedding_model="deterministic-term-embedder",
+                index_scope="tests/churn-hypotheses",
                 max_pages=500,
                 max_chunks=5_000,
                 retrieval_top_k=4,

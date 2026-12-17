@@ -16,7 +16,7 @@ compatibility surface. The two surfaces do not share an active workspace.
 What carries over: source files the user retained, exported reports/results, configuration supplied
 through environment variables, the model cache, and the content-free audit chain. What does not:
 workspace IDs, uploads, profiles, confirmed mappings, analyses, chat history, consent, reports,
-exports, SQLite tables, or Chroma indexes. Workspaces in the React/Compose product keep their own
+exports, SQLite tables, or document indexes. Workspaces in the React/Compose product keep their own
 durable records (ADR 0022), but nothing is shared with Streamlit.
 
 ## Run both surfaces side by side
@@ -77,9 +77,49 @@ docker compose --profile streamlit up -d --wait streamlit
 This is a surface rollback, not a data migration. Report the regression with the commit SHA,
 request ID, browser console/CSP evidence, and the smallest reproducible input permitted by policy.
 
+## SQLite document index: the default since SEC-2 S4
+
+`DOCUMENT_INDEX_BACKEND` now defaults to `sqlite`: each workspace keeps an exact local index at
+`docindex/index.sqlite3`, encrypted with SQLCipher when `APP_ENCRYPTION_KEY` is set (contract:
+[local exact document index](../architecture/local-exact-document-index.md)).
+
+**Release note (owner-approved wording).**
+
+> This release changes the document indexing backend. Existing workspaces using the previous
+> document index may require their source documents to be uploaded again. Conversation history and
+> unaffected workspace data are preserved. Because original uploaded PDFs are not retained by the
+> server, document search cannot be restored for affected workspaces if the original files are no
+> longer available.
+
+MCP operators using an existing Chroma-backed document index must recreate the index from their
+source documents and set `MCP_DOCUMENT_INDEX_PATH`. The previous Chroma index cannot be opened by
+the replacement backend, and `MCP_VECTORSTORE_DIR` and `MCP_COLLECTION_NAME` stop startup.
+
+**What happens to an existing workspace.**
+
+- A collection built by Chroma is kept, reported with status `requires_reupload`, and never opened,
+  migrated or deleted. Document questions there are refused with `legacy_index_requires_reupload`
+  ("These documents were indexed by a retired search backend. Upload the PDFs again to search
+  them.") before any model call; the web documents stage and Streamlit show the same message.
+- A successful re-upload replaces the collection and removes the legacy `vectorstore/` directory. A
+  failed re-upload keeps the legacy collection.
+- A SQLite index that is missing, corrupt or under a wrong or missing key is kept, reported as
+  `unavailable`, and refused with `document_index_unavailable`; remove the documents and upload them
+  again. It is never rebuilt, overwritten or opened as plaintext.
+- API clients: the collection `status` is now one of `ready`, `requires_reupload` or `unavailable`
+  (owner decision, 2026-12-16). The OpenAPI change is additive, but a client that switches on the
+  status exhaustively must treat any value other than `ready` as not searchable.
+
+**No Chroma rollback after SEC-2 S5.** The Chroma backend and chromadb were removed.
+`DOCUMENT_INDEX_BACKEND=chroma` and `CHROMA_PERSIST_DIR` stop startup with a message naming the
+replacement. Legacy `vectorstore/` directories are still kept and never opened or silently deleted;
+they leave only through a successful re-upload, collection or workspace deletion, or expiry. The
+only route back to Chroma is redeploying a release before SEC-2 S5, which brings back chromadb,
+orjson and their advisories; it is not supported for production.
+
 ## pgvector document index: apply, verify, and roll back
 
-This section applies only when `DOCUMENT_INDEX_BACKEND=pgvector` ([ADR 0018](../adr/0018-pgvector-document-index.md)). The default SQLite + Chroma install has no
+This section applies only when `DOCUMENT_INDEX_BACKEND=pgvector` ([ADR 0018](../adr/0018-pgvector-document-index.md)). The default SQLite install (tables and, since SEC-2 S4, the document index) has no
 migrations; its data is process-local workspace directories plus the audit log (see [local containers](local-containers.md)).
 
 ### Apply
@@ -123,7 +163,7 @@ python -m scripts.migrate_postgres --verify
    `python -m scripts.migrate_postgres --verify` with the **old** release: it must report current.
 3. If no dump exists, delete the index and rebuild: drop `document_chunks` and `schema_migrations`, run the old release's `scripts.migrate_postgres`, and have users
    re-upload documents. Chunks are derived; nothing else is lost.
-4. To go back to the default backend instead, set `DOCUMENT_INDEX_BACKEND=chroma` (or unset it) and restart. Workspaces are process-local, so documents are re-indexed on upload.
+4. To go back to the default backend instead, set `DOCUMENT_INDEX_BACKEND=sqlite` (or unset it) and restart. Workspaces are process-local, so documents are re-indexed on upload.
 
 There are no down-migrations by design: a schema newer than the code is refused rather than reversed, which makes the restore-or-rebuild path above the supported rollback.
 

@@ -6,12 +6,13 @@ import copy
 import logging
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import RLock
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
 
 import pandas as pd
@@ -23,7 +24,7 @@ from apps.api.content_store import (
     StoredMessage,
     WorkspaceContentStore,
 )
-from apps.api.errors import ResourceNotFoundError
+from apps.api.errors import ResourceConflictError, ResourceNotFoundError
 from apps.api.metadata_store import (
     MetadataCorruptError,
     MetadataStore,
@@ -40,6 +41,12 @@ from apps.api.metadata_store import (
 from src.agents.report_agent import BusinessReport
 from src.analytics.pipeline import AnalysisBundle
 from src.charts.chart_builder import ChartSpec
+from src.documents.index_selection import (
+    CHROMA_DIRECTORY,
+    SQLITE_DIRECTORY,
+    DocumentIndexStore,
+)
+from src.documents.index_types import DocumentIndexError
 from src.documents.retriever import DocumentRetriever
 from src.ingestion.tabular_loader import LoadedTable
 from src.memory.session_memory import SessionMemory
@@ -49,6 +56,9 @@ from src.profiling.schema_mapper import FieldMapping, SchemaMapping
 from src.storage.sqlite_store import StoredTable
 
 LOGGER = logging.getLogger(__name__)
+
+DocumentCollectionStatus = Literal["ready", "requires_reupload", "unavailable"]
+LEGACY_INDEX_CATEGORY = "legacy_index_requires_reupload"
 
 _TENANT_DIR = re.compile(r"[a-f0-9]{32}")
 _WORKSPACE_DIR = re.compile(r"ws_[a-f0-9]{32}")
@@ -300,6 +310,20 @@ class AnalysisRecord:
 
 @dataclass(frozen=True)
 class DocumentCollectionRecord:
+    """A workspace's indexed documents.
+
+    ``status`` is ``ready`` when ``retriever`` answers. After a restart a collection whose index
+    cannot be used keeps its row and metadata (SEC-2 S4, contract section 11) and has no
+    retriever:
+
+    - ``requires_reupload``: the index was built by the retired Chroma backend. It is never
+      opened.
+    - ``unavailable``: the recorded index failed closed (corrupt, missing, wrong key and so on).
+      ``failure`` holds the closed category, and the file is kept for inspection.
+
+    Neither status ever reaches a model.
+    """
+
     id: str
     workspace_id: str
     tenant_id: str
@@ -307,8 +331,11 @@ class DocumentCollectionRecord:
     document_hashes: tuple[str, ...]
     page_count: int
     chunk_count: int
-    retriever: DocumentRetriever
+    retriever: DocumentRetriever | None
     created_at: datetime
+    status: DocumentCollectionStatus = "ready"
+    index_backend: str = "sqlite"
+    failure: str | None = None
 
 
 @dataclass(frozen=True)
@@ -403,6 +430,11 @@ class WorkspaceSnapshot:
     datasets: tuple[DatasetRecord, ...]
 
 
+@dataclass
+class _IndexBuild:
+    store: DocumentIndexStore | None = None
+
+
 class LocalResourceRepository:
     """Initial single-process repository with ownership checks on every lookup.
 
@@ -437,7 +469,10 @@ class LocalResourceRepository:
         self._uploads: dict[str, TabularUploadRecord] = {}
         self._datasets: dict[str, DatasetRecord] = {}
         self._analyses: dict[str, AnalysisRecord] = {}
+        self._index_builds: dict[str, _IndexBuild] = {}
         self._document_collections: dict[str, DocumentCollectionRecord] = {}
+        # workspace_id -> (version, replacements in progress); see ``document_change`` (#262).
+        self._document_changes: dict[str, tuple[int, int]] = {}
         self._conversations: dict[str, ConversationRecord] = {}
         self._messages: dict[str, MessageRecord] = {}
         self._reports: dict[str, ReportRecord] = {}
@@ -468,7 +503,8 @@ class LocalResourceRepository:
         """Release open vector indexes and the metadata store (used at graceful shutdown)."""
         with self._lock:
             for record in self._document_collections.values():
-                record.retriever.close()
+                if record.retriever is not None:
+                    record.retriever.close()
             if self._store is not None:
                 self._store.close()
 
@@ -751,9 +787,21 @@ class LocalResourceRepository:
         rehydrator: ResourceRehydrator,
         store: MetadataStore,
     ) -> int:
-        """Reopen each persisted document index and verify it still holds what was recorded."""
-        dropped = 0
+        """Reopen each persisted document index and verify it still holds what was recorded.
+
+        A collection whose index cannot be used is kept, never dropped (SEC-2 S4, contract
+        sections 6 and 11). Its row, metadata and the conversations bound to it survive, and it
+        is marked:
+
+        - ``requires_reupload`` for a Chroma-built index, which the rehydrator refuses without
+          opening;
+        - ``unavailable`` for any other failure, which keeps its closed category.
+
+        Only the category is logged, never a path or an exception message.
+        """
         for row in pending.collections:
+            retriever: DocumentRetriever | None = None
+            failure: str | None = None
             try:
                 retriever = rehydrator.open_documents(
                     row.tenant_id,
@@ -762,11 +810,12 @@ class LocalResourceRepository:
                     row.index_backend,
                     row.chunk_count,
                 )
-            except Exception as exc:
-                LOGGER.warning("document index recovery failed: %s", type(exc).__name__)
-                store.delete_document_collection(row.id)
-                dropped += 1
-                continue
+            except DocumentIndexError as exc:
+                failure = exc.category
+            except Exception:
+                failure = "index_unreadable"
+            if failure is not None:
+                LOGGER.warning("document index not recovered: category=%s", failure)
             self._document_collections[row.id] = DocumentCollectionRecord(
                 id=row.id,
                 workspace_id=row.workspace_id,
@@ -777,8 +826,17 @@ class LocalResourceRepository:
                 chunk_count=row.chunk_count,
                 retriever=retriever,
                 created_at=row.created_at,
+                status=(
+                    "ready"
+                    if failure is None
+                    else "requires_reupload"
+                    if failure == LEGACY_INDEX_CATEGORY
+                    else "unavailable"
+                ),
+                index_backend=row.index_backend,
+                failure=failure,
             )
-        return dropped
+        return 0
 
     def _hydrate_content_unlocked(self, workspace_id: str, pending: _PendingWorkspace) -> int:
         """Restore conversations, messages, and exports from the workspace content database."""
@@ -977,6 +1035,54 @@ class LocalResourceRepository:
     def get_workspace(self, workspace_id: str, tenant_id: str) -> WorkspaceRecord:
         with self._lock:
             return self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
+
+    def workspace_for_dispatch(
+        self, workspace_id: str, tenant_id: str, collection_id: str | None
+    ) -> WorkspaceRecord:
+        """Read current authority without extending retention or hydrating deleted resources."""
+        with self._lock:
+            workspace = self._workspaces.get(workspace_id)
+            if (
+                workspace is None
+                or workspace.tenant_id != tenant_id
+                or workspace.expires_at <= _now()
+            ):
+                raise ResourceNotFoundError("Workspace")
+            if collection_id is not None:
+                collection = self._document_collections.get(collection_id)
+                if (
+                    collection is None
+                    or collection.workspace_id != workspace_id
+                    or collection.tenant_id != tenant_id
+                ):
+                    raise ResourceNotFoundError("Document collection")
+            return workspace
+
+    @contextmanager
+    def document_change(self, workspace_id: str) -> Iterator[None]:
+        """Mark a replacement of the workspace's document index, from before its first write
+        until its collection record is registered (#262).
+
+        A question that retrieved before a re-upload, or a SQL approval resumed with criteria
+        retrieved by an earlier request, could otherwise dispatch superseded evidence while the old
+        collection is still registered (pgvector has no index generation at all). Every begin
+        and end advances the version; it reads ``None`` meanwhile.
+        """
+        with self._lock:
+            version, active = self._document_changes.get(workspace_id, (0, 0))
+            self._document_changes[workspace_id] = (version + 1, active + 1)
+        try:
+            yield
+        finally:
+            with self._lock:
+                version, active = self._document_changes[workspace_id]
+                self._document_changes[workspace_id] = (version + 1, active - 1)
+
+    def document_version(self, workspace_id: str) -> int | None:
+        """The workspace's document-change version, or ``None`` while a replacement runs."""
+        with self._lock:
+            version, active = self._document_changes.get(workspace_id, (0, 0))
+            return None if active else version
 
     def list_workspaces(self, tenant_id: str) -> list[WorkspaceRecord]:
         """The caller's unexpired workspaces, newest first.
@@ -1263,6 +1369,54 @@ class LocalResourceRepository:
             ]
             return max(matches, key=lambda record: record.created_at) if matches else None
 
+    @contextmanager
+    def sqlite_index_build(
+        self, workspace_id: str, tenant_id: str
+    ) -> Iterator[Callable[[Callable[[], DocumentIndexStore]], DocumentIndexStore]]:
+        """Own a pending SQLite handle until the collection takes ownership.
+
+        Serialize open with cleanup, never PDF extraction or provider calls. Two builds
+        must not race to publish different metadata for the same SQLite file.
+        """
+        build = _IndexBuild()
+        with self._lock:
+            self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
+            if workspace_id in self._index_builds:
+                raise ResourceConflictError(
+                    "index_in_progress", "Document indexing is in progress."
+                )
+            self._index_builds[workspace_id] = build
+
+        def register(open_store: Callable[[], DocumentIndexStore]) -> DocumentIndexStore:
+            with self._lock:
+                self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
+                if self._index_builds.get(workspace_id) is not build:
+                    raise ResourceNotFoundError("Document collection")
+                build.store = open_store()
+                return build.store
+
+        try:
+            yield register
+        except BaseException as exc:
+            with self._lock:
+                if build.store is not None:
+                    build.store.close()
+                if (
+                    isinstance(exc, RuntimeError)
+                    and self._index_builds.get(workspace_id) is not build
+                ):
+                    raise ResourceNotFoundError("Document collection") from exc
+            raise
+        finally:
+            with self._lock:
+                if self._index_builds.get(workspace_id) is build:
+                    del self._index_builds[workspace_id]
+
+    def _cancel_build_unlocked(self, workspace_id: str) -> None:
+        build = self._index_builds.pop(workspace_id, None)
+        if build is not None and build.store is not None:
+            build.store.close()
+
     def create_document_collection(
         self,
         *,
@@ -1273,18 +1427,25 @@ class LocalResourceRepository:
         page_count: int,
         chunk_count: int,
         retriever: DocumentRetriever,
-        index_backend: str = "chroma",
+        index_backend: str = "sqlite",
     ) -> DocumentCollectionRecord:
         with self._lock:
             self._owned(self._workspaces, workspace_id, tenant_id, "Workspace")
             self._hydrate_workspace_unlocked(workspace_id)
+            if index_backend == "sqlite":
+                # Cleanup can run after the worker finishes but before this lock is taken.
+                build = self._index_builds.get(workspace_id)
+                if build is None or build.store is not retriever.store:
+                    raise ResourceNotFoundError("Document collection")
             previous_ids = [
                 key
                 for key, existing in self._document_collections.items()
                 if existing.workspace_id == workspace_id
             ]
             for previous_id in previous_ids:
-                self._document_collections.pop(previous_id).retriever.close()
+                previous = self._document_collections.pop(previous_id).retriever
+                if previous is not None:
+                    previous.close()
             record = DocumentCollectionRecord(
                 id=_resource_id("docs"),
                 workspace_id=workspace_id,
@@ -1295,6 +1456,7 @@ class LocalResourceRepository:
                 chunk_count=chunk_count,
                 retriever=retriever,
                 created_at=_now(),
+                index_backend=index_backend,
             )
             if self._store is not None:
                 self._store.replace_document_collection(
@@ -1311,7 +1473,36 @@ class LocalResourceRepository:
                     )
                 )
             self._document_collections[record.id] = record
+            if index_backend == "sqlite":
+                # Contract section 11: the next successful upload, after its new index has
+                # committed, removes a legacy Chroma directory. It is never opened.
+                self._remove_index_directory(
+                    self._workspace_path(tenant_id, workspace_id), CHROMA_DIRECTORY
+                )
             return record
+
+    @staticmethod
+    def _remove_index_directory(workspace_dir: Path, name: str) -> None:
+        """Delete one index directory by name, without opening anything in it.
+
+        ``name`` is a fixed constant (``docindex`` or ``vectorstore``), never request input. A link
+        that leaves the workspace is not followed. A failure is logged as a type name only and
+        leaves the directory for the workspace deletion or expiry paths.
+        """
+        target = workspace_dir / name
+        try:
+            resolved = target.resolve()
+        except OSError:
+            return
+        if target.is_symlink() or resolved.parent != workspace_dir.resolve():
+            LOGGER.warning("index directory removal refused: outside its workspace")
+            return
+        if not resolved.is_dir():
+            return
+        try:
+            shutil.rmtree(resolved)
+        except OSError as exc:
+            LOGGER.warning("index directory removal deferred: %s", type(exc).__name__)
 
     def get_document_collection(
         self,
@@ -1330,6 +1521,8 @@ class LocalResourceRepository:
         self,
         collection_id: str,
         tenant_id: str,
+        *,
+        purge_cache: Callable[[str, str], None] | None = None,
     ) -> DocumentCollectionRecord:
         """Remove a collection, its stored record, and its index data (UI-5, #153).
 
@@ -1343,11 +1536,30 @@ class LocalResourceRepository:
                 tenant_id,
                 "Document collection",
             )
-            record.retriever.clear()
-            record.retriever.close()
+            self._cancel_build_unlocked(record.workspace_id)
+            workspace_dir = self._workspace_path(record.tenant_id, record.workspace_id)
+            if record.retriever is None:
+                # A collection that could not be recovered is never opened, not even to delete it
+                # (contract section 11). Its directory is removed by name: Chroma's for a legacy
+                # collection, the kept sqlite file for one that failed closed.
+                self._remove_index_directory(
+                    workspace_dir,
+                    CHROMA_DIRECTORY if record.status == "requires_reupload" else SQLITE_DIRECTORY,
+                )
+            elif record.index_backend == "sqlite":
+                # SEC-2 S4 (contract section 6): retirement first. Once it returns no store object
+                # in any process answers from the file, which is then removed.
+                record.retriever.retire()
+                record.retriever.close()
+                self._remove_index_directory(workspace_dir, SQLITE_DIRECTORY)
+            else:
+                record.retriever.clear()
+                record.retriever.close()
             self._document_collections.pop(collection_id, None)
             if self._store is not None:
                 self._store.delete_document_collection(collection_id)
+            if purge_cache is not None:
+                purge_cache(tenant_id, record.workspace_id)
             return record
 
     def latest_document_collection_for_workspace(
@@ -1751,6 +1963,7 @@ class LocalResourceRepository:
         workspace: WorkspaceRecord,
         reason: str = "retention_expired",
     ) -> None:
+        self._cancel_build_unlocked(workspace.id)
         collection_ids = [
             key
             for key, record in self._document_collections.items()
@@ -1758,6 +1971,11 @@ class LocalResourceRepository:
         ]
         for collection_id in collection_ids:
             retriever = self._document_collections.pop(collection_id).retriever
+            if retriever is None:
+                continue  # never opened; removed with the workspace directory below
+            # Retirement first (sqlite backend, ADR 0027): once it returns, no store object in any
+            # process answers from the index, even where the OS keeps a removed file open.
+            retriever.retire()
             retriever.purge()  # a database-backed index is not removed with the workspace directory
             retriever.close()
 

@@ -1,0 +1,174 @@
+{
+ "cold": {
+  "chroma-384-5000": {
+   "open_ms": {
+    "n": 10,
+    "p50": 2354.091,
+    "p95": 2794.396,
+    "mean": 2404.5355
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 224.8708,
+    "p95": 286.1949,
+    "mean": 230.67
+   },
+   "second_query_ms": {
+    "n": 10,
+    "p50": 8.0639,
+    "p95": 8.7108,
+    "mean": 7.951
+   }
+  },
+  "exact-sqlite-384-5000": {
+   "open_ms": {
+    "n": 10,
+    "p50": 3.9135,
+    "p95": 5.7409,
+    "mean": 4.1612
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 66.5093,
+    "p95": 72.6377,
+    "mean": 67.0095
+   },
+   "second_query_ms": {
+    "n": 10,
+    "p50": 1.1541,
+    "p95": 1.6117,
+    "mean": 1.2127
+   }
+  },
+  "exact-sqlcipher-384-5000": {
+   "open_ms": {
+    "n": 10,
+    "p50": 18.586,
+    "p95": 33.1368,
+    "mean": 20.124
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 180.2914,
+    "p95": 195.1959,
+    "mean": 183.31
+   },
+   "second_query_ms": {
+    "n": 10,
+    "p50": 1.5777,
+    "p95": 2.0537,
+    "mean": 1.6243
+   }
+  },
+  "chroma-1024-5000": {
+   "open_ms": {
+    "n": 10,
+    "p50": 2303.0923,
+    "p95": 2456.2561,
+    "mean": 2317.3082
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 320.781,
+    "p95": 430.7166,
+    "mean": 323.7092
+   },
+   "second_query_ms": {
+    "n": 10,
+    "p50": 8.616,
+    "p95": 9.3772,
+    "mean": 8.6783
+   }
+  },
+  "exact-sqlite-1024-5000": {
+   "open_ms": {
+    "n": 10,
+    "p50": 4.3286,
+    "p95": 6.9962,
+    "mean": 4.6018
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 111.5346,
+    "p95": 126.8323,
+    "mean": 114.609
+   },
+   "second_query_ms": {
+    "n": 10,
+    "p50": 2.1297,
+    "p95": 3.1843,
+    "mean": 2.2264
+   }
+  },
+  "exact-sqlcipher-1024-5000": {
+   "open_ms": {
+    "n": 10,
+    "p50": 18.6764,
+    "p95": 31.4622,
+    "mean": 20.1829
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 274.0718,
+    "p95": 289.8363,
+    "mean": 277.3158
+   },
+   "second_query_ms": {
+    "n": 10,
+    "p50": 2.5146,
+    "p95": 3.2248,
+    "mean": 2.5603
+   }
+  }
+ },
+ "memory": {
+  "chroma-384-5000": {
+   "baseline_ws_mb": 124.4,
+   "baseline_peak_mb": 131.3,
+   "peak_after_ingest_mb": 207.3,
+   "peak_after_queries_mb": 207.3,
+   "ws_after_queries_mb": 203.7,
+   "peak_delta_mb": 82.8
+  },
+  "exact-sqlite-384-5000": {
+   "baseline_ws_mb": 124.4,
+   "baseline_peak_mb": 131.3,
+   "peak_after_ingest_mb": 136.3,
+   "peak_after_queries_mb": 151.7,
+   "ws_after_queries_mb": 138.0,
+   "peak_delta_mb": 27.2
+  },
+  "exact-sqlcipher-384-5000": {
+   "baseline_ws_mb": 124.2,
+   "baseline_peak_mb": 131.0,
+   "peak_after_ingest_mb": 144.7,
+   "peak_after_queries_mb": 160.1,
+   "ws_after_queries_mb": 146.1,
+   "peak_delta_mb": 36.2
+  },
+  "chroma-1024-5000": {
+   "baseline_ws_mb": 249.6,
+   "baseline_peak_mb": 249.6,
+   "peak_after_ingest_mb": 354.4,
+   "peak_after_queries_mb": 354.4,
+   "ws_after_queries_mb": 345.0,
+   "peak_delta_mb": 104.7
+  },
+  "exact-sqlite-1024-5000": {
+   "baseline_ws_mb": 249.5,
+   "baseline_peak_mb": 249.5,
+   "peak_after_ingest_mb": 274.9,
+   "peak_after_queries_mb": 315.3,
+   "ws_after_queries_mb": 277.6,
+   "peak_delta_mb": 65.9
+  },
+  "exact-sqlcipher-1024-5000": {
+   "baseline_ws_mb": 249.6,
+   "baseline_peak_mb": 249.6,
+   "peak_after_ingest_mb": 283.6,
+   "peak_after_queries_mb": 323.6,
+   "ws_after_queries_mb": 285.2,
+   "peak_delta_mb": 74.1
+  }
+ }
+}

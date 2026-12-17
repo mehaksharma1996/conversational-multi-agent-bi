@@ -30,6 +30,9 @@ _NAME_CATEGORIES: dict[str, str] = {
     "LLMGenerationError": "provider_failure",
     "SQLAgentError": "sql_generation",
     "RAGAgentError": "retrieval_or_grounding",
+    # SEC-2 S2: document index failures carry only a closed category, never a path or content.
+    "DocumentIndexError": "retrieval_or_grounding",
+    "IndexGenerationChanged": "retrieval_or_grounding",
     "PDFLoadError": "invalid_input",
     "TabularLoadError": "invalid_input",
     "TabularWorkflowError": "invalid_input",

@@ -415,3 +415,120 @@ def test_a_corrupt_workspace_content_database_is_detected(tmp_path: Path) -> Non
     problems = verify_archive(_mutated(archive, tmp_path, change)).problems
 
     assert any("content database failed" in problem for problem in problems)
+
+
+# --- SEC-2 S4: the SQLite document index (synthetic data only) -----------------------------------
+
+INDEX_KEY = bytes.fromhex("5e" * 32)
+POLICY_TEXT = b"Transactions over 50 require escalation"
+
+
+def _indexed_deployment(name: str, key: bytes | None) -> tuple[Deployment, Any, Path]:
+    from tests.test_api_recovered_conversations import RAG, Context, _ask
+
+    deployment = Deployment(name, sqlite_encryption_key=key)
+    with TestClient(deployment.app()) as client:
+        ctx = Context(client)
+        assert _ask(client, ctx.conversation_id, RAG)["sources"]
+    [index] = (deployment.root / "api").glob("*/ws_*/docindex/index.sqlite3")
+    return deployment, ctx, index
+
+
+def _collection(client: TestClient, collection_id: str) -> dict[str, Any]:
+    response = client.get(f"/api/v1/document-collections/{collection_id}")
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_an_encrypted_document_index_restores_encrypted_and_opens_only_with_its_key(
+    tmp_path: Path,
+) -> None:
+    from tests.test_api_recovered_conversations import RAG, _ask
+
+    source, ctx, index = _indexed_deployment("backup_index_keyed", INDEX_KEY)
+    assert not index.read_bytes().startswith(b"SQLite format 3"), "the index is encrypted"
+    archive = tmp_path / "keyed.tar.gz"
+    create_backup(source.root / "api", archive)
+    report = verify_archive(archive)
+    assert report.ok, report.problems
+    assert report.legacy_indexes == 0
+    [member] = [data for name, data in _read(archive).items() if name.endswith("index.sqlite3")]
+    assert member == index.read_bytes(), "copied byte for byte"
+    assert POLICY_TEXT not in member and b"SQLite format 3" not in member[:16]
+
+    same_key = Deployment("backup_index_keyed_same", sqlite_encryption_key=INDEX_KEY)
+    restore_backup(archive, same_key.root / "api")
+    [restored] = (same_key.root / "api").glob("*/ws_*/docindex/index.sqlite3")
+    assert restored.relative_to(same_key.root) == index.relative_to(source.root), "same identity"
+    assert restored.read_bytes() == member, "still encrypted after restore"
+    with TestClient(same_key.app()) as client:
+        assert _collection(client, ctx.documents_id)["status"] == "ready"
+        assert _ask(client, ctx.conversation_id, RAG)["sources"], "the restored index answers"
+
+    other_key = Deployment("backup_index_keyed_other", sqlite_encryption_key=bytes(32))
+    restore_backup(archive, other_key.root / "api")
+    [kept] = (other_key.root / "api").glob("*/ws_*/docindex/index.sqlite3")
+    with TestClient(other_key.app()) as client:
+        # Fails closed: never opened as plaintext, never rebuilt, never deleted.
+        assert _collection(client, ctx.documents_id)["status"] == "unavailable"
+    assert kept.read_bytes() == member
+    recorded = " ".join(str(event) for event in other_key.telemetry.events)
+    assert INDEX_KEY.hex() not in recorded and bytes(32).hex() not in recorded
+
+
+def test_an_encrypted_index_without_its_key_fails_closed_after_restore(tmp_path: Path) -> None:
+    source, ctx, index = _indexed_deployment("backup_index_no_key", INDEX_KEY)
+    archive = tmp_path / "keyed.tar.gz"
+    create_backup(source.root / "api", archive)
+
+    keyless = Deployment("backup_index_no_key_target", sqlite_encryption_key=None)
+    restore_backup(archive, keyless.root / "api")
+    [kept] = (keyless.root / "api").glob("*/ws_*/docindex/index.sqlite3")
+    with TestClient(keyless.app()) as client:
+        assert _collection(client, ctx.documents_id)["status"] == "unavailable"
+    assert kept.read_bytes() == index.read_bytes()
+
+
+def test_a_corrupt_plaintext_document_index_is_detected(tmp_path: Path) -> None:
+    source, _, index = _indexed_deployment("backup_index_plain", None)
+    assert index.read_bytes().startswith(b"SQLite format 3"), "an unkeyed index is plaintext"
+    archive = tmp_path / "plain.tar.gz"
+    create_backup(source.root / "api", archive)
+    assert verify_archive(archive).ok
+
+    def change(members: Members) -> None:
+        name = next(n for n in members if n.endswith("/docindex/index.sqlite3"))
+        damaged = bytearray(members[name])
+        for offset in range(4096, min(len(damaged), 4096 + 2048)):
+            damaged[offset] ^= 0xFF  # keep the SQLite header, corrupt the pages
+        members[name] = bytes(damaged)
+        manifest = _manifest(members)
+        manifest["files"][name] = {
+            "sha256": hashlib.sha256(members[name]).hexdigest(),
+            "size": len(members[name]),
+        }
+        _save_manifest(members, manifest)
+
+    problems = verify_archive(_mutated(archive, tmp_path, change)).problems
+
+    assert any("document index database failed" in problem for problem in problems)
+
+
+def test_a_legacy_chroma_index_is_reported_and_restored_in_place_not_into_the_new_store(
+    backup: tuple[Deployment, Path, str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    deployment, archive, workspace_id, _ = backup
+    [legacy] = (deployment.root / "api").glob("*/ws_*/vectorstore/chroma.sqlite3")
+
+    report = verify_archive(archive)
+    assert report.ok and report.legacy_indexes == 1
+    assert main(["verify", str(archive)]) == 0
+    assert "1 workspace(s) hold a legacy Chroma document index" in capsys.readouterr().out
+
+    target = tmp_path / "restored"
+    assert main(["restore", str(archive), "--storage-root", str(target)]) == 0
+    assert "upload those PDFs again" in capsys.readouterr().out
+    [restored] = target.glob(f"*/{workspace_id}/vectorstore/chroma.sqlite3")
+    assert restored.read_bytes() == legacy.read_bytes(), "kept byte for byte"
+    assert not list(target.glob("*/ws_*/docindex")), "never restored into the SQLite store"

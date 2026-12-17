@@ -199,7 +199,6 @@ def build_app() -> FastAPI:
     settings = Settings(
         app_data_dir=root,
         sqlite_db_path=root / "sqlite" / "app.db",
-        chroma_persist_dir=root / "vectorstore",
         gemini_api_key="scripted-not-a-credential",
         gemini_model=MODEL,
         embedding_model="deterministic-scripted",

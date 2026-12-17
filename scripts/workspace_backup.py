@@ -7,10 +7,20 @@
 An archive holds a consistent copy of the metadata database (SQLite online backup), every file of
 every workspace the database knows, and a manifest of SHA-256 digests. ``verify`` and ``restore``
 check the manifest, reject unsafe archive members, run SQLite integrity checks on the metadata and
-any Chroma index files, and confirm ownership: each file sits under the tenant that its metadata
-row names, each upload matches its recorded digest, and nothing is present that metadata does not
-own. ``restore`` refuses to touch a storage root while the API holds its database, and never
-deletes the previous state: it is moved aside.
+on every plaintext index or content database, and confirm ownership: each file sits under the
+tenant that its metadata row names, each upload matches its recorded digest, and nothing is present
+that metadata does not own. ``restore`` refuses to touch a storage root while the API holds its
+database, and never deletes the previous state: it is moved aside.
+
+Document indexes (SEC-2 S4). The SQLite index ``docindex/index.sqlite3`` is copied byte for byte:
+an encrypted index stays encrypted in the archive and after restore, and is covered by its manifest
+digest (its internals need the key, which this tool never handles). On start the API reopens it
+with the deployment's key and scope; a wrong or missing key, or a file under another workspace,
+fails closed as ``unavailable`` and never falls back to plaintext. The index records its own
+generation, so a byte copy restores it unchanged, and restore runs with the API stopped, so no
+process holds a cached copy of the replaced state. A legacy Chroma index (``vectorstore/`` with no
+SQLite index) is reported and restored where it was, never into the SQLite store: the API marks it
+``requires_reupload``.
 
 Take backups with the API stopped for a clean point-in-time image of workspace files; the metadata
 copy is consistent either way. Audit logs are separate (``ops/backup.sh``).
@@ -50,6 +60,8 @@ _PARENT_OF = {
     "document collection": "workspace",
 }
 _SQLITE_HEADER = b"SQLite format 3\x00"
+_DOCUMENT_INDEX = "/docindex/index.sqlite3"
+_LEGACY_INDEX = "/vectorstore/chroma.sqlite3"
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _CHUNK = 1024 * 1024
 
@@ -65,6 +77,7 @@ class VerificationReport:
     uploads: int = 0
     files: int = 0
     schema_version: int = 0
+    legacy_indexes: int = 0
 
     @property
     def ok(self) -> bool:
@@ -298,7 +311,9 @@ def verify_archive(archive_path: Path) -> VerificationReport:
             if handle is None:
                 report.problems.append("A manifest file could not be read.")
                 continue
-            keep = name == METADATA_MEMBER or name.endswith(("chroma.sqlite3", "/content.db"))
+            keep = name == METADATA_MEMBER or name.endswith(
+                (_LEGACY_INDEX, _DOCUMENT_INDEX, "/content.db")
+            )
             digest = hashlib.sha256()
             size = 0
             destination = Path(scratch) / f"{len(extracted)}.bin"
@@ -398,16 +413,26 @@ def _check_state(
         if parent_id is not None and parent_id not in known_ids:
             report.problems.append(f"A {kind} refers to a {_PARENT_OF[kind]} that does not exist.")
     for name, path in extracted.items():
-        if name.endswith("chroma.sqlite3") and _integrity_problems(path):
+        if name.endswith(_LEGACY_INDEX) and _integrity_problems(path):
             report.problems.append("A vector index database failed its integrity check.")
+        if name.endswith(_DOCUMENT_INDEX) and _is_plain_sqlite(path) and _integrity_problems(path):
+            report.problems.append("A document index database failed its integrity check.")
         if name.endswith("/content.db") and _is_plain_sqlite(path) and _integrity_problems(path):
             report.problems.append("A workspace content database failed its integrity check.")
+    for name in recorded:
+        if name.endswith(_LEGACY_INDEX):
+            workspace = name[: -len(_LEGACY_INDEX)]
+            if f"{workspace}{_DOCUMENT_INDEX}" not in recorded:
+                report.legacy_indexes += 1
 
 
 # --- restore -------------------------------------------------------------------------------------
 
 
-def restore_backup(archive_path: Path, storage_root: Path, *, replace: bool = False) -> None:
+def restore_backup(
+    archive_path: Path, storage_root: Path, *, replace: bool = False
+) -> VerificationReport:
+    """Verify, then restore ``archive_path``; return the verification report."""
     report = verify_archive(archive_path)
     if not report.ok:
         raise BackupError("Refusing to restore: " + " ".join(sorted(set(report.problems))))
@@ -458,6 +483,7 @@ def restore_backup(archive_path: Path, storage_root: Path, *, replace: bool = Fa
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    return report
 
 
 # --- command line --------------------------------------------------------------------------------
@@ -497,15 +523,25 @@ def main(argv: list[str] | None = None) -> int:
                     f"OK: {result.workspaces} workspace(s), {result.uploads} upload(s), "
                     f"{result.files} file(s), schema v{result.schema_version}."
                 )
+                _print_legacy(result)
                 return 0
             print("FAILED:", *sorted(set(result.problems)), sep="\n  ")
             return 1
-        restore_backup(args.archive, args.storage_root, replace=args.replace)
+        restored = restore_backup(args.archive, args.storage_root, replace=args.replace)
         print(f"Restored {args.archive} into {args.storage_root}. Start the API to recover state.")
+        _print_legacy(restored)
         return 0
     except BackupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+
+
+def _print_legacy(result: VerificationReport) -> None:
+    if result.legacy_indexes:
+        print(
+            f"{result.legacy_indexes} workspace(s) hold a legacy Chroma document index. It is kept "
+            "as it was and never opened by the SQLite backend: upload those PDFs again."
+        )
 
 
 if __name__ == "__main__":

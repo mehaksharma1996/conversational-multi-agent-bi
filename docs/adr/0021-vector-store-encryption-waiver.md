@@ -1,6 +1,7 @@
 # ADR 0021: Vector-store encryption at rest is waived, with compensating controls
 
-- Status: Accepted (time-bounded waiver)
+- Status: Accepted (time-bounded waiver); scope narrowed to legacy Chroma data by
+  [ADR 0027](0027-local-exact-document-index.md) (SEC-2 S5, see the disposition below)
 - Date: 2026-10-06
 - Issue: [#16](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/16)
 - Related: [ADR 0006](0006-persistence-concurrency-lifecycle.md), [ADR 0010](0010-local-container-release.md),
@@ -58,3 +59,25 @@ life of the workspace. This is acceptable only for local, single-operator use.
 
 - The #16 acceptance criterion for vector-store encryption is met by this recorded, time-bounded waiver.
 - Operators are told plainly to use disk encryption; the application does not claim otherwise.
+
+## Disposition after SEC-2 S5 (2026-12-16)
+
+This section records facts; it does not change the decision above, and the waiver is not
+superseded. SEC-2 S5 ([#250](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/250),
+[ADR 0027](0027-local-exact-document-index.md)) removed the Chroma backend and the `chromadb`
+dependency.
+
+- **No new Chroma writes.** `DOCUMENT_INDEX_BACKEND=chroma` and the Chroma settings stop startup,
+  and nothing imports `chromadb`. New document indexes use the local exact SQLite index,
+  SQLCipher-encrypted when `APP_ENCRYPTION_KEY` is set.
+- **Legacy plaintext may remain.** Chroma directories (`vectorstore/`) written by an earlier
+  release are detected by name only and never opened. They are not migrated, encrypted or deleted
+  by S5, and they leave only through re-upload, deletion or retention expiry. Removing the backend
+  does not encrypt historical files; this waiver and its compensating controls still cover them.
+- **Expiry unchanged.** The expiry stays 2027-01-31. No extension is authorized.
+- **Release gate.** Legacy plaintext Chroma data still present after the expiry is a
+  production-release blocker unless it is remediated (re-uploaded, deleted or expired). Data is
+  never deleted silently to meet this gate.
+- **Confidential production requires encryption.** A confidential production document index must
+  be encrypted: confidential production (`API_AUTH_MODE=oidc`) without a valid
+  `APP_ENCRYPTION_KEY` fails startup (ADR 0027 decision 5; contract section 8).
