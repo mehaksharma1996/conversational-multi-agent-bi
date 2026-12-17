@@ -52,6 +52,8 @@ operator-configured:
 | OIDC JWKS and discovery | URL comes from server settings only; response size is bounded (`MAX_JWKS_BYTES`); timeout configured |
 | Model providers | Endpoints fixed by provider; an Ollama endpoint must be loopback or listed in `OLLAMA_TRUSTED_HOSTS`, otherwise it counts as hosted and is withheld in local-only mode |
 | MCP server | stdio only; no network listener |
+| Legacy Chroma directories (`vectorstore/`) | chromadb was removed in SEC-2 S5, so no Chroma client, HTTP client or settings path exists. A legacy directory is detected by name only and never opened (`tests/test_document_index_cutover.py` refuses any SQLite open under a `vectorstore` path). It stays unencrypted under ADR 0021 until re-upload, deletion or expiry. `DOCUMENT_INDEX_BACKEND=chroma`, `CHROMA_PERSIST_DIR`, `MCP_VECTORSTORE_DIR` and `MCP_COLLECTION_NAME` stop startup |
+| LangSmith/LangChain tracing | Not supported. The runtime entry points (API factory, Streamlit `app.py` before configuration or framework imports, MCP) and both graph builders (`QuestionOrchestrator`, `InvestigationGraphBuilder.compile`) call `config/tracing_guard.py`. Every other runner that executes a graph (evaluations, live demo, e2e runners, OpenAPI generation) reaches one of those builders or `create_app` first; benchmark, judge, maintenance, audit, backup, migration, and tooling scripts load no tracing-capable library ([entry-point audit](../operations/offline-tooling.md#external-tracing-and-entry-points)). It refuses tracing, exporter, and remote-destination variables by name, never echoing values, then calls `langsmith.configure(enabled=False)` and verifies that tracing reports disabled. A tracer would otherwise send questions, SQL, result rows, documents, and graph state off the host. **Limit (trust boundary):** the guard is a process setting, not a sandbox. In-process code can still override it through supported LangSmith/LangChain APIs: `tracing_context(enabled=True)`, `tracing_v2_enabled()`, a parent run tree (`@traceable`, `trace()`, distributed-trace headers), a `LangChainTracer` callback, a later `langsmith.configure(enabled=True)`, or direct `Client`/`RunTree` posts. First-party code uses none of them (`tests/test_tracing_guard.py` forbids the imports), and no installed integration calls them unless a run is already being traced. Universal prevention against code running in the same process is not claimed |
 
 **Gap / rule for future work:** any connector that takes a URL, host, or connection string from a user
 must add an allowlist of schemes and hosts, block link-local, loopback, and private ranges after DNS
@@ -65,6 +67,16 @@ resolution, bound size and time, and ship with SSRF tests before it merges.
 | Compromised base image or build tool | Base images pinned by digest and updated by reviewed pull requests; images scanned and SBOMs published ([image-scanning.md](image-scanning.md)); the scan action is SHA-pinned | Unfixed vulnerabilities do not gate; other first-party Actions use version tags |
 | Secrets in the repository or image | gitleaks in CI; `.dockerignore`; compose never writes secrets; a test forbids secret-like build args | Secrets in a developer's environment are out of scope |
 
+**orjson advisory (removed, SEC-2 S5).** `orjson` 3.12.0 is affected by PYSEC-2026-4403 to
+PYSEC-2026-4406, with no patched release. chromadb was its last requirer; SEC-2 S5 removed both,
+and neither lock contains them. No exception was taken. The chart paths still request Plotly's
+standard-library `json` engine, so a future transitive orjson would not be selected silently: the
+API in `apps/api/serializers.py` and the developer-only Streamlit UI in `src/ui/plotly_charts.py`
+(Streamlit offers no per-call engine option). Kaleido 1.5.2 does not use orjson for PDF report
+chart images. `tests/test_chart_json_engine.py`, `tests/test_report_chart_serialization.py` and
+`tests/test_streamlit_chart_serialization.py` check the requested engine with orjson unimportable,
+and `tests/test_runtime_configuration.py` fails if chromadb or orjson is installed.
+
 ## 6. Provider failure and misbehaviour
 
 | Threat | Controls | Residual risk |
@@ -77,7 +89,7 @@ resolution, bound size and time, and ship with SSRF tests before it merges.
 
 | Threat | Controls | Residual risk |
 |---|---|---|
-| Disk or backup exposure | Optional SQLCipher for tabular data; hardened non-root, read-only containers; loopback-only publishing | Vector storage is unencrypted ([ADR 0021](../adr/0021-vector-store-encryption-waiver.md), expires 2027-01-31); use host disk encryption |
+| Disk or backup exposure | Optional SQLCipher for tabular data, conversations and the default SQLite document index (required in confidential production); backups copy the encrypted index byte for byte; hardened non-root, read-only containers; loopback-only publishing | A legacy Chroma index from an earlier release, or one written under the `DOCUMENT_INDEX_BACKEND=chroma` rollback, is unencrypted ([ADR 0021](../adr/0021-vector-store-encryption-waiver.md), expires 2027-01-31) until it is replaced by a re-upload; use host disk encryption. Decrypted chunk text and vectors are held in process memory while an index is open (bounded vector cache), so memory dumps and swap are in scope of host controls |
 | Audit tampering | Append-only, hash-chained, per-tenant audit sinks verified by `scripts/verify_audit` | No off-host WORM storage; retention and rotation are tracked in [#18](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/18) |
 | Loss of state on restart | Startup sweep removes orphaned workspaces so nothing leaks | Metadata is process-local; durable recovery is [#12](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/12) |
 

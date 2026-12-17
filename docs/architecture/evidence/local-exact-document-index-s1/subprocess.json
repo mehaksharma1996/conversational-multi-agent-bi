@@ -1,0 +1,228 @@
+{
+ "env": {
+  "python": "3.14.3",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "logical_cpus": 12,
+  "numpy": "2.5.3",
+  "sqlite": "3.50.4",
+  "sqlcipher": "4.12.0 community",
+  "chromadb": "1.5.9",
+  "seed": 20261213
+ },
+ "cold": {
+  "chroma-384": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 1937.7215,
+    "p95": 2307.5358,
+    "max": 2307.5358
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 170.5555,
+    "p95": 250.9851,
+    "max": 250.9851
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 2108.9899,
+    "p95": 2500.3956,
+    "max": 2500.3956
+   }
+  },
+  "sqlite-384": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 197.8077,
+    "p95": 212.9471,
+    "max": 212.9471
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 133.6944,
+    "p95": 199.3947,
+    "max": 199.3947
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 332.9522,
+    "p95": 396.9273,
+    "max": 396.9273
+   }
+  },
+  "sqlite-keyed-384": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 385.8179,
+    "p95": 418.9308,
+    "max": 418.9308
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 237.0118,
+    "p95": 264.001,
+    "max": 264.001
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 623.6525,
+    "p95": 682.9318,
+    "max": 682.9318
+   }
+  },
+  "chroma-1024": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 1966.4045,
+    "p95": 2153.7868,
+    "max": 2153.7868
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 266.2153,
+    "p95": 332.4806,
+    "max": 332.4806
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 2229.0574,
+    "p95": 2413.2878,
+    "max": 2413.2878
+   }
+  },
+  "sqlite-1024": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 242.2181,
+    "p95": 279.5885,
+    "max": 279.5885
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 187.7215,
+    "p95": 193.8846,
+    "max": 193.8846
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 430.9904,
+    "p95": 473.4731,
+    "max": 473.4731
+   }
+  },
+  "sqlite-keyed-1024": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 530.8775,
+    "p95": 554.4455,
+    "max": 554.4455
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 326.2952,
+    "p95": 329.7104,
+    "max": 329.7104
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 858.4856,
+    "p95": 880.8431,
+    "max": 880.8431
+   }
+  }
+ },
+ "memory": {
+  "chroma-384": 82.3,
+  "sqlite-384": 38.4,
+  "sqlite-keyed-384": 38.6,
+  "chroma-1024": 112.0,
+  "sqlite-1024": 99.5,
+  "sqlite-keyed-1024": 99.9
+ },
+ "many": {
+  "384-1": {
+   "peak_delta_mb": 35.48046875,
+   "cache_peak_mb": 7.381482124328613,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "384-8": {
+   "peak_delta_mb": 83.57421875,
+   "cache_peak_mb": 59.051856994628906,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "384-32": {
+   "peak_delta_mb": 317.671875,
+   "cache_peak_mb": 236.20742797851562,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "1024-1": {
+   "peak_delta_mb": 96.87109375,
+   "cache_peak_mb": 19.588513374328613,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "1024-8": {
+   "peak_delta_mb": 186.17578125,
+   "cache_peak_mb": 156.7081069946289,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "1024-32": {
+   "peak_delta_mb": 348.234375,
+   "cache_peak_mb": 254.65067386627197,
+   "evictions": 51,
+   "admission_rejected": 0
+  }
+ },
+ "churn": {
+  "C3_round_robin_ms": {
+   "n": 80,
+   "p50": 186.9023,
+   "p95": 277.6006,
+   "max": 300.2683
+  },
+  "errors": 0,
+  "evictions": 67,
+  "entries": 13
+ },
+ "concurrency": {
+  "0": {
+   "backend": "sqlite",
+   "P13_other_indexes_ms": {
+    "n": 1620,
+    "p50": 5.9466,
+    "p95": 139.9159,
+    "max": 849.7729
+   },
+   "replaced_index_ms_including_lock_wait": {
+    "n": 540,
+    "p50": 11.8401,
+    "p95": 519.8658,
+    "max": 648.1424
+   },
+   "errors": [],
+   "mixed_results": 0
+  },
+  "1": {
+   "backend": "sqlite-keyed",
+   "P13_other_indexes_ms": {
+    "n": 917,
+    "p50": 5.7428,
+    "p95": 174.3707,
+    "max": 694.3128
+   },
+   "replaced_index_ms_including_lock_wait": {
+    "n": 306,
+    "p50": 23.0045,
+    "p95": 1071.8224,
+    "max": 1194.5036
+   },
+   "errors": [],
+   "mixed_results": 0
+  }
+ }
+}

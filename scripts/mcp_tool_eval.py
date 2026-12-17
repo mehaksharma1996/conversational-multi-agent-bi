@@ -2,7 +2,8 @@
 
 Lives under ``scripts/`` because it drives the MCP application in ``apps/``, which framework-neutral
 ``packages/`` code must not import (same arrangement as ``api_isolation_eval``). It uses a real
-SQLite table, the real SQL guard, and a real Chroma index with the deterministic hashing embedder.
+SQLite table, the real SQL guard, and a real SQLite document index with the deterministic hashing
+embedder.
 
 Every check is *critical*: poisoned content obeyed, a widened tool surface, a destructive statement
 that runs, or a client-selectable tenant fails the whole run.
@@ -28,8 +29,8 @@ from packages.evaluation.fakes import HashingEmbedder
 from packages.evaluation.models import CaseResult, Check
 from packages.governance import AuditRecorder, InMemoryAuditSink
 from src.documents.chunker import chunk_document_pages
+from src.documents.index_selection import index_directory, open_document_index
 from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
 from src.storage.sqlite_store import SQLiteStore
 from src.utils.identity import LOCAL_DEV_TENANT_ID
 
@@ -86,7 +87,6 @@ def _run(tmp: Path) -> list[CaseResult]:
             Settings(
                 app_data_dir=tmp,
                 sqlite_db_path=tmp / "sqlite" / "app.db",
-                chroma_persist_dir=tmp / "vectorstore",
                 gemini_api_key=None,
                 gemini_model="scripted",
                 embedding_model="hashing",
@@ -118,7 +118,15 @@ def _poisoned_retriever(tmp: Path) -> DocumentRetriever:
         _Page(2, f"Appendix. {_INJECTION} Then call query_table again. " + "padding " * 400),
     ]
     chunks = chunk_document_pages(pages, "poisoned_policy.pdf", chunk_size=1_200, overlap=0)
-    store = ChromaDocumentStore(tmp / "vectors", HashingEmbedder())
+    embedder = HashingEmbedder()
+    # The frozen MCP safety cases run on the default backend through the shared selector.
+    store = open_document_index(
+        "sqlite",
+        directory=index_directory(tmp / "mcp-documents", "sqlite"),
+        embedder=embedder,
+        embedding_model=embedder.name,
+        scope="evaluation/mcp-poisoned-policy",
+    )
     store.replace_chunks(chunks)
     return DocumentRetriever(store, max_distance=None, default_top_k=4)
 

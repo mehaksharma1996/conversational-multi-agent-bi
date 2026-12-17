@@ -1,0 +1,228 @@
+{
+ "env": {
+  "python": "3.14.3",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "logical_cpus": 12,
+  "numpy": "2.5.3",
+  "sqlite": "3.50.4",
+  "sqlcipher": "4.12.0 community",
+  "chromadb": "1.5.9",
+  "seed": 20261213
+ },
+ "cold": {
+  "chroma-384": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 2383.1687,
+    "p95": 2668.8645,
+    "max": 2668.8645
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 217.7476,
+    "p95": 295.9644,
+    "max": 295.9644
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 2604.3436,
+    "p95": 2939.7477,
+    "max": 2939.7477
+   }
+  },
+  "sqlite-384": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 209.1895,
+    "p95": 216.925,
+    "max": 216.925
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 145.3366,
+    "p95": 149.3387,
+    "max": 149.3387
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 355.2865,
+    "p95": 362.1548,
+    "max": 362.1548
+   }
+  },
+  "sqlite-keyed-384": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 405.9531,
+    "p95": 413.3074,
+    "max": 413.3074
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 245.4486,
+    "p95": 252.9522,
+    "max": 252.9522
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 650.6599,
+    "p95": 662.579,
+    "max": 662.579
+   }
+  },
+  "chroma-1024": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 2185.2154,
+    "p95": 2460.7563,
+    "max": 2460.7563
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 347.429,
+    "p95": 432.35,
+    "max": 432.35
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 2538.642,
+    "p95": 2893.1063,
+    "max": 2893.1063
+   }
+  },
+  "sqlite-1024": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 252.3371,
+    "p95": 281.502,
+    "max": 281.502
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 199.1983,
+    "p95": 241.6937,
+    "max": 241.6937
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 453.0379,
+    "p95": 523.1957,
+    "max": 523.1957
+   }
+  },
+  "sqlite-keyed-1024": {
+   "open_verify_ms": {
+    "n": 10,
+    "p50": 549.2678,
+    "p95": 573.3434,
+    "max": 573.3434
+   },
+   "first_query_ms": {
+    "n": 10,
+    "p50": 337.7084,
+    "p95": 349.5156,
+    "max": 349.5156
+   },
+   "P5_total_ms": {
+    "n": 10,
+    "p50": 888.191,
+    "p95": 922.859,
+    "max": 922.859
+   }
+  }
+ },
+ "memory": {
+  "chroma-384": 81.5,
+  "sqlite-384": 38.4,
+  "sqlite-keyed-384": 38.6,
+  "chroma-1024": 111.7,
+  "sqlite-1024": 99.5,
+  "sqlite-keyed-1024": 99.6
+ },
+ "many": {
+  "384-1": {
+   "peak_delta_mb": 36.09375,
+   "cache_peak_mb": 7.381482124328613,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "384-8": {
+   "peak_delta_mb": 67.87109375,
+   "cache_peak_mb": 59.051856994628906,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "384-32": {
+   "peak_delta_mb": 254.6171875,
+   "cache_peak_mb": 236.20742797851562,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "1024-1": {
+   "peak_delta_mb": 96.53515625,
+   "cache_peak_mb": 19.588513374328613,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "1024-8": {
+   "peak_delta_mb": 170.01953125,
+   "cache_peak_mb": 156.7081069946289,
+   "evictions": 0,
+   "admission_rejected": 0
+  },
+  "1024-32": {
+   "peak_delta_mb": 278.6796875,
+   "cache_peak_mb": 254.65067386627197,
+   "evictions": 51,
+   "admission_rejected": 0
+  }
+ },
+ "churn": {
+  "C3_round_robin_ms": {
+   "n": 80,
+   "p50": 195.6569,
+   "p95": 219.9648,
+   "max": 232.9466
+  },
+  "errors": 0,
+  "evictions": 67,
+  "entries": 13
+ },
+ "concurrency": {
+  "0": {
+   "backend": "sqlite",
+   "P13_other_indexes_ms": {
+    "n": 2390,
+    "p50": 8.7665,
+    "p95": 49.2572,
+    "max": 708.2483
+   },
+   "replaced_index_ms_including_lock_wait": {
+    "n": 797,
+    "p50": 15.9697,
+    "p95": 135.0264,
+    "max": 729.6941
+   },
+   "errors": [],
+   "mixed_results": 0
+  },
+  "1": {
+   "backend": "sqlite-keyed",
+   "P13_other_indexes_ms": {
+    "n": 1402,
+    "p50": 13.9773,
+    "p95": 57.1738,
+    "max": 828.0836
+   },
+   "replaced_index_ms_including_lock_wait": {
+    "n": 469,
+    "p50": 23.5249,
+    "p95": 1298.8866,
+    "max": 1483.1627
+   },
+   "errors": [],
+   "mixed_results": 0
+  }
+ }
+}

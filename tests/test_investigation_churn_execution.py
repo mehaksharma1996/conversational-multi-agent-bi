@@ -94,6 +94,7 @@ def churn_index(tmp_path_factory: pytest.TempPathFactory) -> Any:
             documents=_documents(),
             persist_dir=tmp_path_factory.mktemp("inv5_vectors"),
             embedding_model="deterministic-term-embedder",
+            index_scope="tests/churn-execution",
             max_pages=500,
             max_chunks=5_000,
             retrieval_top_k=4,

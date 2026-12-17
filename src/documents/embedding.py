@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
-from typing import Protocol
+from typing import Any, Final, Protocol, TypeGuard
+
+import numpy as np
+import numpy.typing as npt
 
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 # Pinned to the "main" commit on huggingface.co/sentence-transformers/all-MiniLM-L6-v2
@@ -20,6 +23,73 @@ class EmbeddingError(RuntimeError):
 class TextEmbedder(Protocol):
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Embed text strings into numeric vectors."""
+
+
+class ArrayTextEmbedder(TextEmbedder, Protocol):
+    """An embedder that can also return one ``(len(texts), dimensions)`` array (SEC-2 S3).
+
+    It is an opt-in extension of ``TextEmbedder``, never a replacement: ``embed_texts`` must
+    return the same numbers as Python floats, so list-only consumers (pgvector) keep
+    working. ``array_native`` must be the literal ``True``; a test double whose every attribute
+    exists (``MagicMock``) therefore stays on the list path.
+
+    Contract for ``embed_array`` (structural checks in ``validate_embedding_batch``):
+
+    * the result is exactly ``numpy.ndarray`` (no subclass, no masked array), two-dimensional,
+      with one row per input text;
+    * its dtype is IEEE float16, float32 or float64, either byte order (every one widens to float64
+      exactly);
+    * any contiguity, writability and ownership is accepted, because the consumer copies the
+      result before it is used, so mutating the array afterwards, from any thread, cannot change
+      anything validated, stored or cached;
+    * finiteness and dimensions are checked by the consumer exactly as for lists.
+    """
+
+    array_native: bool
+
+    def embed_array(self, texts: list[str]) -> npt.NDArray[Any]:
+        """Embed text strings into a two-dimensional floating-point array."""
+
+
+#: Floating dtypes that widen to float64 without rounding.
+_EXACT_FLOAT_SIZES: Final = frozenset({2, 4, 8})
+
+
+def is_array_native(embedder: object) -> TypeGuard[ArrayTextEmbedder]:
+    """Whether ``embedder`` has opted into ``ArrayTextEmbedder`` (``array_native is True``)."""
+    return getattr(embedder, "array_native", False) is True and callable(
+        getattr(embedder, "embed_array", None)
+    )
+
+
+def embedding_matrix(
+    embedder: ArrayTextEmbedder,
+    texts: list[str],
+    *,
+    count_error: str = "Embedding count did not match the number of inputs.",
+) -> npt.NDArray[Any]:
+    """Call ``embed_array`` and return a validated, owned, C-contiguous copy of its result.
+
+    The copy keeps the returned dtype (widening happens once, in the consumer). The check is
+    structural only: values are checked for finiteness where lists are, so both paths reject
+    the same inputs with the same messages.
+    """
+    result = embedder.embed_array(texts)
+    validate_embedding_batch(result, len(texts), count_error)
+    owned: npt.NDArray[Any] = np.array(result, dtype=result.dtype.newbyteorder("="), order="C")
+    return owned
+
+
+def validate_embedding_batch(result: npt.NDArray[Any], rows: int, count_error: str) -> None:
+    """Check provider output before copying it immediately into consumer-owned storage."""
+    if type(result) is not np.ndarray:
+        raise ValueError("The embedder must return a NumPy array.")
+    if result.dtype.kind != "f" or result.dtype.itemsize not in _EXACT_FLOAT_SIZES:
+        raise ValueError("Embeddings must be a float16, float32 or float64 array.")
+    if result.ndim != 2:
+        raise ValueError("Embeddings must form a two-dimensional array.")
+    if result.shape[0] != rows:
+        raise ValueError(count_error)
 
 
 class SentenceTransformerEmbedder:
@@ -53,10 +123,18 @@ class SentenceTransformerEmbedder:
             return DEFAULT_EMBEDDING_MODEL_REVISION
         return None
 
+    #: ``model.encode`` already produces one float32 array; ``embed_array`` hands it over as is.
+    array_native = True
+
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        vectors: list[list[float]] = self.embed_array(texts).tolist()
+        return vectors
 
+    def embed_array(self, texts: list[str]) -> npt.NDArray[Any]:
+        if not texts:
+            return np.empty((0, 0), dtype=np.float32)
         try:
             model = self._get_model()
             embeddings = model.encode(texts, convert_to_numpy=True)
@@ -64,8 +142,7 @@ class SentenceTransformerEmbedder:
             raise EmbeddingError(
                 f"Could not generate embeddings with {self.model_name}: {exc}"
             ) from exc
-
-        return embeddings.tolist()
+        return np.asarray(embeddings)
 
     def _get_model(self):
         if self._model is None:

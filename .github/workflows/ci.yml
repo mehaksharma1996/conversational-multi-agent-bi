@@ -80,6 +80,23 @@ jobs:
         run: python -m mypy apps config packages scripts src tests
       - name: Tests and coverage
         run: python -m scripts.run_pytest --cov --cov-report=term-missing
+      - name: R4 distance export (SEC-2, synthetic fixtures only)
+        # Exact store and reference distances for the frozen R1 fixtures, compared across
+        # platforms with scripts/document_index_r4_compare.py (contract section 7, R4). The replay
+        # re-runs the 1,024-d fixture on identical committed inputs for its two platform rows.
+        env:
+          # Outside the checkout, so the exports' clean-tree check never sees its own output.
+          DOCUMENT_INDEX_R4_EXPORT: ${{ runner.temp }}/r4-export
+        run: >-
+          python -m scripts.run_pytest --target tests/test_document_index_r4_export.py
+          --target tests/test_document_index_r4_replay.py -q
+      - name: Upload R4 distances
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: r4-distances-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: ${{ runner.temp }}/r4-export/
+          if-no-files-found: ignore
       - name: Offline AI evaluation gate
         # Deterministic and credential-free: scripted model, hashing embedder,
         # real guards. Fails on critical safety checks, regressions, or drift.
@@ -293,11 +310,11 @@ jobs:
           if-no-files-found: ignore
 
   streamlit-dev:
-    # The optional, developer-only Streamlit UI has its own lock (requirements-streamlit.lock), which
-    # keeps Pillow below 13 because Streamlit requires it. It is installed only here and in its own
-    # image, never in the production environment, where its UI tests skip. The security job scans
-    # the production lock; this environment's known advisories are documented in
-    # docs/operations/streamlit-developer-environment.md.
+    # The optional, developer-only Streamlit UI has its own lock (requirements-streamlit.lock). It is
+    # installed only here and in its own image, never in the production environment, where its UI
+    # tests skip. The security job scans the production lock; this lock's audit and remaining
+    # exposure are documented in docs/operations/streamlit-developer-environment.md. The chartsheet
+    # test pins the patched Pillow line here too (#255).
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -314,6 +331,8 @@ jobs:
         run: >-
           python -m scripts.run_pytest --target tests/test_app.py
           --target tests/test_chat_panel.py --target tests/test_upload_panel.py
+          --target tests/test_streamlit_chart_serialization.py
+          --target tests/test_excel_chartsheet_images.py
 
   security:
     runs-on: ubuntu-latest
@@ -329,19 +348,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Dependency vulnerability scan
-        # PYSEC-2026-311, -3813, -3814, -3815 (chromadb) are all scoped to
-        # chromadb's standalone HTTP server (its REST API auth/tenant model
-        # and trust_remote_code model loading). This app only uses the
-        # embedded chromadb.PersistentClient with no server and no
-        # trust_remote_code, so they do not apply here. Re-check this
-        # exception whenever chromadb is upgraded or its usage changes.
         run: |
           python -m pip install pip-audit
-          python -m pip_audit --requirement requirements.lock --strict \
-            --ignore-vuln PYSEC-2026-311 \
-            --ignore-vuln PYSEC-2026-3813 \
-            --ignore-vuln PYSEC-2026-3814 \
-            --ignore-vuln PYSEC-2026-3815
+          python -m pip_audit --requirement requirements.lock --strict
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v3
         env:

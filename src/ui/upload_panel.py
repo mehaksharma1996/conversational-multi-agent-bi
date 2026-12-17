@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 from io import BytesIO
+from pathlib import Path
 
 import streamlit as st
 
@@ -17,8 +18,14 @@ from packages.analytics import (
 )
 from src.documents.chunker import chunk_document_pages
 from src.documents.embedding import EmbeddingError, SentenceTransformerEmbedder
-from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
+from src.documents.index_selection import (
+    DocumentIndexStore,
+    index_directory,
+    legacy_chroma_index_present,
+    open_document_index,
+)
+from src.documents.index_types import LEGACY_INDEX_MESSAGE, DocumentIndexError
+from src.documents.retriever import DocumentRetriever, RetrievalFilter, RetrievalResult
 from src.ingestion.pdf_loader import PDFLoadError, count_pdf_pages, load_pdf_file
 from src.ingestion.tabular_loader import TabularLoadError
 from src.memory.session_keys import (
@@ -36,6 +43,7 @@ from src.memory.state_management import (
     clear_document_state,
     clear_table_state,
 )
+from src.storage.session_cleanup import SessionLease
 from src.utils.error_reporting import report_error
 from src.utils.hashing import sha256_bytes
 
@@ -43,11 +51,39 @@ LOGGER = logging.getLogger(__name__)
 TABULAR_SERVICE = TabularApplicationService()
 
 
+class SessionDocumentRetriever(DocumentRetriever):
+    """Reject an expired tab even between cleanup sweeps or during a long retrieval."""
+
+    def __init__(self, store: DocumentIndexStore, settings: Settings) -> None:
+        super().__init__(
+            store,
+            max_distance=settings.retrieval_max_distance,
+            default_top_k=settings.retrieval_top_k,
+        )
+        if settings.session_dir is None:
+            raise ValueError("Streamlit retrieval requires a session directory.")
+        self._lease = SessionLease(settings.session_dir, settings.session_retention_hours, self)
+
+    def retrieve(
+        self, question: str, top_k: int = 4, filters: RetrievalFilter | None = None
+    ) -> RetrievalResult:
+        if not self._lease.active():
+            raise DocumentIndexError("index_retired")
+        result = super().retrieve(question, top_k, filters)
+        if not self._lease.active():
+            raise DocumentIndexError("index_retired")
+        return result
+
+    def close(self) -> None:
+        self._lease.release()
+        super().close()
+
+
 def render_upload_panel(settings: Settings) -> None:
     st.header("Inputs")
     generation = int(st.session_state.get(UPLOADER_GENERATION, 0))
     if st.button("Reset session data", use_container_width=True):
-        _close_active_document_store()
+        _close_active_document_store(retire=True)
         clear_all_workflow_state(st.session_state)
         st.session_state[UPLOADER_GENERATION] = generation + 1
         try:
@@ -98,6 +134,10 @@ def render_upload_panel(settings: Settings) -> None:
             _remove_table_storage(settings)
             clear_table_state(st.session_state)
         st.info("Upload a CSV or Excel file to begin.")
+
+    legacy_notice = _legacy_index_notice(settings)
+    if legacy_notice is not None and DOCUMENT_STATUS not in st.session_state:
+        st.info(legacy_notice)
 
     pdf_files = st.file_uploader(
         "Upload PDF document(s)",
@@ -212,9 +252,9 @@ def _handle_pdf_uploads(
 ) -> None:
     """Index a PDF upload, preserving the previous good index on failure.
 
-    ChromaDocumentStore.replace_chunks() only swaps the new content into the
-    canonical collection after every chunk has been embedded and added
-    successfully, so a failure never leaves a partial index. If indexing
+    replace_chunks() (the sqlite backend) only swaps the new content
+    in after every chunk has been embedded and stored successfully, so a
+    failure never leaves a partial index. If indexing
     fails, the previous index (if any) is reopened so RAG keeps working
     against the last known-good documents while a Retry option is shown.
     """
@@ -266,10 +306,7 @@ def _handle_pdf_uploads(
             raise ValueError(
                 f"Document indexing is limited to {settings.max_document_chunks:,} chunks."
             )
-        store = ChromaDocumentStore(
-            persist_dir=settings.chroma_persist_dir,
-            embedder=_get_embedder(settings.embedding_model),
-        )
+        store = _open_document_store(settings)
         store.replace_chunks(chunks)
     except (PDFLoadError, EmbeddingError, ValueError) as exc:
         st.session_state[DOCUMENT_ERROR] = str(exc)
@@ -284,11 +321,7 @@ def _handle_pdf_uploads(
         _restore_previous_document_retriever(settings)
         return
 
-    st.session_state[DOCUMENT_RETRIEVER] = DocumentRetriever(
-        store,
-        max_distance=settings.retrieval_max_distance,
-        default_top_k=settings.retrieval_top_k,
-    )
+    st.session_state[DOCUMENT_RETRIEVER] = SessionDocumentRetriever(store, settings)
     st.session_state[DOCUMENT_STATUS] = {
         "document_count": len(documents),
         "chunk_count": len(chunks),
@@ -303,15 +336,8 @@ def _restore_previous_document_retriever(settings: Settings) -> None:
     """Reopen a retriever for the last successfully indexed documents, if any."""
     if DOCUMENT_STATUS not in st.session_state:
         return
-    store = ChromaDocumentStore(
-        persist_dir=settings.chroma_persist_dir,
-        embedder=_get_embedder(settings.embedding_model),
-    )
-    st.session_state[DOCUMENT_RETRIEVER] = DocumentRetriever(
-        store,
-        max_distance=settings.retrieval_max_distance,
-        default_top_k=settings.retrieval_top_k,
-    )
+    store = _open_document_store(settings)
+    st.session_state[DOCUMENT_RETRIEVER] = SessionDocumentRetriever(store, settings)
 
 
 def _pdf_signature(
@@ -325,19 +351,64 @@ def _get_embedder(model_name: str) -> SentenceTransformerEmbedder:
     return SentenceTransformerEmbedder(model_name)
 
 
-def _reset_document_store(settings: Settings) -> None:
-    if not settings.chroma_persist_dir.exists():
-        return
-    store = ChromaDocumentStore(
-        persist_dir=settings.chroma_persist_dir,
+def _legacy_index_notice(settings: Settings) -> str | None:
+    """The re-upload message when the session holds a retired Chroma index (SEC-2 S4).
+
+    Contract section 11: the legacy ``vectorstore/`` directory is detected by name and file
+    existence only and is never opened. The Chroma backend was removed in SEC-2 S5.
+    """
+    if settings.session_dir is None:
+        return None
+    if legacy_chroma_index_present(settings.session_dir):
+        return LEGACY_INDEX_MESSAGE
+    return None
+
+
+def _document_directory(settings: Settings) -> Path:
+    """The sqlite index directory (``DOCUMENT_INDEX_DIR``); Streamlit uses no other backend."""
+    if settings.document_index_dir is None:
+        raise ValueError("DOCUMENT_INDEX_DIR is not configured.")
+    return settings.document_index_dir
+
+
+def _open_document_store(settings: Settings) -> DocumentIndexStore:
+    """Open the session's index through the shared selector (ADR 0027, SEC-2 S2).
+
+    The scope is ``streamlit/<session>``; the session directory and id are server-derived. A
+    sqlite index under ``API_AUTH_MODE=oidc`` would need a key, as in the API.
+    """
+    backend = settings.document_index_backend
+    if backend != "sqlite":
+        raise ValueError("Streamlit supports the sqlite document index backend only.")
+    directory = _document_directory(settings)
+    if settings.session_dir is not None:
+        directory = index_directory(settings.session_dir, backend)
+    return open_document_index(
+        backend,
+        directory=directory,
         embedder=_get_embedder(settings.embedding_model),
+        embedding_model=settings.embedding_model,
+        scope=f"streamlit/{settings.session_id or 'local'}",
+        encryption_key=settings.sqlite_encryption_key,
+        encryption_required=settings.document_index_encryption_required,
     )
+
+
+def _reset_document_store(settings: Settings) -> None:
+    if not _document_directory(settings).exists():
+        return
+    store = _open_document_store(settings)
     store.reset()
     store.close()
 
 
-def _close_active_document_store() -> None:
+def _close_active_document_store(*, retire: bool = False) -> None:
+    """Close the active index; ``retire=True`` first retires it (session reset removes it)."""
     retriever = st.session_state.get(DOCUMENT_RETRIEVER)
+    if retire:
+        retire_index = getattr(retriever, "retire", None)
+        if callable(retire_index):
+            retire_index()
     close = getattr(retriever, "close", None)
     if callable(close):
         close()

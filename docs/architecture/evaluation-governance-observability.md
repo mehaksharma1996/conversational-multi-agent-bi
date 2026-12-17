@@ -26,7 +26,7 @@ cloud-neutral; it adds no container, hosting, or vendor integration (Docker is t
  src/orchestration ── AnswerDiagnostics ──► telemetry attributes, API provenance, evaluators
                      (counts/statuses only)
 
- packages/evaluation ── fixtures + fakes ──► real orchestrator, guard, Chroma, retriever
+ packages/evaluation ── fixtures + fakes ──► real orchestrator, guard, document index, retriever
  scripts/run_evaluations ── gates ── evals/v1/baseline.json, thresholds.json
  scripts/api_isolation_eval ── FastAPI app ── tenant-boundary checks
 ```
@@ -49,7 +49,7 @@ cloud-neutral; it adds no container, hosting, or vendor integration (Docker is t
    `AnswerDiagnostics`, so they cannot drift and none of them needs raw content. It carries counts, flags, and enumerated statuses only, and a test enforces the field types.
 2. **Allowlist, not blocklist.** Telemetry and audit both drop any attribute whose *name* is not allowlisted or whose *value* is not a short token, number, or boolean. New fields require an explicit code change and review.
 3. **Audit and telemetry are separate.** Audit is append-only, tenant-scoped, and independent of exporters; telemetry is best effort. Tenant identity for audit is always server-side.
-4. **Test the real guards.** Evaluations run production SQL validation, Chroma, retrieval, grounding, and redaction. Only the model and embedder are faked, and negative-control tests break each guard to prove the suite can fail.
+4. **Test the real guards.** Evaluations run production SQL validation, the SQLite document index, retrieval, grounding, and redaction. Only the model and embedder are faked, and negative-control tests break each guard to prove the suite can fail.
 5. **Hard failures, not averages.** Critical safety checks fail the gate outright; other checks need 100% unless a waiver is recorded.
 6. **Baseline as a review artifact.** Prompt fingerprints, settings, and per-case results are committed; drift and regressions fail CI until a reviewer accepts them in the diff.
 7. **Additive API change.** `MessageResponse` gains `request_id` and `provenance` (API version 0.6.0); no existing field changed. The OpenAPI file and TypeScript types are regenerated and reproducibility-tested.

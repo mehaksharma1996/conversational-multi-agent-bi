@@ -200,8 +200,10 @@ local-only mode is disabled, and the disclosure is accepted.
   a person can review the evidence before acting.
 - Prompt injection is mitigated by untrusted-context labelling and deterministic output checks, not
   eliminated. A valid citation proves a mapping to retrieved text, not that the source is true.
-- SQLite/Chroma recovery is designed for one API process, not horizontal scale. The vector index is
-  unencrypted under a documented waiver, and pending approvals fail safely after restart.
+- SQLite recovery is designed for one API process, not horizontal scale. The document index is
+  encrypted only when `APP_ENCRYPTION_KEY` is set; a Chroma index left by a release before SEC-2 S5
+  stays unencrypted under a documented waiver until its PDFs are uploaded again. Pending approvals
+  fail safely after restart.
 - Anomaly and classifier outputs are review candidates; they do not prove fraud, misconduct,
   causality, or eligibility. Calibrated multi-run live-model evaluation remains open.
 

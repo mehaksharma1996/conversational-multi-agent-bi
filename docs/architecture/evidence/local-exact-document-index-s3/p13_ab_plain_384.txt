@@ -1,0 +1,8 @@
+r1 base {"P13_p95": 20.399, "n": 1531, "replaced_p95": 649.849, "errors": 0, "mixed": 0}
+r1 new {"P13_p95": 92.819, "n": 1380, "replaced_p95": 585.975, "errors": 0, "mixed": 0}
+r2 base {"P13_p95": 24.48, "n": 1572, "replaced_p95": 649.93, "errors": 0, "mixed": 0}
+r2 new {"P13_p95": 92.222, "n": 1362, "replaced_p95": 611.102, "errors": 0, "mixed": 0}
+r3 base {"P13_p95": 15.922, "n": 1667, "replaced_p95": 630.597, "errors": 0, "mixed": 0}
+r3 new {"P13_p95": 90.357, "n": 1377, "replaced_p95": 599.595, "errors": 0, "mixed": 0}
+r4 base {"P13_p95": 22.928, "n": 1430, "replaced_p95": 658.675, "errors": 0, "mixed": 0}
+r4 new {"P13_p95": 100.823, "n": 1311, "replaced_p95": 634.442, "errors": 0, "mixed": 0}

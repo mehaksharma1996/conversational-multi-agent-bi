@@ -243,6 +243,7 @@ class Resources:
                     ),
                     persist_dir=self.directory / "retail-index",
                     embedding_model="deterministic-scripted",
+                    index_scope="tests/retail-trajectory",
                     max_pages=50,
                     max_chunks=500,
                     retrieval_top_k=4,

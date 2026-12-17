@@ -129,7 +129,6 @@ def _settings(root: Path, settings_type: type[Settings]) -> Settings:
     return settings_type(
         app_data_dir=root,
         sqlite_db_path=root / "sqlite" / "app.db",
-        chroma_persist_dir=root / "vectorstore",
         gemini_api_key="scripted-not-a-credential",
         gemini_model=RecordingLLM.model,
         embedding_model="deterministic-scripted",

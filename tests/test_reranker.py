@@ -13,7 +13,7 @@ from apps.api.main import create_app
 from config.settings import get_settings
 from src.documents.reranker import RerankerError, SentenceTransformerReranker
 from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
+from src.documents.sqlite_index import SqliteDocumentStore
 from tests.test_api_features import FakeEmbedder, FakeLLM, _settings
 from tests.test_hybrid_retrieval import CODE_QUESTION, DISTRACTORS, NEEDLE, _store, _texts
 from tests.test_utils import isolated_directory_path
@@ -44,13 +44,13 @@ class ShortReranker:
 
 
 @pytest.fixture
-def handbook() -> Iterator[ChromaDocumentStore]:
+def handbook() -> Iterator[SqliteDocumentStore]:
     store = _store("rerank_handbook", [*DISTRACTORS[:8], NEEDLE, *DISTRACTORS[8:]])
     yield store
     store.close()
 
 
-def _retriever(store: ChromaDocumentStore, reranker=None) -> DocumentRetriever:
+def _retriever(store: SqliteDocumentStore, reranker=None) -> DocumentRetriever:
     return DocumentRetriever(store, max_distance=None, default_top_k=4, reranker=reranker)
 
 
