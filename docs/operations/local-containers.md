@@ -224,6 +224,12 @@ running the API with `--lifespan off` is unsupported. `backup` does not take the
 backup remains an operator requirement. Do not modify the archive while a restore runs: `restore`
 verifies the file and then reads it again to install it.
 
+**Restoration safety is not backup recoverability.** The lock, the markers and verification make a
+restore fail closed: a torn or tampered archive is refused or comes up `unavailable`, and a restored
+pending approval never authorizes execution. They cannot make a backup taken while the API was
+writing complete. For dependable disaster recovery, the supported procedure is a quiesced backup
+(`docker compose stop api` first, as shown above), verified with `verify` before you rely on it.
+
 Restore verifies before changing anything, and never deletes the previous state: with `--replace` it is moved to `/data/api.pre-restore-<UTC stamp>` for you to remove once
 satisfied. Backups contain uploaded user data; protect them like the data itself.
 
