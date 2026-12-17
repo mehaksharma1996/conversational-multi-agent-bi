@@ -834,3 +834,99 @@ def test_negative_control_with_value_only_budget_checks(monkeypatch: pytest.Monk
     assert detected()
     monkeypatch.setattr(lg, "valid_budget_calls", lambda value: 1 <= value <= 250)
     assert not detected()
+
+
+# --- settlement identity and operator cancellation (2026-12-17) ----------------------------------
+
+
+def test_a_second_settlement_of_one_reservation_aborts_and_releases_nothing() -> None:
+    guard = _guard()
+    reservation = guard.reserve("judge", Decimal("0.50"), 10, 10)
+    guard.settle(reservation, Decimal("0.05"))
+    with pytest.raises(lg.LiveRunAborted, match="settlement_invalid"):
+        guard.settle(reservation, Decimal("0"))
+    assert guard.committed_usd == Decimal("0.05") and guard.aborted == "settlement_invalid"
+
+
+def test_a_copied_or_altered_reservation_cannot_settle() -> None:
+    import dataclasses
+
+    for forged in (
+        lambda r: dataclasses.replace(r),
+        lambda r: dataclasses.replace(r, usd=Decimal("0.90")),
+        lambda r: lg.Reservation(r.component, r.usd, r.input_tokens, r.output_tokens),
+    ):
+        guard = _guard()
+        reservation = guard.reserve("judge", Decimal("0.50"), 10, 10)
+        with pytest.raises(lg.LiveRunAborted, match="settlement_invalid"):
+            guard.settle(forged(reservation), Decimal("0.01"))
+        assert guard.committed_usd == Decimal("0.50") and guard.outstanding == 1
+
+
+def test_outstanding_reservations_are_counted_until_settled() -> None:
+    guard = _guard()
+    first = guard.reserve("judge", Decimal("0.10"), 1, 1)
+    second = guard.reserve("judge", Decimal("0.10"), 1, 1)
+    assert guard.outstanding == 2
+    guard.settle(second, Decimal("0.01"))
+    guard.settle(first, Decimal("0.02"))
+    assert guard.outstanding == 0 and guard.committed_usd == Decimal("0.03")
+
+
+def test_an_operator_cancellation_mid_call_ends_the_run_and_keeps_the_reservation() -> None:
+    class Interrupted(FakeProvider):
+        def complete_metered(self, prompt: str, *, max_output_tokens: int) -> lg.MeteredReply:
+            self.calls += 1
+            raise KeyboardInterrupt
+
+    guard = _guard()
+    transport = lg.BudgetedJudgeTransport(Interrupted(), guard, _profile(), MODEL)
+    with pytest.raises(KeyboardInterrupt):  # the operator's signal is not swallowed
+        transport.complete("Which region had the highest revenue?")
+    assert guard.aborted == "cancelled" and guard.outstanding == 1
+    assert guard.committed_usd > 0  # the call may still be billed
+    with pytest.raises(lg.LiveRefused, match="run_aborted"):
+        transport.complete("Which region had the highest revenue?")
+    events = guard.log.as_list()
+    assert events[-1]["event"] == "aborted" and events[-1]["code"] == "cancelled"
+
+
+def test_negative_control_if_settlement_trusted_any_reservation_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def detected() -> bool:
+        guard = _guard()
+        reservation = guard.reserve("judge", Decimal("0.50"), 10, 10)
+        guard.settle(reservation, Decimal("0.50"))
+        try:
+            guard.settle(reservation, Decimal("0"))
+        except lg.LiveRunAborted:
+            return guard.committed_usd == Decimal("0.50")
+        return False
+
+    assert detected()
+
+    def by_value(self: lg.SpendGuard, reservation: lg.Reservation, actual: Decimal | None) -> None:
+        self.committed_usd += (actual or Decimal(0)) - reservation.usd  # the previous behaviour
+
+    monkeypatch.setattr(lg.SpendGuard, "settle", by_value)
+    assert not detected()  # the duplicate would have released 0.50 never accounted for
+
+
+def test_negative_control_if_only_exceptions_were_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+    def detected() -> bool:
+        class Interrupted(FakeProvider):
+            def complete_metered(self, prompt: str, *, max_output_tokens: int) -> lg.MeteredReply:
+                raise KeyboardInterrupt
+
+        guard = _guard()
+        transport = lg.BudgetedJudgeTransport(Interrupted(), guard, _profile(), MODEL)
+        try:
+            transport.complete("Which region?")
+        except KeyboardInterrupt:
+            pass
+        return guard.aborted == "cancelled"
+
+    assert detected()
+    monkeypatch.setattr(lg.SpendGuard, "stop", lambda self, code: None)  # cancellation ignored
+    assert not detected()
