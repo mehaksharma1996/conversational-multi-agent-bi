@@ -676,6 +676,68 @@ used, and nothing here is evidence about how OpenAI behaves.
    ceiling, and the request cap, plus a check of the count endpoint's billing on the usage dashboard.
    Its artifact is then reviewed before any evidence bundle, price entry, or ADR amendment is written.
 
+## Provider-fault matrix and acceptance map (2026-12-17, offline)
+
+**Files.** `tests/test_prod1_fault_matrix.py` (42 tests, of which 3 are negative controls). No production code changed. It
+drives the real adapter through the real planning and tool gateways with scripted faults. Every
+scenario must satisfy six invariants:
+- **I1 accounted:** each create `POST` is exactly one ledger model call, and there is at most one per operation. A
+  `Retry-After` header is never honoured.
+- **I2 settled once:** each call settles once, nothing stays outstanding.
+- **I3 fail closed:** no proposal and no evidence come out of a fault.
+- **I4 bounded:** no request crosses the ledger deadline.
+- **I5 halted:** after an uncertain create, the same adapter sends nothing.
+- **I6 content-free:** no key, prompt, response ID or provider text appears in results or logs.
+
+Faults covered:
+- **Count:** 429 and 503 with `Retry-After`, 500, non-JSON, missing count, an unexpected exception, timeout.
+- **Create:** the same set plus a JSON array, a missing ID and a protocol error.
+- **Background:** poll 429/503/non-JSON/exception; completion without usage, with partial usage, with
+  string usage, or with malformed output; incomplete at the cap; a rate-limited cancel; create and
+  completion answers delayed past the deadline.
+- **Execution:** count 429, create 429/503/exception/non-JSON, poll 429, missing usage,
+  over-cap output, input above the count, and a task retry after a 429.
+
+Two findings, both recorded rather than changed:
+- An output overrun reported by the provider is charged as reported, above the reservation
+  (1,001 > 1,000). That is the ledger's "never below reported usage" rule.
+- A duplicate usage report is refused (`metering_violation`). The ledger books it as a second call:
+  over-accounted, never under-accounted.
+
+Negative controls: a mutant that honours `Retry-After` (sends a second create) fails I1; a mutant that
+reports usage twice is refused by the gateway; a mutant that forgets its halt fails I5.
+
+Reproduce: `python -m scripts.run_pytest --target tests/test_prod1_fault_matrix.py`.
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| Reviewed pricing registry enforcement; unsupported model or pricing refused | `apps/api/provider_evidence.py`, `admit_investigation_provider` (exact snapshot, no alias) | `test_prod1_s5c_evidence_registry.py`: `test_no_bundle_for_the_exact_snapshot_refuses`, `test_a_bundle_cannot_omit_pricing`, `test_unsupported_or_missing_billing_components_are_refused`, `test_unknown_negative_or_malformed_prices_are_rejected` | Offline met; registries empty |
+| Maximum possible cost | `packages/investigation/budget.py` cost estimate (`token_limits_x_highest_eligible_price`) | `test_with_the_gate_opened_the_admitted_estimate_is_an_enforced_upper_bound`, `test_an_unenforced_pricing_flag_cannot_support_an_upper_bound` | Offline met |
+| Atomic budget reservation | `BudgetLedger` (one lock around authorize/settle/release) | `test_concurrent_authorization_never_exceeds_a_limit`, `test_the_ledger_never_over_reserves_with_latency_between_authorize_and_settle`, `tests/test_eval3_dispatch_admission.py` | Offline met |
+| Fail closed when metering cannot be bounded | Gateways map every count failure to `metering_unbounded` | Fault matrix (count faults) and S3 suite | Offline met |
+| Request-level and run-level limits | Input count ≤ 6,000 before send; `max_output_tokens` sent; `PLANNING_LIMITS`/`EXECUTION_LIMITS` | S3 adversarial suite (over-cap, count mismatch); `test_investigation_budget.py` | Offline met |
+| Deterministic timeout, delayed and late responses | Hard stop from the ledger, never extended; transport read cut-off | S3 deadline tests; fault matrix (delayed create and completion) | Offline met; live latency unmeasured |
+| Cancellation | Provider cancel, termination only on a provider-reported status | S2/S3 cancel tests; fault matrix (rate-limited cancel) | Offline met; live cancel unverified |
+| Bounded retries and rate-limit handling | **No retry** (one attempt); 429/5xx on create halts the adapter | Fault matrix (429/503 with `Retry-After` on count, create, poll and cancel; retry mutant) | Offline met |
+| Malformed responses, missing usage, provider exceptions | Strict JSON and transport normalisation; unknown usage charged in full | Fault matrix; S1/S2 taxonomy tests | Offline met |
+| Correct settlement, no duplicate settlement, no unaccounted calls | Gateway settles once; ledger refuses a second settlement | Fault matrix I1/I2 and the duplicate-report mutant | Offline met |
+| Content-free telemetry, no credentials in logs | No adapter telemetry; allowlisted meter only | Fault matrix I6; `test_logs_and_errors_carry_no_key_prompt_or_response_id`; `test_admission_refusals_log_no_key_prompt_or_evidence` | Offline met |
+| Explicit capability checks | `ResponsesCapabilityProfile` (`Literal[True]`), `ReviewedExecutionCapability` | `test_capability_profile_flags_must_be_exactly_true`, `test_incomplete_or_unreviewed_capability_evidence_is_rejected` | Offline met |
+| Disabled by default, no unbounded fallback | `FailClosedAdapters`; `LIVE_ADMISSION_RELEASED=False`; admission refuses retrying and fallback clients | `test_the_default_is_fail_closed_and_names_no_recipient`, `test_production_defaults_admit_nothing`, `test_investigation_routing_stays_off_by_default` | Met |
+| Exact input counts against provider usage | `scripts/prod1_live_smoke.py` (S6a) | 24 offline tests; **live S6 not run** | **Externally blocked:** spend approval, key, reviewed snapshot and price |
+| Evidence, pricing and limitations in an ADR 0024 amendment | Evidence registry (empty) | — | **Externally blocked:** S6 measured evidence and review |
+
+**Live-smoke procedure (prepared, not run).** These are owner actions, in order:
+1. Choose the dated snapshot (D2) and record the official price with its source URL and access date.
+2. Approve a USD ceiling (≤ 5.00) and a request cap (≤ 80).
+3. Provide `OPENAI_API_KEY` in the process environment only.
+
+Then run `python -m scripts.prod1_live_smoke --plan`, which needs no key. After that, run
+`python -m scripts.prod1_live_smoke --confirm-spend --max-usd <ceiling> --max-requests <cap>` outside
+CI. The artefact is labelled `measured` with `reviewed: false`. A reviewer must then sign the evidence and the
+price entry under one review ID before any registry entry exists. PROD-1 is **not** formally
+accepted until then.
+
 ## Outcome
 
 Investigation planning, specialist, critique, and narrative calls can run against one reviewed
