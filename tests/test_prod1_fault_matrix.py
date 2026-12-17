@@ -42,6 +42,7 @@ from tests.test_openai_responses_bounded import (
     CREATE,
     FAKE_KEY,
     INSTRUCTIONS,
+    POLL,
     PROVIDER_TEXT,
     RID,
     Clock,
@@ -267,21 +268,76 @@ def test_a_background_fault_never_succeeds_and_settles_exactly_once(
     assert_content_free(repr(result) + repr(run.adapter) + caplog.text)
 
 
-def test_a_rate_limited_cancel_is_repeated_only_within_the_cancel_bound() -> None:
-    def answer(request: httpx.Request) -> httpx.Response:
-        return limited() if request.url.path.endswith("/cancel") else running()
+THROTTLED: dict[str, tuple[Any, list[tuple[str, str]]]] = {
+    # 429 on the cancel: one cancel, then silence (no status polling of a throttled provider).
+    "cancel-429": (
+        lambda r: limited() if r.url.path.endswith("/cancel") else running(),
+        [COUNT, CREATE, CANCEL],
+    ),
+    "cancel-503": (
+        lambda r: limited(503, "5") if r.url.path.endswith("/cancel") else running(),
+        [COUNT, CREATE, CANCEL],
+    ),
+    # Everything after the create throttled: still exactly one cancel and nothing else.
+    "all-429": (lambda r: limited(), [COUNT, CREATE, CANCEL]),
+}
 
+
+@pytest.mark.parametrize(("answer", "expected"), THROTTLED.values(), ids=THROTTLED.keys())
+def test_a_throttled_provider_gets_one_cancel_and_is_never_polled_again(
+    answer: Any, expected: list[tuple[str, str]]
+) -> None:
     clock = Clock()
     provider = Provider(clock, counted(PLAN_INPUT), queued(), then=lambda: answer)
-    run = planning_run(provider=provider, max_cancel_attempts=2)
+    run = planning_run(provider=provider, max_cancel_attempts=3, max_polls=60)
     run.gateway._cancellation = after_create(provider)
     result = run.initial()
-    # A 429 is an answered refusal, so it is read back by polling; it never confirms termination.
+    assert provider.paths == expected
+    # Termination is unconfirmed: a violation, charged in full, and the adapter halts.
     assert result.code is RefusalCode.METERING_VIOLATION, result
-    assert 1 <= provider.paths.count(CANCEL) <= 2
     assert_accounted(provider, result.usage)
-    assert result.usage.unmetered_model_calls == 1 and run.adapter.halted
-    generation_within(provider, run.deadline)
+    assert (result.usage.input_tokens, result.usage.output_tokens) == PLAN_FULL
+    assert run.adapter.halted
+    assert_halted_for_good(run.adapter, provider)
+
+
+def test_a_throttled_poll_is_followed_by_one_cancel_and_no_further_poll() -> None:
+    clock = Clock()
+    provider = Provider(clock, counted(PLAN_INPUT), queued(), limited(), running(), then=running)
+    run = planning_run(provider=provider, max_polls=60)
+    result = run.initial()
+    assert provider.paths == [COUNT, CREATE, POLL, CANCEL]
+    # Unconfirmed termination after a fault stop: refused, charged in full, adapter halted.
+    assert result.code in (RefusalCode.METERING_VIOLATION, PlanningOutcomeCode.PROVIDER_FAILURE)
+    assert (result.usage.input_tokens, result.usage.output_tokens) == PLAN_FULL
+    assert run.adapter.halted
+    assert_accounted(provider, result.usage)
+
+
+def test_a_throttled_poll_still_settles_when_the_one_cancel_confirms() -> None:
+    run = planning_run(counted(PLAN_INPUT), queued(), limited(), cancelled(None))
+    result = run.initial()
+    assert run.provider.paths == [COUNT, CREATE, POLL, CANCEL]
+    assert result.code is PlanningOutcomeCode.PROVIDER_FAILURE, result
+    assert_accounted(run.provider, result.usage)
+
+
+def test_negative_control_without_the_throttle_rule_status_polling_continues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.llm import openai_responses_bounded as bounded
+
+    def requests_after_throttle() -> int:
+        clock = Clock()
+        provider = Provider(clock, counted(PLAN_INPUT), queued(), then=lambda: lambda r: limited())
+        run = planning_run(provider=provider, max_polls=60)
+        run.gateway._cancellation = after_create(provider)
+        run.initial()
+        return len(provider.paths) - 2
+
+    assert requests_after_throttle() == 1
+    monkeypatch.setattr(bounded, "THROTTLE_STATUSES", frozenset())
+    assert requests_after_throttle() > 1  # the previous behaviour kept polling a 429 endpoint
 
 
 def test_a_create_answer_delayed_past_the_deadline_is_never_used() -> None:

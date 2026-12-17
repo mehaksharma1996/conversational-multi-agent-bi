@@ -681,8 +681,7 @@ used, and nothing here is evidence about how OpenAI behaves.
 **Files.** `tests/test_prod1_fault_matrix.py` (42 tests, of which 3 are negative controls). No production code changed. It
 drives the real adapter through the real planning and tool gateways with scripted faults. Every
 scenario must satisfy six invariants:
-- **I1 accounted:** each create `POST` is exactly one ledger model call, and there is at most one per operation. A
-  `Retry-After` header is never honoured.
+- **I1 accounted:** each create `POST` is exactly one ledger model call, and there is at most one per operation.
 - **I2 settled once:** each call settles once, nothing stays outstanding.
 - **I3 fail closed:** no proposal and no evidence come out of a fault.
 - **I4 bounded:** no request crosses the ledger deadline.
@@ -703,6 +702,19 @@ Two findings, both recorded rather than changed:
   (1,001 > 1,000). That is the ledger's "never below reported usage" rule.
 - A duplicate usage report is refused (`metering_violation`). The ledger books it as a second call:
   over-accounted, never under-accounted.
+
+**Rate-limit semantics (exact).** The adapter **never retries and never waits on `Retry-After`**. Every
+throttle signal ends the operation with a bounded refusal:
+- **A 429/503 on the count** means no create; the result is `metering_unbounded`, charged nothing.
+- **A 429/503 on the create** means one create in total. The adapter halts for good; the result is
+  `provider_failure`, charged at the full reservation.
+- **A 429/503 on a status poll or a cancel:** the adapter sends at most one cancel for that response
+  and **never polls it again**. Termination is unconfirmed, so the result is charged in full and the
+  adapter halts. The count and create are never repeated.
+
+Before 2026-12-17 a throttled cancel or poll was followed by status polling at the poll interval,
+until `max_polls` (60) or the ledger deadline. That was bounded and token-free, but not
+throttle-aware. It was fixed, and a negative control detects the old behaviour.
 
 Negative controls: a mutant that honours `Retry-After` (sends a second create) fails I1; a mutant that
 reports usage twice is refused by the gateway; a mutant that forgets its halt fails I5.

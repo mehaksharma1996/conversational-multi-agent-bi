@@ -100,6 +100,9 @@ MAX_INPUT_TOKENS = 128_000
 MIN_REQUEST_SECONDS = 0.05  # below this, a request is not started at all
 MAX_POLLS = 600
 MAX_CANCEL_ATTEMPTS = 3
+# A provider answer that asks the caller to back off. After one, the adapter sends at most one
+# cancel for the response and never polls it again; it never waits on Retry-After.
+THROTTLE_STATUSES = frozenset({429, 503})
 MAX_MODEL_NAME = 128
 
 _NONTERMINAL = frozenset({"queued", "in_progress"})
@@ -229,6 +232,7 @@ class _Run:
     polls: int = 0
     cancels: int = 0
     cancel_answered: bool = False
+    throttled: bool = False  # the provider answered 429 or 503 for this response
 
     def fault(self, failure: AdapterFailure) -> None:
         self.faults.append(failure)
@@ -419,9 +423,18 @@ class OpenAIResponsesBoundedAdapter(DeadlineBoundedModelAdapter):
             if run.stop is None:
                 self._poll(run, run.hard_stop - self._cancel_reserve)
                 continue
-            if run.cancels < self._max_cancels and not run.cancel_answered:
+            if (
+                run.cancels < self._max_cancels
+                and not run.cancel_answered
+                and not (run.throttled and run.cancels)
+            ):
                 self._cancel(run)
                 continue
+            if run.throttled:
+                # A throttled provider gets at most one cancel and is never polled again.
+                # Retry-After is not waited on (the ledger deadline is fixed), so termination
+                # stays unconfirmed.
+                return
             if run.polls >= self._max_polls or not self._room(run.hard_stop):
                 return  # no provider-reported terminal status: termination unconfirmed
             self._poll(run, run.hard_stop)
@@ -447,7 +460,8 @@ class OpenAIResponsesBoundedAdapter(DeadlineBoundedModelAdapter):
             return  # the next stop check sees the deadline
         try:
             document = self._transport.retrieve_response(run.response_id, timeout_seconds=timeout)
-        except ResponsesTransportError:
+        except ResponsesTransportError as error:
+            run.throttled = run.throttled or error.status in THROTTLE_STATUSES
             run.fault(AdapterFailure.POLL_FAILED)
             return
         self._observe(run, document)
@@ -464,6 +478,7 @@ class OpenAIResponsesBoundedAdapter(DeadlineBoundedModelAdapter):
             # An answered refusal (for example, already terminal) is read back by polling; a
             # timeout or unknown delivery may be repeated, since cancel is idempotent.
             run.cancel_answered = error.failure is TransportFailure.HTTP_STATUS
+            run.throttled = run.throttled or error.status in THROTTLE_STATUSES
             return
         run.cancel_answered = True
         self._observe(run, document)
