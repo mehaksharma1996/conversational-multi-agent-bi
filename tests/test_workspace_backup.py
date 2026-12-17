@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from apps.api.workspace_restore import installing_marker, marker_exists, pending_marker
+from scripts import workspace_backup
 from scripts.workspace_backup import (
     BackupError,
     create_backup,
@@ -322,6 +324,32 @@ def test_restore_refuses_while_the_api_holds_the_database(
     finally:
         holder.execute("ROLLBACK")
         holder.close()
+
+
+def test_interrupted_install_blocks_api_before_it_can_recreate_the_root(
+    backup: tuple[Deployment, Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment, archive, *_ = backup
+    root = (deployment.root / "api").resolve()
+    publish = workspace_backup.publish_path
+
+    def stop_before_install(source: Path, target: Path, *, replace: bool = True) -> None:
+        if target == root:
+            raise OSError("installation interrupted")
+        publish(source, target, replace=replace)
+
+    monkeypatch.setattr(workspace_backup, "publish_path", stop_before_install)
+    with pytest.raises(OSError, match="installation interrupted"):
+        restore_backup(archive, root, replace=True)
+    assert not root.exists()
+    assert marker_exists(installing_marker(root))
+    assert not marker_exists(pending_marker(root))
+    assert len(list(root.parent.glob("api.pre-restore-*"))) == 1
+    assert len(list(root.parent.glob("api.restoring-*"))) == 1
+    with pytest.raises(RuntimeError, match="restore installation is incomplete"):
+        with TestClient(deployment.app()):
+            pytest.fail("Startup accepted a partially installed restore")
+    assert not root.exists()
 
 
 def test_restore_rejects_a_bad_archive_before_touching_anything(

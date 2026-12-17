@@ -26,6 +26,7 @@ from src.orchestration.independent_check import execute_check
 from src.orchestration.investigation_approval import InvestigationApprovalService
 from src.orchestration.investigation_execution import InvestigationExecutionRun
 from src.orchestration.investigation_proposal import InvestigationProposalRun
+from src.orchestration.investigation_proposal_source import ProposalSource
 from src.orchestration.review_prompts import CRITIC_MARKER, FINDINGS_MARKER
 from src.orchestration.tool_gateway import SCRIPTED_EXECUTION_ADMISSION
 from src.storage.query_executor import QueryTimeoutError
@@ -242,7 +243,7 @@ def execution(
     *,
     plan: InvestigationPlan | None = None,
     authority_value: Any = None,
-    proposal: InvestigationProposalRun | None = None,
+    proposal: InvestigationProposalRun | ProposalSource | None = None,
     llm: Any = _DEFAULT,
     retriever: Any = _DEFAULT,
     table: Any = _DEFAULT,

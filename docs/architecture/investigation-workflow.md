@@ -844,6 +844,16 @@ to `interrupted` (`interrupted_by_restart`), with one `agent.investigation_recon
 (`service.started` reports `investigations_interrupted`). Decisions on an interrupted record are
 refused; creation with the same key replays it.
 
+With `INVESTIGATION_DURABLE_CHECKPOINTS` on (INV-12, ADR 0025), a plan pause instead writes an
+encrypted checkpoint and then publishes its sequence and digest with the status (metadata migration
+6). At startup, after workspace recovery and expiry, `InvestigationRuntime.restore_pause` reads it,
+validates it fully, mints a `ProposalSource` against the current schema, and re-occupies the
+approval slot with the original deadline; the record stays `awaiting_plan_approval` (reason
+`restored`, counted as `investigations_restored`) or becomes `expired` (`approval_expired`).
+Any failure interrupts with a fixed reason code. Leaving the pause clears the metadata first, then
+removes the content; settling a record at startup also purges any orphan. A restored plan runs only
+after a fresh decision, and its reviewed schema is rechecked at the decision and at dispatch.
+
 ## Telemetry (OBS-1, #146)
 
 `InvestigationGraphBuilder` takes an optional `InvestigationTrace`

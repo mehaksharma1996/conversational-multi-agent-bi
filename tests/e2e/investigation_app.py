@@ -8,8 +8,8 @@ injected adapters, exactly as production is configured until PROD-1 (#198), so p
 closed as ``metering_unbounded``.
 
 What a run proves: the browser and API wiring of the investigation workflow. What it cannot prove:
-that any production model is supported. Never cite it as live-model validation. It is mounted only
-by ``apps/web/e2e/real/stack.ts`` and is not part of any image or default configuration.
+that any production model is supported. The browser harness and fresh-process acceptance test
+mount these factories. Deployment images and default configuration exclude them.
 
 The ordinary model client records every call as one content-free line in ``model-calls.log`` in
 the data directory, so a journey can prove that no model was called.
@@ -35,11 +35,13 @@ from tests.investigation_execution_fakes import RoutedAdapter
 from tests.investigation_fixtures import plan_of, sql_task
 from tests.investigation_planning_fakes import ENVELOPE, ScriptedDeadlineAdapter, evidence, pricing
 from tests.investigation_report_fakes import NARRATIVE_MAX_INPUT, churn_adapter
+from tests.test_api_auth import TEST_ENCRYPTION_KEY
 from tests.test_investigation_sql_gateway import GOOD_SQL
 from tests.test_investigation_tool_gateway import EXACT_BOUND, EXACT_ENVELOPE, MAX_INPUT
 from tests.test_subscription_churn_cases import _TermEmbedder
 
 MODEL_CALL_LOG = "model-calls.log"
+CHECKPOINT_ADAPTER_LOG = "checkpoint-adapters.log"
 
 
 def _data_root() -> Path:
@@ -125,6 +127,22 @@ class ScriptedChurnReportAdapters:
         )
 
 
+class _CheckpointAdapters(ScriptedInvestigationAdapters):
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self._log = root / CHECKPOINT_ADAPTER_LOG
+
+    def planning(self) -> PlanningProvider:
+        with self._log.open("a", encoding="utf-8") as sink:
+            sink.write("plan\n")
+        return super().planning()
+
+    def execution(self) -> ExecutionProvider:
+        with self._log.open("a", encoding="utf-8") as sink:
+            sink.write("execute\n")
+        return super().execution()
+
+
 def _settings(root: Path, settings_type: type[Settings]) -> Settings:
     return settings_type(
         app_data_dir=root,
@@ -150,6 +168,21 @@ def build_scripted_app() -> FastAPI:
         embedder_factory=lambda _model: ScriptedRetailEmbedder(),
         llm_client_factory=lambda _settings: RecordingLLM(root),
         investigation_adapters=ScriptedInvestigationAdapters(),
+    )
+
+
+def build_checkpoint_app() -> FastAPI:
+    """Serve the fresh-process checkpoint journey with a synthetic key and scripted adapters."""
+    root = _data_root()
+    return create_app(
+        settings=replace(
+            _settings(root, _ScriptedRecipientSettings),
+            sqlite_encryption_key=TEST_ENCRYPTION_KEY,
+            investigation_durable_checkpoints=True,
+        ),
+        embedder_factory=lambda _model: ScriptedRetailEmbedder(),
+        llm_client_factory=lambda _settings: RecordingLLM(root),
+        investigation_adapters=_CheckpointAdapters(root),
     )
 
 

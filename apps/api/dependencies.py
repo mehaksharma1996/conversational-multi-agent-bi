@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+from functools import partial
 from typing import Annotated
 
 from fastapi import Depends, Request, Security
@@ -49,12 +50,30 @@ def get_identity(
     """
     provider: RequestIdentityProvider = request.app.state.identity_provider
     if credentials is not None:
-        return provider.authenticate(credentials.credentials)
+        authenticate = partial(provider.authenticate, credentials.credentials)
+        identity = authenticate()
+        request.state.recheck_identity = authenticate
+        return identity
     store: InMemorySessionStore | None = request.app.state.session_store
     if store is None or session_cookie is None:
-        return provider.authenticate(None)
+        identity = provider.authenticate(None)
+        request.state.recheck_identity = partial(provider.authenticate, None)
+        return identity
     session = _live_session(store, session_cookie)
     _enforce_csrf(request, session)
+    lookup = store.live_lookup(session_cookie)
+
+    def recheck_browser_identity() -> IdentityContext:
+        current = lookup()
+        if current is None:
+            raise AuthenticationError()
+        return _browser_identity(current)
+
+    request.state.recheck_identity = recheck_browser_identity
+    return _browser_identity(session)
+
+
+def _browser_identity(session: BrowserSession) -> IdentityContext:
     return IdentityContext(
         tenant_id=session.tenant_id,
         subject=session.subject,

@@ -43,6 +43,11 @@ authorized only within the rounds the plan approver delegated (``follow_up_autho
 trusted scope, the investigation ID as the resource, and allowlisted counts and fixed tokens. A
 refused operation emits nothing: its caller (INV-11's API) records ``authz.denied`` as usual.
 ``agent.investigation_reconciled`` is never emitted here (INV-11's restart reconciliation).
+
+**Restored pauses (INV-12 D3).** ``restore_proposal`` re-occupies the slot of a plan pause restored
+from a checkpoint, given the very ``ProposalSource`` the trusted restorer minted. It keeps the
+carried ``PendingPlanApproval`` (the deadline is only ever shortened, by the workspace's expiry),
+emits nothing, and checks no live authority: the fresh ``decide_plan`` runs every check above.
 """
 
 from __future__ import annotations
@@ -99,6 +104,7 @@ from packages.investigation.state import (
 )
 from src.orchestration.investigation_checkpoint import load_investigation_state
 from src.orchestration.investigation_proposal import InvestigationProposalRun
+from src.orchestration.investigation_proposal_source import ProposalSource, is_minted
 
 S = InvestigationStatus
 WaveState = Literal["pending", "decided", "expired", "withdrawn"]
@@ -136,7 +142,7 @@ class _Wave:
 @dataclass
 class _Record:
     pending: PendingPlanApproval
-    proposal: InvestigationProposalRun
+    proposal: InvestigationProposalRun | ProposalSource
     consent_recipients: frozenset[str]
     workspace_expires_at: datetime | None
     status: InvestigationStatus = S.AWAITING_PLAN_APPROVAL
@@ -240,14 +246,64 @@ class InvestigationApprovalService:
             )
         return pending
 
+    def restore_proposal(
+        self, source: ProposalSource, *, workspace_expires_at: datetime | None = None
+    ) -> PendingPlanApproval:
+        """Re-occupy the pending slot of a plan pause restored from a checkpoint (INV-12 D3).
+
+        ``source`` must be the very instance ``restored_proposal_source`` minted. The carried
+        ``PendingPlanApproval`` is kept: its ``expires_at`` is never recomputed, only shortened to
+        the workspace's current expiry, and an approval at or past it is refused
+        (``approval_expired``) and registers nothing. No event is emitted: the proposal was
+        announced once, and the runtime reports the restore as ``agent.investigation_reconciled``.
+        A restored pause executes nothing until ``decide_plan`` accepts a fresh decision.
+        """
+        if not is_minted(source):
+            raise ApprovalRefused("proposal_untrusted")
+        view = self._proposal_view(source)
+        assert view.scope is not None and view.plan is not None
+        carried = source.pending
+        if carried.scope != view.scope or carried.plan_digest != plan_digest(view.plan):
+            raise ApprovalRefused("proposal_invalid")
+        now = self._now()
+        expires_at = carried.expires_at
+        if workspace_expires_at is not None:
+            expires_at = min(expires_at, workspace_expires_at)
+        if approval_expired(expires_at, now):
+            raise ApprovalRefused("approval_expired")
+        try:
+            pending = PendingPlanApproval.model_validate(
+                {**carried.model_dump(), "expires_at": expires_at}
+            )
+        except ValueError:
+            raise ApprovalRefused("request_invalid") from None
+        key = _key(view.scope)
+        slot = (view.scope.tenant_id, view.scope.workspace_id, pending.conversation_id)
+        with self._lock:
+            self._expire_due(now)
+            if key in self._records:
+                raise ApprovalRefused("proposal_not_pending")
+            if slot in self._conversations:
+                raise ApprovalRefused("conversation_busy")
+            self._records[key] = _Record(
+                pending=pending,
+                proposal=source,
+                consent_recipients=source.consent_recipients,
+                workspace_expires_at=workspace_expires_at,
+            )
+            self._conversations[slot] = key
+        return pending
+
     def decide_plan(
         self,
         request: PlanDecisionRequest,
         approver: ApproverIdentity,
         *,
         consent: ConsentSnapshot,
+        current_deadline: datetime | None = None,
+        check_approver: Callable[[], bool] | None = None,
     ) -> PlanApprovalGrant | None:
-        """Approve (returns the grant) or reject (returns ``None``) a pending plan, or refuse."""
+        """Decide a pending plan with any stricter deadline and live approver check."""
         if type(request) is not PlanDecisionRequest or type(consent) is not ConsentSnapshot:
             raise ApprovalRefused("request_invalid")
         if type(approver) is not ApproverIdentity:
@@ -278,16 +334,22 @@ class InvestigationApprovalService:
                 or plan_digest(view.plan) != record.pending.plan_digest
             ):
                 raise ApprovalRefused("proposal_invalid")
-            if ANALYSIS_RUN_CAPABILITY not in approver.capabilities:
+            if ANALYSIS_RUN_CAPABILITY not in approver.capabilities or (
+                check_approver is not None and not check_approver()
+            ):
                 raise ApprovalRefused("capability_missing")
             if not consent.satisfies(record.consent_recipients):
                 raise ApprovalRefused("consent_missing")
+            if current_deadline is not None and approval_expired(current_deadline, now):
+                self._finish(record, S.EXPIRED, reason="workspace_expired")
+                raise ApprovalRefused("approval_expired")
             self._require_live(scope, record.pending.authority_epoch)
             if request.decision == "reject":
                 self._finish(record, S.PLAN_REJECTED, reason="rejected")
                 return None
-            # The earlier of 24 hours after approval and the workspace's expiry.
             deadline = approval_deadline(now, workspace_expires_at=record.workspace_expires_at)
+            if current_deadline is not None:
+                deadline = min(deadline, current_deadline)
             if approval_expired(deadline, now):  # the workspace expired after registration
                 self._finish(record, S.EXPIRED, reason="workspace_expired")
                 raise ApprovalRefused("approval_expired")
@@ -577,11 +639,18 @@ class InvestigationApprovalService:
     def _nonce(self) -> str:
         return self._new_id()
 
-    def _proposal_view(self, proposal: InvestigationProposalRun) -> InvestigationStateView:
-        try:
-            view = load_investigation_state(proposal.graph, proposal.config)
-        except Exception:
-            raise ApprovalRefused("proposal_invalid") from None
+    def _proposal_view(
+        self, proposal: InvestigationProposalRun | ProposalSource
+    ) -> InvestigationStateView:
+        if isinstance(proposal, ProposalSource):
+            if not is_minted(proposal):
+                raise ApprovalRefused("proposal_untrusted")
+            view = proposal.state  # revalidated when minted, and frozen since
+        else:
+            try:
+                view = load_investigation_state(proposal.graph, proposal.config)
+            except Exception:
+                raise ApprovalRefused("proposal_invalid") from None
         record = view.proposal_record
         if (
             view.status is not S.AWAITING_PLAN_APPROVAL
