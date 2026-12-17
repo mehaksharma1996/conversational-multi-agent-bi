@@ -101,7 +101,8 @@ or edited items in 16 question clusters, two human reviewers) as a limited explo
 accepted. Design approval is not calibration. No human label exists, and rubric 2.0.0 stays uncalibrated. Reviewer
 agreement will be reported with intervals, denominators, and undefined metrics shown as undefined, without qualitative
 kappa bands, pass/fail thresholds, or generalisable claims. Initial annotations stay unchanged, and adjudicated labels
-are kept in a separate record. The brief records the details.
+are kept in a separate record. On 2026-12-10 the owner allowed labelling to proceed before S2 merges, provided it uses
+the frozen rubric fingerprint `cc4d6faa682afefe` and the unchanged, verified kit. The brief records the details.
 
 How to read the judge figures. Ratings are ordinal; a median over an even number of ratings can fall between two of
 them (for example 2.5): it is a descriptive summary, not a rating, and the concern (2 or lower) and acceptable counts
