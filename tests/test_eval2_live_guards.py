@@ -23,7 +23,8 @@ from tests.e2e import workflow_comparison_live as live_cli
 from tests.e2e.workflow_comparison_judge_script import JUDGE_IDENTITY, canned_reply
 
 ROOT = Path(__file__).resolve().parents[1]
-SECRET = "sk-test-NEVER-LOGGED-7f3a"
+# A synthetic canary, assembled so no key-shaped literal sits in the source (#245 gitleaks).
+SECRET = "-".join(("sk", "test", "NEVER", "LOGGED", "7f3a"))
 MARKER = "CONFIDENTIAL-QUESTION-MARKER"
 MODEL = "judge-model-2026-01-01"
 
