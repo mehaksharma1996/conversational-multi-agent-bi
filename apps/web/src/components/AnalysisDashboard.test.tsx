@@ -7,7 +7,12 @@ import { analysisFixture } from "../test/fixtures";
 import { captureFocusIntent } from "../workspace/focus";
 import { AnalysisDashboard } from "./AnalysisDashboard";
 
-vi.mock("./PlotlyChart", () => ({ default: () => <div data-testid="plotly-chart" /> }));
+vi.mock("./PlotlyChart", () => ({
+  default: ({ layout }: { layout: { title?: string } }) => {
+    if (layout.title === "Unavailable drawing") throw new Error("Drawing unavailable");
+    return <div data-testid="plotly-chart" />;
+  },
+}));
 
 describe("AnalysisDashboard", () => {
   it("shows the unique flagged total and labels the capped list as a shortlist", () => {
@@ -134,6 +139,34 @@ describe("AnalysisDashboard charts (UI-4, #152)", () => {
       "Count",
     ]);
     expect(within(table).getAllByRole("row")).toHaveLength(3);
+  });
+
+  it("announces a drawing failure and leaves the chart data reachable by keyboard", async () => {
+    const user = userEvent.setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failedChart = { ...chart(alternative), figure: { layout: { title: "Unavailable drawing" } } };
+    try {
+      render(
+        <AnalysisDashboard
+          analysis={{ ...analysisFixture, charts: [failedChart] }}
+          downloadBusy={false}
+          onDownloadReport={vi.fn()}
+        />,
+      );
+
+      const figure = screen.getByRole("figure", { name: "Distribution of amount" });
+      const status = await within(figure).findByRole("status");
+      expect(status).toHaveTextContent("The chart drawing could not be loaded. The summary and table give its values.");
+      expect(status.closest("[aria-hidden='true']")).toBeNull();
+      expect(figure).toHaveAccessibleDescription(alternative.summary);
+      const disclosure = within(figure).getByText("Show the data as a table");
+      await user.click(disclosure);
+      expect(disclosure.closest("details")).toHaveAttribute("open");
+      await user.tab();
+      expect(within(figure).getByRole("region", { name: "Distribution of amount data" })).toHaveFocus();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it("says when the table shows only part of the data", () => {

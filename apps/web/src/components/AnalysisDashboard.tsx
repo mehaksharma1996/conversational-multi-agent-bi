@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useRef } from "react";
 import type { Config, Data, Layout } from "plotly.js";
 
 import type { Analysis } from "../api/client";
+import { LoadBoundary } from "./LoadBoundary";
 
 type Chart = Analysis["charts"][number];
 type ChartAlternative = NonNullable<Chart["alternative"]>;
@@ -132,23 +133,31 @@ function ChartCard({ chart }: { chart: Chart }) {
       </figcaption>
       {/* The drawing repeats the summary and table below for sighted readers; assistive technology
           gets the text instead of Plotly's unlabelled SVG. */}
-      <div aria-hidden="true">
-        <Suspense fallback={<p className="chart-loading">Loading chart…</p>}>
-          <Plot
-            data={figure.data ?? []}
-            layout={{
-              ...figure.layout,
-              autosize: true,
-              paper_bgcolor: "transparent",
-              plot_bgcolor: "transparent",
-              font: { ...(figure.layout?.font ?? {}), color: chartTextColour() },
-            }}
-            config={{ ...figure.config, displaylogo: false, responsive: true, displayModeBar: false }}
-            useResizeHandler
-            style={{ height: "360px", width: "100%" }}
-          />
-        </Suspense>
-      </div>
+      <LoadBoundary
+        fallback={
+          <p role="status">
+            The chart drawing could not be loaded.{alternative ? " The summary and table give its values." : ""}
+          </p>
+        }
+      >
+        <div aria-hidden="true">
+          <Suspense fallback={<p className="chart-loading">Loading chart…</p>}>
+            <Plot
+              data={figure.data ?? []}
+              layout={{
+                ...figure.layout,
+                autosize: true,
+                paper_bgcolor: "transparent",
+                plot_bgcolor: "transparent",
+                font: { ...(figure.layout?.font ?? {}), color: chartTextColour() },
+              }}
+              config={{ ...figure.config, displaylogo: false, responsive: true, displayModeBar: false }}
+              useResizeHandler
+              style={{ height: "360px", width: "100%" }}
+            />
+          </Suspense>
+        </div>
+      </LoadBoundary>
       {alternative ? <AlternativeTable title={chart.title} alternative={alternative} /> : null}
     </figure>
   );
