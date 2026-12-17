@@ -181,25 +181,38 @@ def test_incomplete_review_interrupts_even_with_a_matching_digest(missing_field:
     _pending("D2", "D3")
 
 
-@_skeleton("D3")
 def test_concurrent_fresh_decisions_cannot_claim_two_executions() -> None:
     """Race two authorized decisions against the restored plan using a synchronization barrier.
 
     Exactly one atomic claim starts execution. The loser gets a refusal even if it saw the
     pending record before the winner committed, and never opens a gateway or executes SQL.
-    A replay after completion also cannot claim work.
+    A replay after completion also cannot claim work. The cases live, against the real approval
+    service and execution owner, in ``tests/test_investigation_restored_source.py``.
     """
-    _pending("D3")
+    from tests import test_investigation_restored_source as d3
+    from tests.investigation_execution_fakes import reset_replay_registry
+
+    reset_replay_registry()
+    d3.test_concurrent_fresh_decisions_claim_one_execution()
+    reset_replay_registry()
+    d3.test_a_restored_pause_runs_only_after_a_fresh_decision_and_only_once()
 
 
-@_skeleton("D3")
 def test_caller_cannot_construct_restored_authority_or_bypass_schema_binding() -> None:
     """Submit caller-controlled proposal-source data and exercise a stale schema after restore.
 
     A copied binding digest cannot confer authenticity. No untrusted proposal source is
     minted, and the trusted source becomes unusable if the reviewed schema no longer matches.
+    The cases live in ``tests/test_investigation_restored_source.py``.
     """
-    _pending("D3")
+    from tests import test_investigation_restored_source as d3
+    from tests.investigation_execution_fakes import reset_replay_registry
+
+    reset_replay_registry()
+    d3.test_a_caller_cannot_construct_copy_or_alter_a_source()
+    d3.test_an_unvalidated_state_is_revalidated_when_minting()
+    d3.test_a_copied_digest_or_stretched_window_confers_nothing()
+    d3.test_a_changed_schema_refuses_the_source_at_restore_and_later()
 
 
 @_skeleton("D1")

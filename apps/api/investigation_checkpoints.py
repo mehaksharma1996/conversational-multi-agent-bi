@@ -32,6 +32,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, Strict, Valida
 
 from packages.investigation import BudgetUsage, InvestigationProposal, InvestigationStatus
 from packages.investigation.approval import PendingPlanApproval
+from packages.investigation.contracts import FieldName
+from packages.investigation.planning import MAX_SCHEMA_FIELDS, LogicalType
 from packages.investigation.state import (
     Digest,
     Identifier,
@@ -94,6 +96,13 @@ class CheckpointBinding(_Strict):
     sequence: Sequence
 
 
+class CheckpointSchemaField(_Strict):
+    """One confirmed schema field the plan was proposed against: name and type, no description."""
+
+    name: FieldName
+    logical_type: LogicalType
+
+
 class CheckpointReview(_Strict):
     """Validated inputs that reconstruct the original approval review (D2).
 
@@ -105,6 +114,13 @@ class CheckpointReview(_Strict):
     missing_information: tuple[Annotated[str, Field(min_length=1, max_length=300)], ...]
     pending_approval: PendingPlanApproval
     planning_consent_recipients: tuple[Annotated[str, Field(min_length=1, max_length=64)], ...]
+    # D3: the reviewed schema binds the restored source; a changed workspace schema refuses it.
+    schema_fields: tuple[CheckpointSchemaField, ...] = Field(max_length=MAX_SCHEMA_FIELDS)
+
+    @property
+    def schema_pairs(self) -> tuple[tuple[str, str], ...]:
+        """The reviewed schema as ``InvestigationProposalRun.schema_fields`` reports it."""
+        return tuple((field.name, field.logical_type) for field in self.schema_fields)
 
 
 class _Envelope(_Strict):
@@ -248,6 +264,7 @@ def _check_consistency(envelope: _Envelope) -> InvestigationStateView:
         or plan_digest(proposal.plan) != binding.plan_digest
         or tuple(proposal.missing_information) != review.missing_information
         or record.cost_estimate != proposal.cost_estimate
+        or len({name.casefold() for name, _ in review.schema_pairs}) != len(review.schema_fields)
     ):
         raise CheckpointError("review_mismatch")
     return state

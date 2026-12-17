@@ -21,6 +21,7 @@ from apps.api.investigation_checkpoints import (
     CheckpointBinding,
     CheckpointError,
     CheckpointReview,
+    CheckpointSchemaField,
     InvestigationCheckpointStore,
     checkpoint_digest,
     decode_checkpoint,
@@ -97,6 +98,9 @@ def _paused() -> dict[str, Any]:
         missing_information=tuple(result.proposal.missing_information),
         pending_approval=pending,
         planning_consent_recipients=tuple(RECIPIENTS),
+        schema_fields=tuple(
+            CheckpointSchemaField(name=name, logical_type=kind) for name, kind in run.schema_fields
+        ),
     )
     return {
         "binding": binding,
@@ -273,12 +277,19 @@ def test_the_envelope_is_canonical_json_with_a_fixed_shape(paused: dict[str, Any
         "pending_approval",
         "planning_consent_recipients",
         "proposal",
+        "schema_fields",
     ]
 
 
 @pytest.mark.parametrize(
     "missing_field",
-    ["missing_information", "pending_approval", "planning_consent_recipients", "proposal"],
+    [
+        "missing_information",
+        "pending_approval",
+        "planning_consent_recipients",
+        "proposal",
+        "schema_fields",
+    ],
 )
 def test_an_omitted_review_input_is_incomplete_even_with_a_matching_digest(
     paused: dict[str, Any], missing_field: str

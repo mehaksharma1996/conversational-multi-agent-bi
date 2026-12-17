@@ -383,8 +383,10 @@ Method and limits: [evaluation methodology](governance/evaluation.md#scripted-in
   them ([#149](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/149)). The
   first INV-12 slice ([#275](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/275))
   adds the default-off `INVESTIGATION_DURABLE_CHECKPOINTS` setting, which refuses to start without
-  `APP_ENCRYPTION_KEY`, and a keyed-only checkpoint store with a strict JSON envelope. Nothing writes
-  or restores a checkpoint yet, so turning the setting on changes no restart behaviour.
+  `APP_ENCRYPTION_KEY`, and a keyed-only checkpoint store with a strict JSON envelope. The approval
+  service and execution owner can also take a restored plan pause as a frozen, minted proposal source
+  that keeps its original deadline and needs a fresh decision. Nothing writes or restores a checkpoint
+  at startup yet, so turning the setting on changes no restart behaviour.
 - **Sequential only.** Parallel specialists are not implemented
   ([#150](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/150)).
 - **A budget consequence remains open.** Independent checks spend SQL executions and no limit was raised,
