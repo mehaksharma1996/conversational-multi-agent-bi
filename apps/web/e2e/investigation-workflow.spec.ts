@@ -678,9 +678,14 @@ const completed = (overrides: Record<string, unknown> = {}) =>
 
 const evidenceBody = () => ({ ...evidenceFixture(), investigation_id: INVESTIGATION });
 
-async function openReport(page: Page, api: Api, viewport?: { width: number; height: number }) {
+async function openReport(
+  page: Page,
+  api: Api,
+  viewport?: { width: number; height: number },
+  evidence = evidenceBody(),
+) {
   api.server = completed();
-  api.evidence = (route) => route.fulfill({ status: 200, json: evidenceBody() });
+  api.evidence = (route) => route.fulfill({ status: 200, json: evidence });
   await openProposal(page, viewport);
   await expect(page.getByRole("heading", { name: "Verified report" })).toBeVisible();
 }
@@ -688,7 +693,11 @@ async function openReport(page: Page, api: Api, viewport?: { width: number; heig
 for (const [name, viewport] of VIEWPORTS) {
   test(`${name}: the report and inspector are complete, inert, keyboard-navigable, and pass axe`, async ({ page }) => {
     const api = await routeApi(page);
-    await openReport(page, api, viewport);
+    const fixture = evidenceBody();
+    const evidence = fixture.evidence.map((item) =>
+      item.kind === "query" ? { ...item, columns: item.columns.map((column) => column.repeat(7)) } : item,
+    );
+    await openReport(page, api, viewport, { ...fixture, evidence });
 
     await expect(panel(page)).toContainText("verified, association only");
     await expect(page.locator(".report-claim", { hasText: "A claim citing evidence" })).toContainText("Unsupported: evidence unavailable");
@@ -711,13 +720,22 @@ for (const [name, viewport] of VIEWPORTS) {
     const card = page.locator(`[id="investigation-evidence-${QUERY_ID}"]`);
     await expect(card).toBeFocused();
     await expect(card).toBeInViewport();
-    await expect(card.locator("pre")).toContainText("SELECT quarter_start");
+    const sql = card.getByRole("region", { name: "Executed SQL for task h1_rate, attempt 1" });
+    await page.keyboard.press("Tab");
+    await expect(sql).toBeFocused();
+    await expect(sql).toContainText("SELECT quarter_start");
+    const rows = card.getByRole("group", { name: /Rows returned by task h1_rate/ });
+    await page.keyboard.press("Tab");
+    await expect(rows).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(async () => Number(await rows.evaluate("element => element.scrollLeft"))).toBeGreaterThan(0);
+    await page.keyboard.press("Tab");
+    await expect(card.getByRole("button", { name: "Measurement f1" })).toBeFocused();
     await card.getByRole("button", { name: "Findings claim 1" }).focus();
     await page.keyboard.press("Enter");
     await expect(claim).toBeFocused();
 
-    // The scrollable regions are reachable by keyboard, and the page itself does not overflow.
-    await expect(card.getByRole("group", { name: /Rows returned by task h1_rate/ })).toHaveAttribute("tabindex", "0");
+    // The preview scrolls inside its card, and the page itself does not overflow.
     await expectNoHorizontalOverflow(page);
     await expectNoAxeViolations(page);
   });

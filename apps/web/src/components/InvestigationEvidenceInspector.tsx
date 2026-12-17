@@ -116,7 +116,13 @@ function QuerySql({ item }: { item: Item<"query"> }) {
     return (
       <div>
         <strong>Executed SQL</strong>
-        <pre tabIndex={0} aria-label={`Executed SQL for task ${item.task_id}`}>{item.sql}</pre>
+        <pre
+          tabIndex={0}
+          role="region"
+          aria-label={`Executed SQL for task ${item.task_id}, attempt ${item.attempt}`}
+        >
+          {item.sql}
+        </pre>
         <p className="field-hint">
           {item.independently_confirmed
             ? "A server-built query from the approved test confirmed these rows against the source table. That does not show the source data is accurate."
