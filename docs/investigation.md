@@ -178,7 +178,7 @@ flowchart TB
   analyst --> sql_gateway --> check
   researcher --> doc_gateway
   sql_gateway & check --> table[("SQLite table, read-only")]
-  doc_gateway --> vectors[("ChromaDB index")]
+  doc_gateway --> vectors[("SQLite document index")]
 
   check --> verdicts["Verdicts<br/>counts must agree"]
   verdicts --> composer["Report composer"] --> verifier["Report verifier"]
@@ -247,7 +247,7 @@ browser calls). The scripted narrative is empty, so the verifier rejects it and 
 report is what you see.
 
 **Real:** the FastAPI routes, routing gate, plan validation, approval service, gateways, read-only SQL
-guards, SQLite execution, independent check, verdicts, Critic checks, report verifier, ChromaDB, and
+guards, SQLite execution, independent check, verdicts, Critic checks, report verifier, the document index, and
 durable storage. The demo reuses the [adapters the browser journeys mount](../tests/e2e/investigation_app.py)
 and adds no second pipeline.
 

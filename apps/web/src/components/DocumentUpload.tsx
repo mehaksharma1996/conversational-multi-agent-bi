@@ -1,6 +1,7 @@
 import { useId, useRef } from "react";
 
 import type { DocumentCollection } from "../api/client";
+import { LEGACY_INDEX_MESSAGE, UNAVAILABLE_INDEX_MESSAGE } from "./documentIndexStatus";
 import { StatusBanner } from "./StatusBanner";
 
 interface DocumentUploadProps {
@@ -137,7 +138,38 @@ export function DocumentUpload({
             <h2 id="sources-heading">Indexed documents</h2>
           </div>
         </div>
-        {collection ? (
+        {collection && collection.status !== "ready" ? (
+          <>
+            <StatusBanner kind="info">
+              <p>
+                {collection.status === "requires_reupload"
+                  ? LEGACY_INDEX_MESSAGE
+                  : UNAVAILABLE_INDEX_MESSAGE}
+              </p>
+              <p>
+                {collection.status === "requires_reupload"
+                  ? "Choose the PDFs above and upload them again."
+                  : "Remove the indexed documents, then upload the PDFs again."}{" "}
+                This workspace, its data and its conversation history are kept. Document
+                questions are refused until the new upload finishes; this section then shows the
+                newly indexed documents.
+              </p>
+            </StatusBanner>
+            <ul className="source-list" aria-label="Documents to upload again">
+              {collection.filenames.map((filename, index) => (
+                <li key={`${index}-${filename}`}>{filename}</li>
+              ))}
+            </ul>
+            <button
+              className="button button--danger-quiet"
+              type="button"
+              disabled={locked}
+              onClick={() => void onRemove()}
+            >
+              Remove indexed documents
+            </button>
+          </>
+        ) : collection ? (
           <>
             <StatusBanner kind="success">
               Indexed {collection.document_count} document(s), {collection.page_count} page(s), and{" "}

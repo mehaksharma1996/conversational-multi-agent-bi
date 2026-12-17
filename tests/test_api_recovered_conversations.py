@@ -203,22 +203,35 @@ def test_content_is_encrypted_at_rest_when_a_key_is_configured_and_recovers_with
         assert client.get(f"/api/v1/workspaces/{ctx.workspace_id}").status_code == 200
 
 
-def test_a_missing_or_partial_document_index_is_dropped_with_what_depends_on_it() -> None:
+def test_a_missing_document_index_is_kept_unavailable_with_what_depends_on_it() -> None:
+    # SEC-2 S4 (contract sections 6 and 11) replaces the silent drop: the collection row and the
+    # conversation that depends on it are kept, the collection is reported as unavailable, and
+    # document questions are refused until the documents are removed and uploaded again.
     deployment = Deployment("conv_index", sqlite_encryption_key=None)
     with TestClient(deployment.app()) as client:
         ctx = Context(client)
         _ask(client, ctx.conversation_id, HYBRID)
-    for index_dir in (deployment.root / "api").glob("*/ws_*/vectorstore"):
+    removed = list((deployment.root / "api").glob("*/ws_*/docindex"))
+    assert removed, "the sqlite default writes docindex/"
+    for index_dir in removed:
         shutil.rmtree(index_dir)
 
     with TestClient(deployment.app()) as client:
-        assert client.get(f"/api/v1/document-collections/{ctx.documents_id}").status_code == 404
-        assert client.get(f"/api/v1/conversations/{ctx.conversation_id}").status_code == 404
+        collection = client.get(f"/api/v1/document-collections/{ctx.documents_id}")
+        assert collection.status_code == 200 and collection.json()["status"] == "unavailable"
+        assert client.get(f"/api/v1/conversations/{ctx.conversation_id}").status_code == 200
+        assert len(_messages(client, ctx.conversation_id)) == 1
+        refused = client.post(
+            f"/api/v1/conversations/{ctx.conversation_id}/messages", json={"question": RAG}
+        )
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "document_index_unavailable"
         assert client.get(f"/api/v1/datasets/{ctx.dataset_id}").status_code == 200
         assert client.get(f"/api/v1/workspaces/{ctx.workspace_id}").status_code == 200
 
+    assert all(not index_dir.exists() for index_dir in removed), "a missing index is not recreated"
     with closing(sqlite3.connect(deployment.metadata_db)) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM document_collections").fetchone() == (0,)
+        assert connection.execute("SELECT COUNT(*) FROM document_collections").fetchone() == (1,)
 
 
 def test_deleting_a_workspace_after_a_restart_removes_its_content_database() -> None:

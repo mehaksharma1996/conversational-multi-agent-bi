@@ -34,6 +34,7 @@ from apps.api.repository import LocalResourceRepository, WorkspaceRecord
 from apps.api.routes import router
 from apps.api.sessions import InMemorySessionStore
 from config.settings import Settings, get_settings
+from config.tracing_guard import enforce_local_only_tracing
 from packages.analytics import TabularApplicationService
 from packages.connectors import AuditSink
 from packages.governance import JsonlAuditSink, record_configuration
@@ -52,7 +53,9 @@ from packages.observability.metrics import Labels
 from packages.retrieval import DocumentApplicationService
 from src.documents.embedding import SentenceTransformerEmbedder, TextEmbedder
 from src.documents.embedding_cache import EmbeddingVectorCache
+from src.documents.index_selection import index_cache_metric_samples
 from src.documents.reranker import Reranker, SentenceTransformerReranker
+from src.documents.sqlite_index import configure_vector_cache
 from src.llm.base import LLMClient
 from src.llm.factory import build_llm_client
 from src.orchestration.investigation_telemetry import report_investigation_ended
@@ -75,10 +78,15 @@ def create_app(
     reranker: Reranker | None = None,
     investigation_adapters: InvestigationAdapters | None = None,
 ) -> FastAPI:
+    enforce_local_only_tracing()
     active_settings = settings or get_settings()
     active_settings.validate_identity_configuration()
+    active_settings.validate_encryption_configuration()
     active_settings.validate_document_index_configuration()
     active_settings.validate_investigation_model_configuration()
+    if active_settings.document_index_backend == "sqlite":
+        # The process-wide ceiling is fixed at start (contract section 5.1, item 4).
+        configure_vector_cache(active_settings.document_index_cache_max_mb)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -169,6 +177,8 @@ def create_app(
         _register_runtime_gauges(
             metrics_registry, application.state.job_executor, active_settings.app_data_dir
         )
+        if active_settings.document_index_backend == "sqlite":
+            _register_document_index_gauges(metrics_registry)
     # INV-11: investigation records (content-free metadata, encrypted workspace content).
     application.state.investigation_records = InvestigationRecordStore(
         storage_root=application.state.repository.storage_root,
@@ -370,6 +380,45 @@ def _register_runtime_gauges(
     )
 
 
+_DOCUMENT_INDEX_GAUGES: tuple[tuple[str, str, str], ...] = (
+    (
+        "bi_document_index_cache_operations",
+        "Vector cache operations since process start, by operation (all tenants).",
+        "operations",
+    ),
+    (
+        "bi_document_index_cache_invalidations",
+        "Vector cache invalidations since process start, by closed reason (all tenants).",
+        "invalidations",
+    ),
+    (
+        "bi_document_index_cache_bytes",
+        "Vector cache bytes in use and the process-wide ceiling, by state.",
+        "bytes",
+    ),
+    ("bi_document_index_cache_entries", "Vector cache resident entries.", "entries"),
+    (
+        "bi_document_index_cache_last_load_ms",
+        "Duration of the most recent vector cache load in milliseconds.",
+        "last_load_ms",
+    ),
+)
+
+
+def _register_document_index_gauges(registry: MetricsRegistry) -> None:
+    """Process-wide vector cache state as service-level metrics (SEC-2 S2; fixed labels only).
+
+    These values aggregate every tenant's activity, so they are read at scrape time instead of
+    being copied onto a tenant's request span. The process cache is looked up on every scrape.
+    """
+
+    def sample(family: str) -> Callable[[], dict[Labels, float]]:
+        return lambda: index_cache_metric_samples()[family]
+
+    for name, help_text, family in _DOCUMENT_INDEX_GAUGES:
+        registry.register_gauge(name, help_text, sample(family))
+
+
 def _build_reranker(settings: Settings) -> Reranker | None:
     """Off unless a model is configured; construction validates pinning but loads nothing."""
     if settings.retrieval_reranker_model is None:
@@ -473,6 +522,8 @@ def _start(app: FastAPI) -> None:
         gemini_configured=settings.hosted_model_configured,
         local_only_mode=settings.local_only_mode,
         sqlite_encrypted=settings.sqlite_encryption_key is not None,
+        document_index_backend=settings.document_index_backend,
+        document_index_encrypted=settings.document_index_encrypted,
         sweep_enabled=settings.sweep_orphaned_workspaces,
         orphans_swept=swept_count,
         orphan_sweep_failures=failures,

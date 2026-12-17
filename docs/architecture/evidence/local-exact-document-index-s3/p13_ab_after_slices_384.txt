@@ -1,0 +1,12 @@
+r1 sqlite base {"P13_p95": 21.432, "n": 1805, "replaced_p95": 637.387, "errors": 0, "mixed": 0}
+r1 sqlite new {"P13_p95": 50.718, "n": 1524, "replaced_p95": 623.874, "errors": 0, "mixed": 0}
+r1 sqlite-keyed base {"P13_p95": 97.084, "n": 665, "replaced_p95": 1415.736, "errors": 0, "mixed": 0}
+r1 sqlite-keyed new {"P13_p95": 74.25, "n": 618, "replaced_p95": 1389.143, "errors": 0, "mixed": 0}
+r2 sqlite base {"P13_p95": 20.441, "n": 1840, "replaced_p95": 658.828, "errors": 0, "mixed": 0}
+r2 sqlite new {"P13_p95": 52.265, "n": 1542, "replaced_p95": 623.986, "errors": 0, "mixed": 0}
+r2 sqlite-keyed base {"P13_p95": 94.721, "n": 652, "replaced_p95": 1431.191, "errors": 0, "mixed": 0}
+r2 sqlite-keyed new {"P13_p95": 102.809, "n": 683, "replaced_p95": 1366.657, "errors": 0, "mixed": 0}
+r3 sqlite base {"P13_p95": 25.496, "n": 1828, "replaced_p95": 663.514, "errors": 0, "mixed": 0}
+r3 sqlite new {"P13_p95": 53.754, "n": 1550, "replaced_p95": 617.788, "errors": 0, "mixed": 0}
+r3 sqlite-keyed base {"P13_p95": 103.503, "n": 619, "replaced_p95": 1418.135, "errors": 0, "mixed": 0}
+r3 sqlite-keyed new {"P13_p95": 57.217, "n": 689, "replaced_p95": 1371.593, "errors": 0, "mixed": 0}

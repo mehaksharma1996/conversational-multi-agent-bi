@@ -18,6 +18,7 @@ from packages.evaluation.gates import evaluate_gates
 from packages.evaluation.runner import run_suite
 from packages.observability.telemetry import ALLOWED_ATTRIBUTES
 from src.documents.chunker import chunk_document_pages
+from src.documents.index_types import RetrievedChunk, page_span
 from src.documents.lexical import BM25Index, query_terms, tokenize
 from src.documents.retriever import (
     RRF_K,
@@ -26,7 +27,8 @@ from src.documents.retriever import (
     RetrievalResult,
     _fuse,
 )
-from src.documents.vector_store import ChromaDocumentStore, RetrievedChunk, page_span
+from src.documents.sqlite_index import SqliteDocumentStore
+from tests.document_index_support import sqlite_test_store
 from tests.test_api_governance import _build, _run_journey
 from tests.test_utils import isolated_directory_path
 
@@ -54,7 +56,7 @@ NEEDLE = (
 CODE_QUESTION = "What does exception code ZX-9141 mean for the review threshold?"
 
 
-def _store(name: str, pages: list[str], filename: str = "handbook.pdf") -> ChromaDocumentStore:
+def _store(name: str, pages: list[str], filename: str = "handbook.pdf") -> SqliteDocumentStore:
     chunks = chunk_document_pages(
         [_Page(i, text) for i, text in enumerate(pages, start=1)],
         filename,
@@ -62,13 +64,16 @@ def _store(name: str, pages: list[str], filename: str = "handbook.pdf") -> Chrom
         overlap=40,
         document_id=name,
     )
-    store = ChromaDocumentStore(isolated_directory_path(f"hybrid_{name}") / "v", HashingEmbedder())
+    embedder = HashingEmbedder()
+    store = sqlite_test_store(
+        isolated_directory_path(f"hybrid_{name}") / "v", embedder, model=embedder.name
+    )
     store.replace_chunks(chunks)
     return store
 
 
 @pytest.fixture
-def handbook() -> Iterator[ChromaDocumentStore]:
+def handbook() -> Iterator[SqliteDocumentStore]:
     store = _store("handbook", [*DISTRACTORS[:8], NEEDLE, *DISTRACTORS[8:]])
     yield store
     store.close()
@@ -170,7 +175,7 @@ def test_reciprocal_rank_fusion_promotes_agreement_and_keeps_dense_copy() -> Non
 
 
 def test_lexical_stage_recovers_evidence_the_dense_stage_misses(
-    handbook: ChromaDocumentStore,
+    handbook: SqliteDocumentStore,
 ) -> None:
     dense = DocumentRetriever(handbook, max_distance=0.9, hybrid=False).retrieve(CODE_QUESTION)
     hybrid = DocumentRetriever(handbook, max_distance=0.9).retrieve(CODE_QUESTION)
@@ -182,7 +187,7 @@ def test_lexical_stage_recovers_evidence_the_dense_stage_misses(
 
 
 def test_ranking_is_unchanged_when_the_lexical_stage_finds_nothing(
-    handbook: ChromaDocumentStore,
+    handbook: SqliteDocumentStore,
 ) -> None:
     question = "What is the exception review threshold?"
 
@@ -193,7 +198,7 @@ def test_ranking_is_unchanged_when_the_lexical_stage_finds_nothing(
     assert hybrid.lexical_only_accepted == 0
 
 
-def test_off_topic_questions_are_still_refused(handbook: ChromaDocumentStore) -> None:
+def test_off_topic_questions_are_still_refused(handbook: SqliteDocumentStore) -> None:
     result = DocumentRetriever(handbook, max_distance=0.9).retrieve(
         "What is the weather in Paris today?"
     )
@@ -202,7 +207,7 @@ def test_off_topic_questions_are_still_refused(handbook: ChromaDocumentStore) ->
 
 
 def test_distance_rejected_dense_candidates_do_not_become_lexical_matches_without_the_gate(
-    handbook: ChromaDocumentStore,
+    handbook: SqliteDocumentStore,
 ) -> None:
     strict = DocumentRetriever(handbook, max_distance=0.01).retrieve("What is the review policy?")
 
@@ -228,8 +233,8 @@ def test_metadata_filters_restrict_dense_and_lexical_results() -> None:
 
 
 def test_filters_push_down_only_the_filename_and_match_page_spans_in_python() -> None:
-    assert RetrievalFilter().chroma_where() is None
-    assert RetrievalFilter(filename="a.pdf", page_min=2).chroma_where() == {"filename": "a.pdf"}
+    assert RetrievalFilter().index_where() is None
+    assert RetrievalFilter(filename="a.pdf", page_min=2).index_where() == {"filename": "a.pdf"}
     window = RetrievalFilter(page_min=5, page_max=7)
     spans = {"4": False, "5": True, "6-7": True, "7-9": True, "8-9": False, "2-4": False}
     for value, expected in spans.items():

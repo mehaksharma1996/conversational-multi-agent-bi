@@ -1059,6 +1059,12 @@ export default function App() {
             ? "Your decision may not have reached the server, or may still be running. The request is still pending; check again before deciding."
             : "Your decision may not have reached the server, and its current state could not be read. Check again before deciding.",
         );
+      } else if (
+        failure.code === "legacy_index_requires_reupload" ||
+        failure.code === "document_index_unavailable"
+      ) {
+        // The server refused before running anything: the request is still pending (SEC-2 S4).
+        explain(`Nothing was executed and the SQL request is still pending. ${failure.message}`);
       } else if (failure.code === "sql_approval_not_pending" || failure.status === 409) {
         explain("This SQL request was already decided or cancelled, so your decision was not applied. Its current state is shown.");
       } else if (failure.status === 422) {
@@ -1213,9 +1219,15 @@ export default function App() {
       ? dataset.filename
       : "Schema review"
     : "Not added";
-  const documentLabel = documents
-    ? `${documents.document_count} indexed`
-    : "Not added";
+  // Only a ready collection counts as indexed; any other status, known or not, is never shown
+  // as searchable (SEC-2 S4).
+  const documentLabel = !documents
+    ? "Not added"
+    : documents.status === "ready"
+      ? `${documents.document_count} indexed`
+      : documents.status === "requires_reupload"
+        ? "Upload again"
+        : "Unavailable";
   const analysisLabel = analysis ? "Complete" : dataset?.status === "ready" ? "Available" : "Not available";
   const conversationCounts = countConversation(messages);
   const currentDataOperation =
@@ -1375,7 +1387,9 @@ export default function App() {
             loading={isActive("upload") || isActive("dataset") || isActive("documents")}
             dataLoaded={dataset?.filename === DEMO_DATA_FILENAME}
             dataConfirmed={dataset?.filename === DEMO_DATA_FILENAME && dataset.status === "ready"}
-            policyLoaded={documents?.filenames.includes(DEMO_POLICY_FILENAME) ?? false}
+            policyLoaded={
+              documents?.status === "ready" && documents.filenames.includes(DEMO_POLICY_FILENAME)
+            }
             analysisRun={analysis !== null}
             consentNeeded={
               consentState ? !consentState.questions_enabled : workspace !== null && workspace.consent_required

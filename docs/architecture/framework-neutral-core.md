@@ -39,8 +39,8 @@ src ingestion / profiling / analytics / charts / reporting
 `packages/connectors/` exposes provider-neutral protocols for tabular
 persistence, document indexes, trusted identity, clocks, and privacy-safe audit
 events. It also exposes the existing LLM, embedding, and retrieval protocols as
-the canonical provider ports during the incremental migration. Current SQLite,
-ChromaDB, Gemini, SentenceTransformers, and retrieval classes satisfy these
+the canonical provider ports during the incremental migration. Current SQLite
+(tables and document index), Gemini, SentenceTransformers, and retrieval classes satisfy these
 interfaces structurally; no provider has been replaced.
 
 ## Enforced rules

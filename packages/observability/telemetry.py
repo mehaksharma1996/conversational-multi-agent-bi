@@ -129,6 +129,15 @@ ALLOWED_ATTRIBUTES: dict[str, str] = {
     "cache_hits": "int",
     "cache_misses": "int",
     "cache_entries": "int",
+    # SEC-2 S2 (ADR 0027, contract section 5.1 item 13): per-request document index state. Never
+    # a path, scope, tenant or workspace id, filename, chunk id, text, vector value, digest,
+    # index_id or key. The process-wide vector cache counters aggregate every tenant's activity,
+    # so they are service-level metrics (``bi_document_index_cache_*``), not event attributes.
+    "document_index_backend": "token",
+    "document_index_encrypted": "bool",
+    "document_index_failure": "token",
+    "retrieval_generation_retries": "int",
+    "retrieval_generation_conflict": "bool",
     "job_operation": "token",
     "job_status": "token",
     "job_attempt": "int",

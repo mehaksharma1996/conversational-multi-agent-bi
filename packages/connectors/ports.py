@@ -9,7 +9,7 @@ from typing import Protocol
 import pandas as pd
 
 from src.documents.chunker import DocumentChunk
-from src.documents.vector_store import RetrievedChunk
+from src.documents.index_types import RetrievedChunk
 from src.storage.sqlite_store import StoredTable
 
 
