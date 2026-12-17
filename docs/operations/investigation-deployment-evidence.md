@@ -53,3 +53,23 @@ against the host budget, including native allocations outside the vector cache.
 - **HIRE-4 (#207).** Reconcile the hygiene inventory without deleting anything. After HIRE-1
   through HIRE-3, verify walkthrough links against main and describe limits and next steps for
   provider metering, SQL approval and evaluation evidence. Track cleanup approvals per item.
+
+## Confidential release evidence
+
+Use `confidential_release_blockers` from [the validator](../../scripts/deployment_evidence.py).
+It composes the persistence review with these additional fields. Keep source references privately
+with the reviewer and use the same commit and image digest throughout.
+
+| Field | Record only after verifying |
+| --- | --- |
+| `backup_consistency` | `quiesced` if the backup procedure enforces a stopped or idle writer throughout capture, or `consistent_snapshot` if the source stores share a verified consistency boundary. Rehearse restore into a disposable workspace and check isolation, retention and integrity separately. |
+| `legacy_plaintext` | `absent`, `removed` or `migrated_and_plaintext_removed` after inventorying the original files, sidecars, export paths and retained backup copies. |
+| `model_execution` | `disabled` after proving the profile cannot call a provider, or `bounded_verified` only after the reviewed exact-provider contract and budgets are exercised. Disabled mode provides no real-model readiness evidence. |
+| `mcp_journal` | `mcp_disabled` when the profile has no MCP surface, or `restrictions_verified` after exercising the applicable read-only journal policy. |
+| `oidc_authorization_verified` | Successful live IdP sign-in and denied cross-tenant or insufficient-role operations in the intended configuration. |
+| `scripted_containers_smoke_passed` | A recorded scripted investigation in the containers CI overlay, with the normal image verified free of scripted providers. |
+
+In the locked Python environment, run
+`python -m scripts.run_pytest --target tests/test_deployment_evidence.py` for synthetic controls.
+Use the fixed blocker codes to request missing evidence. A passing record does not establish
+deployment authorization. Owner review, exact-build evidence and protected green main remain required.
