@@ -508,7 +508,7 @@ class LocalResourceRepository:
             if self._store is not None:
                 self._store.close()
 
-    def recover(self) -> RecoveryReport:
+    def recover(self, *, quarantine_corrupt_metadata: bool = True) -> RecoveryReport:
         """Open the metadata store and rebuild process state from it (a no-op when disabled).
 
         Reconciliation is conservative: an unreadable database is quarantined, never deleted;
@@ -525,6 +525,8 @@ class LocalResourceRepository:
             try:
                 opened = store.open()
             except MetadataCorruptError:
+                if not quarantine_corrupt_metadata:
+                    raise
                 store.quarantine(_now().strftime("%Y%m%dT%H%M%SZ"))
                 opened = store.open()
                 quarantined = True

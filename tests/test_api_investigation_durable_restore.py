@@ -120,9 +120,9 @@ def _consent_exact_provider(client: TestClient, workspace_id: str) -> None:
         )
 
 
-def _paused(client: TestClient) -> tuple[str, str, dict[str, Any]]:
+def _paused(client: TestClient, *, key: str = "k1") -> tuple[str, str, dict[str, Any]]:
     workspace_id, conversation_id, message_id = _proposal(client)
-    investigation_id = _create(client, conversation_id, message_id).json()["id"]
+    investigation_id = _create(client, conversation_id, message_id, key=key).json()["id"]
     body = _until(client, investigation_id, _status("awaiting_plan_approval", "failed"))
     assert body["status"] == "awaiting_plan_approval", body
     return workspace_id, investigation_id, body

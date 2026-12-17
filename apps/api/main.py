@@ -33,6 +33,12 @@ from apps.api.rehydration import ApiRehydrator
 from apps.api.repository import LocalResourceRepository, WorkspaceRecord
 from apps.api.routes import router
 from apps.api.sessions import InMemorySessionStore
+from apps.api.workspace_restore import (
+    clear_pending_restore,
+    installing_marker,
+    marker_exists,
+    pending_marker,
+)
 from config.settings import Settings, get_settings
 from config.tracing_guard import enforce_local_only_tracing
 from packages.analytics import TabularApplicationService
@@ -91,7 +97,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        _start(app)
+        try:
+            _start(app)
+        except BaseException:
+            app.state.repository.close()
+            raise
         try:
             yield
         finally:
@@ -498,8 +508,18 @@ def _start(app: FastAPI) -> None:
     observability: ApiObservability = app.state.observability
     audit_ready = getattr(observability.audit_sink, "ready", None)
     not_writable = "Workspace or audit storage is not writable; refusing to start."
+    root = repository.storage_root
     try:
-        recovery = repository.recover()
+        if marker_exists(installing_marker(root)):
+            raise RuntimeError("Workspace restore installation is incomplete; refusing to start.")
+        restore_pending = marker_exists(pending_marker(root))
+        if restore_pending:
+            metadata = repository.metadata_store
+            if metadata is None or not metadata.path.is_file():
+                raise RuntimeError("Restored workspace metadata is unavailable; refusing to start.")
+            recovery = repository.recover(quarantine_corrupt_metadata=False)
+        else:
+            recovery = repository.recover()
     except MetadataError as exc:
         # A newer or altered schema, or a database that cannot be opened even after quarantine.
         raise RuntimeError(f"Workspace metadata cannot be used; refusing to start. {exc}") from exc
@@ -509,8 +529,18 @@ def _start(app: FastAPI) -> None:
         raise RuntimeError(not_writable)
     # After workspace recovery and expiry (above), so a restore sees each workspace's final state.
     reconciled, restored = _reconcile_investigations(
-        app.state.investigation_records, observability, app.state.investigations
+        app.state.investigation_records,
+        observability,
+        app.state.investigations,
+        restore_pending=restore_pending,
     )
+    if restore_pending:
+        try:
+            clear_pending_restore(root)
+        except OSError as exc:
+            raise RuntimeError(
+                "Workspace restore marker cannot be cleared; refusing to start."
+            ) from exc
     swept_count = 0
     failures = 0
     # If the metadata database was quarantined, every workspace directory looks orphaned. Keep them
@@ -573,6 +603,8 @@ def _reconcile_investigations(
     records: InvestigationRecordStore,
     observability: ApiObservability,
     runtime: InvestigationRuntime,
+    *,
+    restore_pending: bool,
 ) -> tuple[int, int]:
     """INV-11 E8 and INV-12: settle every investigation that was live before this start.
 
@@ -584,7 +616,11 @@ def _reconcile_investigations(
     """
     try:
         records.load()
-        settled = records.reconcile(restore=runtime.restore_pause)
+        if restore_pending:
+            # An archived metadata/content pair carries no live approval authority.
+            settled = records.reconcile(restore=lambda _record: "backup_restored")
+        else:
+            settled = records.reconcile(restore=runtime.restore_pause)
     except MetadataError as exc:
         raise RuntimeError(
             f"Investigation records cannot be used; refusing to start. {exc}"

@@ -375,6 +375,8 @@ class MetadataStore:
             connection = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
             try:
                 connection.execute("PRAGMA journal_mode=WAL")
+                # Startup may remove a restore marker after an investigation retirement commits.
+                connection.execute("PRAGMA synchronous=FULL")
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("PRAGMA busy_timeout=5000")
                 problems = [row[0] for row in connection.execute("PRAGMA quick_check")]

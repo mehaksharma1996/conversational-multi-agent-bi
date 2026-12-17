@@ -325,13 +325,12 @@ def test_retired_checkpoints_remain_inaccessible_when_cleanup_cannot_run(
     api.test_retired_checkpoints_remain_inaccessible_when_cleanup_cannot_run(monkeypatch)
 
 
-@_skeleton("D5")
 @pytest.mark.parametrize("source_exit", ["decided", "cancelled"])
 @pytest.mark.parametrize(
     "interrupt_at", ["before_invalidation_commit", "after_invalidation_before_marker_clear"]
 )
 def test_a_restored_backup_never_revives_a_retired_pause(
-    source_exit: str, interrupt_at: str
+    source_exit: str, interrupt_at: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Restore an archive containing a once-pending approval and a valid terminal report.
 
@@ -339,7 +338,104 @@ def test_a_restored_backup_never_revives_a_retired_pause(
     stale pause. The marker survives and the next startup completes durable invalidation
     before clearing it. Verify a further restart remains safe and the terminal report survives.
     """
-    _pending("D5")
+    from apps.api import main
+    from apps.api.metadata_store import MetadataStore, StoredInvestigation
+    from apps.api.workspace_restore import marker_exists, pending_marker
+    from scripts.workspace_backup import METADATA_RELATIVE, restore_backup
+    from tests import test_api_investigation_durable_restore as api
+
+    deployment = api.Deployment("inv12_backup_restore")
+    root = deployment.root / "api"
+    archive = tmp_path / "paused.tar.gz"
+    with TestClient(deployment.app()) as client:
+        _, terminal_id, terminal_proposal = api._paused(client)
+        assert api._approve(client, terminal_proposal).is_success
+        api._until(client, terminal_id, api._status("awaiting_sql_approval"))
+        assert api._approve_wave(client, terminal_id).is_success
+        terminal = api._until(client, terminal_id, api._status("completed"))
+        assert terminal["report"] is not None
+        workspace, stale_id, stale_proposal = api._paused(client, key="backup-pause")
+        store, record = api._store(client, stale_id)
+        assert record.checkpoint_sequence is not None
+        assert store.load(stale_id, record.checkpoint_sequence)
+    create_backup(root, archive)
+    with TestClient(deployment.app()) as client:
+        if source_exit == "decided":
+            assert api._approve(client, stale_proposal, decision="reject").is_success
+            status = "plan_rejected"
+        else:
+            assert client.post(f"/api/v1/investigations/{stale_id}/cancel").is_success
+            status = "cancelled"
+        assert client.get(f"/api/v1/investigations/{stale_id}").json()["status"] == status
+    assert restore_backup(archive, root, replace=True).ok
+    marker = pending_marker(root)
+    assert marker_exists(marker)
+
+    def persisted() -> tuple[object, ...]:
+        with closing(sqlite3.connect(root / METADATA_RELATIVE)) as connection:
+            row = connection.execute(
+                "SELECT status, checkpoint_sequence, checkpoint_digest FROM investigations "
+                "WHERE id = ?",
+                (stale_id,),
+            ).fetchone()
+        assert row is not None
+        return tuple(row)
+
+    assert persisted() == (
+        "awaiting_plan_approval",
+        record.checkpoint_sequence,
+        record.checkpoint_digest,
+    )
+    assert store.load(stale_id, record.checkpoint_sequence)
+    # Negative control: a parallel copy with the marker deliberately removed rehydrates
+    # the identical archive, including its original deadline.
+    control = api.Deployment("inv12_backup_restore_control")
+    control_root = control.root / "api"
+    restore_backup(archive, control_root)
+    pending_marker(control_root).unlink()
+    with TestClient(control.app()) as client:
+        revived = client.get(f"/api/v1/investigations/{stale_id}").json()
+        assert revived["status"] == "awaiting_plan_approval"
+        assert revived["proposal"] == stale_proposal["proposal"]
+        assert control.started()["investigations_restored"] == 1
+
+    save = MetadataStore.save_investigation
+
+    def stop_before_commit(metadata: MetadataStore, updated: StoredInvestigation) -> None:
+        if updated.id == stale_id and updated.status == "interrupted":
+            raise RuntimeError("invalidation interrupted")
+        save(metadata, updated)
+
+    def stop_before_clear(_root: Path) -> None:
+        raise OSError("marker clear interrupted")
+
+    with monkeypatch.context() as fault:
+        if interrupt_at == "before_invalidation_commit":
+            fault.setattr(MetadataStore, "save_investigation", stop_before_commit)
+            error = "invalidation interrupted"
+            expected_status = "awaiting_plan_approval"
+        else:
+            fault.setattr(main, "clear_pending_restore", stop_before_clear)
+            error = "marker cannot be cleared"
+            expected_status = "interrupted"
+        with pytest.raises(RuntimeError, match=error), TestClient(deployment.app()):
+            pytest.fail("Startup served an unreconciled archive")
+    assert marker_exists(marker)
+    assert persisted()[0] == expected_status
+    assert not deployment.telemetry.named("service.started")
+    for _ in range(2):
+        with TestClient(deployment.app()) as client:
+            assert persisted() == ("interrupted", None, None)
+            assert not marker_exists(marker)
+            assert deployment.started()["investigations_restored"] == 0
+            stopped = client.get(f"/api/v1/investigations/{stale_id}").json()
+            assert stopped["status"] == "interrupted" and stopped["proposal"] is None
+            api._consent_exact_provider(client, workspace)
+            assert api._approve(client, stale_proposal).status_code == 409
+            found = client.get(f"/api/v1/investigations/{terminal_id}").json()
+            assert found["status"] == "completed" and found["report"] == terminal["report"]
+    assert deployment.adapters.planning_calls == 2
+    assert deployment.adapters.execution_calls == 1  # only the terminal report's original run
 
 
 @_skeleton("D6")
