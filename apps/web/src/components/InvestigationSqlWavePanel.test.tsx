@@ -37,7 +37,11 @@ describe("InvestigationSqlWavePanel", () => {
     const view = render(<InvestigationSqlWavePanel wave={value} busy={false} onSubmit={onSubmit} />);
 
     expect(screen.getByRole("heading", { name: "Review SQL wave 1" })).toHaveFocus();
-    expect(screen.getByText(value.items[0]!.sql)).toBeInTheDocument();
+    value.items.forEach((item, index) => {
+      const sql = screen.getByRole("group", { name: `SQL for statement ${index + 1} in wave 1` });
+      expect(sql).toHaveAttribute("tabindex", "0");
+      expect(sql).toHaveTextContent(item.sql);
+    });
     expect(screen.getByText(/0 approve; 0 reject; 0 edit; 2 undecided/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Submit decisions" })).toBeDisabled();
     expect(view.container).not.toHaveTextContent(value.wave_digest);
@@ -97,7 +101,7 @@ describe("InvestigationSqlWavePanel", () => {
   it("keeps all controls disabled while a submission is unresolved", () => {
     render(<InvestigationSqlWavePanel wave={wave()} busy onSubmit={vi.fn()} />);
 
-    expect(screen.getAllByRole("group")[0]).toBeDisabled();
+    expect(screen.getByRole("group", { name: "Decision for statement 1" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Submitting decisions..." })).toBeDisabled();
   });
 });

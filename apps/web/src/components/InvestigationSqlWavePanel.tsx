@@ -118,7 +118,14 @@ function SqlWaveContents({ wave, busy, onSubmit }: InvestigationSqlWavePanelProp
                 <div><dt>Attempt</dt><dd>{item.attempt}</dd></div>
                 <div><dt>Policy status</dt><dd>{readableToken(item.policy_status)}</dd></div>
               </dl>
-              <pre className="sql-block" tabIndex={0}><code>{item.sql}</code></pre>
+              <pre
+                className="sql-block"
+                tabIndex={0}
+                role="group"
+                aria-label={`SQL for statement ${index + 1} in wave ${wave.sequence}`}
+              >
+                <code>{item.sql}</code>
+              </pre>
               <fieldset disabled={busy}>
                 <legend>Decision for statement {index + 1}</legend>
                 {(["approve", "reject", "edit"] as const).map((choice) => (
