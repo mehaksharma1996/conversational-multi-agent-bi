@@ -307,6 +307,30 @@ test("axe baseline: error banner", async ({ page }) => {
   await expectNoAxeViolations(page);
 });
 
+test("a chart drawing that cannot load leaves its summary and data table (UI-7)", async ({ page }) => {
+  await routeTabularJourney(page, true);
+  await page.route("**/assets/PlotlyChart-*.js", (route) => route.abort("failed"));
+  await reachSchemaReview(page);
+  await page.getByRole("button", { name: "Confirm schema" }).click();
+  await page.getByRole("button", { name: "Open analysis" }).click();
+  await page.getByRole("button", { name: "Run deterministic analysis" }).click();
+
+  const figure = page.getByRole("figure", { name: "Amount trend" });
+  await expect(figure.getByRole("status")).toHaveText(
+    "The chart drawing could not be loaded. The summary and table give its values.",
+  );
+  await expect(figure).toHaveAccessibleDescription(/the total amount is 1,025/);
+  await figure.getByText("Show the data as a table").focus();
+  await page.keyboard.press("Enter");
+  const table = figure.getByRole("table", { name: "Amount trend" });
+  await expect(table.getByRole("cell", { name: "1,025" })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(figure.getByRole("region", { name: "Amount trend data" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Analysis dashboard" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expectNoAxeViolations(page);
+});
+
 test("keyboard-only journey reaches content in order with visible focus and no trap", async ({ page }) => {
   await routeWorkspace(page);
   await page.goto("/");
