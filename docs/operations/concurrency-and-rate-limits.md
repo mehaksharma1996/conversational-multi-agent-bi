@@ -13,7 +13,7 @@ provider's quotas, latency, or `Retry-After` values.
 | Bounded workflow, Gemini (`GeminiClient`) | Retries up to 2 times, then `LLMGenerationError` | 0.25 s, 0.5 s | Ignored | `test_gemini_backs_off_exponentially_and_reports_its_retries`, `test_gemini_gives_up_after_its_retry_budget` |
 | Bounded workflow, Anthropic and Ollama (`src/llm/providers.py`) | Retries 429, 500, 502, 503, 504 up to `max_retries` (2 and 1) | 0.25 s, 0.5 s | Ignored | `test_http_clients_use_the_fixed_backoff_and_ignore_retry_after`; `tests/test_llm_providers.py` |
 | Bounded workflow, fallback chain (`FallbackLLMClient`) | After a member's retries are exhausted, tries the next configured member once; reports the number of failed members | Per member | n/a | `test_fallback_follows_exhausted_retries_and_meters_only_what_providers_report` |
-| Investigation, bounded OpenAI adapter | **No retry.** A 429 or 5xx on create is one attempt (`create_rejected`); the adapter halts and never resends | None | n/a | `tests/test_openai_responses_bounded.py` (429 case) |
+| Investigation, bounded OpenAI adapter | **No retry.** A 429 or 5xx on create is one attempt (`create_rejected`); the adapter halts and never resends | None | Ignored | `tests/test_openai_responses_bounded.py` (429 case); `tests/test_prod1_fault_matrix.py` (429/503 with `Retry-After` on count, create, poll and cancel, through the real gateways) |
 | Investigation, admission | Any client with internal retries or fallback is refused before a call (`metering_unbounded`) | n/a | n/a | `test_production_and_unbounded_clients_are_refused_before_rendering` (Gemini, Anthropic, Ollama, and a fallback chain) |
 | API, per-tenant limiter (`InMemoryRateLimiter`) | Returns HTTP 429 with `Retry-After` to the caller | n/a | Sent | `tests/test_rate_limit.py`, `test_the_api_rate_limiter_never_admits_more_than_its_limit_under_contention` |
 
@@ -52,6 +52,48 @@ The `ContextVar` isolation holds for threads that start their own context (each 
 and FastAPI's `anyio` workers, which copy the caller's context). A raw `threading.Thread` started
 inside a metered block does **not** inherit that meter: work moved to such a thread would go unmetered.
 No module in `src/`, `apps/`, or `packages/` starts one today (checked on 2026-11-16).
+
+## Bounded parallel dispatch admission (S1b, scripted reference model)
+
+INV-13 ([#150](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/150)) needs
+evidence for ADR 0025 INV-13.1–13.3 before any parallel specialist runs. `packages/evaluation/dispatch_admission.py`
+is an executable reference model of that contract. It is **not runtime code**: a boundary test
+refuses any import from `src/`, `apps/`, or `packages/investigation`. Investigations still run
+specialists sequentially.
+
+The model drives the real `BudgetLedger` from worker threads that wait on gates. The driver opens
+each gate, so it chooses every completion order exactly and no result depends on timing. One
+driver thread is the only writer. It settles each reservation and publishes results in plan order.
+
+Reproduce: `python -m scripts.run_pytest --target tests/test_eval3_dispatch_admission.py`
+(46 tests, about 3 s). `RunReport.summary()` gives a content-free JSON record of each scenario.
+
+| Requirement | Scenario or test in `tests/test_eval3_dispatch_admission.py` | Result |
+|---|---|---|
+| Sequential baseline | `sequential-baseline` | At most 1 call in flight; results published in plan order |
+| Bounded concurrency, maximum in flight | `bounded-two-of-three`; negative control `..._a_third_overlapping_call_is_detected` | Exactly 2 calls overlap, never 3; the third is admitted only after a settlement |
+| Independent task admission, no early join | `fork-join-a-first`, `fork-join-b-first`; negative control `..._an_early_join_is_detected` | A join waits for both prerequisites in either completion order |
+| Completion order does not change results | All 6 permutations of 3 tasks; `delayed-reverse-completion`; negative control `..._completion_order_publication_is_detected` | Results, status and charged usage equal the sequential reference |
+| Atomic admission at the budget edge | `budget-edge-naive`, `budget-edge-serialized`, `..._near_cap_admission_admits_exactly_one` | **Naive admission diverges:** 100 + 100 tokens reserved under a 150 cap closes the ledger, although sequential execution fits. Serialized admission defers in plan order and matches sequential |
+| Exhausted budget | `budget-exhausted` | Admission stops; the refused task makes no request |
+| Rate limits, retry and backoff contracts | `rate-limit-isolated`, `retry-contracts-preserved`; negative control `..._an_inherited_retry_is_detected` | A single-attempt adapter sends 1 request. A retrying adapter backs off 0.25 s then 0.5 s within its own reservation, and the other adapter does not inherit its retries |
+| Failure isolation | `rate-limit-isolated` | The failed task's dependant is skipped with no reservation; independent work is published |
+| Malformed answers and missing usage | `unknown-usage` | Charged at the full reservation (`unmetered`), never published |
+| Cancellation, revoked consent, late results | `cancel-...`/`revoke-between-admission-and-fan-in`; negative control `..._late_result_published_after_a_stop_is_detected` | No new admission; the ledger closes (`cancelled`/`policy_refused`); admitted work is settled once; late results are discarded |
+| Exactly-once settlement | Every scenario (`settlements == admissions`, none outstanding); `..._refuses_a_second_settlement...`; negative control `..._lost_or_duplicate_settlement_is_detected` | Holds; the ledger refuses a second settlement |
+| Deterministic, content-free telemetry | `test_telemetry_is_identical_across_repeated_runs_and_content_free` | Identical event sequence across repeats. Fixed vocabulary; synthetic task IDs only |
+| Workspace isolation | `test_two_workspaces_interleaved_on_threads_stay_independent` | Two runs interleaved on threads equal their solo runs |
+
+**What this does not show.** It shows nothing about real provider concurrency limits, 429 rates, `Retry-After` values or latency
+under parallel load, all of which still need the approved S2 live probe. It also does not show that
+the runtime will behave like the model. INV-13 must pass the same catalogue against its real task
+ports and guarded writer. Choosing between naive and serialized admission is an INV-13 decision. The
+model only shows that naive admission breaks sequential parity at budget edges and serialized does
+not.
+
+The PROD-1 adapter's own provider faults (429/503 with `Retry-After`, malformed bodies, missing
+usage, unexpected exceptions, delayed answers) are covered through the real gateways in
+`tests/test_prod1_fault_matrix.py`.
 
 ## Limits of this evidence
 
