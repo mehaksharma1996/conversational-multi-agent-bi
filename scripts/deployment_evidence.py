@@ -2,10 +2,18 @@
 
 The caller supplies facts from one run. Never pass secrets, configuration dumps,
 or raw telemetry. No production authorization is implied by an empty result.
+
+Run `python -m scripts.deployment_evidence <redacted-evidence.json>` to review
+a confidential release record. Exit 0 means all declared facts pass this
+offline check, 1 means the record has blockers, and 2 means it could not be
+read as unambiguous JSON. The JSON output contains only fixed blocker codes.
 """
 
+import argparse
+import json
 import re
 from collections.abc import Mapping
+from pathlib import Path
 
 _CLASSES = ("local", "synthetic", "confidential_production")
 _AUTH_MODES = ("local", "oidc")
@@ -86,3 +94,36 @@ def confidential_release_blockers(evidence: object) -> tuple[str, ...]:
     ]
     release_blockers.extend(field for field in _RELEASE_CHECKS if evidence.get(field) is not True)
     return (*blockers, *release_blockers)
+
+
+def _unique_object(members: list[tuple[str, object]]) -> dict[str, object]:
+    record = dict(members)
+    if len(record) != len(members):
+        raise ValueError("duplicate JSON member")
+    return record
+
+
+def _invalid_constant(_constant: str) -> object:
+    raise ValueError("invalid JSON constant")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check a redacted DEP-1 release record.")
+    parser.add_argument("record", type=Path, help="Path to the redacted JSON record")
+    args = parser.parse_args(argv)
+    try:
+        with args.record.open(encoding="utf-8") as source:
+            evidence = json.load(
+                source, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
+            )
+    except (OSError, ValueError, RecursionError):
+        print(json.dumps({"blockers": ["invalid_evidence_json"]}))
+        return 2
+
+    blockers = confidential_release_blockers(evidence)
+    print(json.dumps({"blockers": blockers}))
+    return int(bool(blockers))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

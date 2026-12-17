@@ -1,8 +1,11 @@
 """Synthetic DEP-1 evidence only. These checks never read a real deployment."""
 
+import json
+from pathlib import Path
+
 import pytest
 
-from scripts.deployment_evidence import confidential_release_blockers, persistence_blockers
+from scripts.deployment_evidence import confidential_release_blockers, main, persistence_blockers
 
 PRODUCTION: dict[str, object] = {
     "deployment_class": "confidential_production",
@@ -139,3 +142,52 @@ def test_release_checks_keep_persistence_and_classification_blockers() -> None:
     assert confidential_release_blockers({**PRODUCTION, **RELEASE, "key_valid": False}) == (
         "key_valid",
     )
+
+
+@pytest.mark.parametrize(
+    ("record", "exit_code", "blockers"),
+    [
+        ({**PRODUCTION, **RELEASE}, 0, []),
+        (
+            {**PRODUCTION, **RELEASE, "legacy_plaintext": "private-record-value"},
+            1,
+            ["legacy_plaintext"],
+        ),
+    ],
+)
+def test_cli_reports_only_fixed_codes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    record: dict[str, object],
+    exit_code: int,
+    blockers: list[str],
+) -> None:
+    path = tmp_path / "private-record-name.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    assert main([str(path)]) == exit_code
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"blockers": blockers}
+    assert output.err == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        '{"private-record-value":',
+        '{"key_valid": false, "key_valid": true}',
+        '{"unexpected": NaN}',
+    ],
+)
+def test_cli_refuses_unreadable_or_ambiguous_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str | None
+) -> None:
+    path = tmp_path / "private-record-name.json"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+
+    assert main([str(path)]) == 2
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"blockers": ["invalid_evidence_json"]}
+    assert output.err == ""

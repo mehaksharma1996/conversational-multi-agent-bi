@@ -71,5 +71,17 @@ with the reviewer and use the same commit and image digest throughout.
 
 In the locked Python environment, run
 `python -m scripts.run_pytest --target tests/test_deployment_evidence.py` for synthetic controls.
-Use the fixed blocker codes to request missing evidence. A passing record does not establish
+Use `python -m scripts.deployment_evidence <redacted-evidence.json>` for a particular record.
+Exit 0 means the supplied facts pass this check, 1 reports blockers, and 2 refuses unreadable
+or ambiguous JSON. The output contains only fixed blocker codes. A passing record does not establish
 deployment authorization. Owner review, exact-build evidence and protected green main remain required.
+
+### Backup restore and pending approvals
+
+When durable INV-12 recovery is implemented, treat the approved restore-marker behavior as part
+of the exact-build restore rehearsal. Rehearse an archive containing both a pending approval
+since cancelled on the source system and a valid terminal report. Interrupt reconciliation
+before the marker clears and restart. The service must not serve until invalidation is durable.
+The restored pending approval must remain unusable and the terminal report must remain intact.
+Keep this evidence distinct from the existing quiescence or consistent-snapshot evidence.
+See [ADR 0025](../adr/0025-durable-encrypted-investigation-checkpoints.md).
