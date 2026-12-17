@@ -471,6 +471,8 @@ class LocalResourceRepository:
         self._analyses: dict[str, AnalysisRecord] = {}
         self._index_builds: dict[str, _IndexBuild] = {}
         self._document_collections: dict[str, DocumentCollectionRecord] = {}
+        # workspace_id -> (version, replacements in progress); see ``document_change`` (#262).
+        self._document_changes: dict[str, tuple[int, int]] = {}
         self._conversations: dict[str, ConversationRecord] = {}
         self._messages: dict[str, MessageRecord] = {}
         self._reports: dict[str, ReportRecord] = {}
@@ -1055,6 +1057,32 @@ class LocalResourceRepository:
                 ):
                     raise ResourceNotFoundError("Document collection")
             return workspace
+
+    @contextmanager
+    def document_change(self, workspace_id: str) -> Iterator[None]:
+        """Mark a replacement of the workspace's document index, from before its first write
+        until its collection record is registered (#262).
+
+        A question that retrieved before a re-upload, or a SQL approval resumed with criteria
+        retrieved by an earlier request, could otherwise dispatch superseded evidence while the old
+        collection is still registered (pgvector has no index generation at all). Every begin
+        and end advances the version; it reads ``None`` meanwhile.
+        """
+        with self._lock:
+            version, active = self._document_changes.get(workspace_id, (0, 0))
+            self._document_changes[workspace_id] = (version + 1, active + 1)
+        try:
+            yield
+        finally:
+            with self._lock:
+                version, active = self._document_changes[workspace_id]
+                self._document_changes[workspace_id] = (version + 1, active - 1)
+
+    def document_version(self, workspace_id: str) -> int | None:
+        """The workspace's document-change version, or ``None`` while a replacement runs."""
+        with self._lock:
+            version, active = self._document_changes.get(workspace_id, (0, 0))
+            return None if active else version
 
     def list_workspaces(self, tenant_id: str) -> list[WorkspaceRecord]:
         """The caller's unexpired workspaces, newest first.

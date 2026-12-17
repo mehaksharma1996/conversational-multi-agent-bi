@@ -282,7 +282,11 @@ class _DocumentResolver:
         if collection.workspace_id != scope.workspace_id or collection.retriever is None:
             return None  # an unusable index is never searched (SEC-2 S4)
         if self._retriever is None:
-            self._retriever = DispatchRetriever(collection.retriever)
+            workspace_id = scope.workspace_id
+            self._retriever = DispatchRetriever(
+                collection.retriever,
+                version=lambda: self._repository.document_version(workspace_id),
+            )
         return self._retriever
 
 

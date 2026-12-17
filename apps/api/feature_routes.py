@@ -348,6 +348,20 @@ def _require_question_consent(workspace: WorkspaceRecord, settings: Settings) ->
         )
 
 
+def _dispatch_retriever(
+    repository: LocalResourceRepository,
+    conversation: ConversationRecord,
+    documents: DocumentCollectionRecord | None,
+) -> DispatchRetriever | None:
+    """Bind dispatch to the workspace's document-change version (#262); only usable indexes."""
+    if documents is None or documents.retriever is None:
+        return None
+    workspace_id = conversation.workspace_id
+    return DispatchRetriever(
+        documents.retriever, version=lambda: repository.document_version(workspace_id)
+    )
+
+
 def _question_client(
     client: LLMClient,
     repository: LocalResourceRepository,
@@ -496,11 +510,16 @@ async def create_document_collection(
         ) as operation:
             # Extraction, embedding, and index writes are blocking and can run for many seconds;
             # keep them off the event loop so health checks and other requests stay responsive.
+            # The index write and the record swap are one marked document change: a question or
+            # resumed approval that retrieved before it cannot dispatch until it ends (#262).
             with (
-                repository.sqlite_index_build(workspace_id, identity.tenant_id)
-                if settings.document_index_backend == "sqlite"
-                else nullcontext(None)
-            ) as register:
+                repository.document_change(workspace_id),
+                (
+                    repository.sqlite_index_build(workspace_id, identity.tenant_id)
+                    if settings.document_index_backend == "sqlite"
+                    else nullcontext(None)
+                ) as register,
+            ):
                 indexed = await run_in_threadpool(
                     service.index,
                     IndexDocumentsCommand(
@@ -729,11 +748,7 @@ def create_message(
 
     message_id = f"msg_{uuid4().hex}"
     thread_id = f"{identity.tenant_id}:{conversation.workspace_id}:{message_id}"
-    retriever = (
-        DispatchRetriever(documents.retriever)
-        if documents is not None and documents.retriever is not None
-        else None
-    )
+    retriever = _dispatch_retriever(repository, conversation, documents)
     orchestrator = QuestionOrchestrator(
         llm_client=_question_client(
             llm_client, repository, conversation, identity.tenant_id, settings, retriever
@@ -892,11 +907,7 @@ def decide_sql_approval(
         else None
     )
     _require_searchable_documents(documents)
-    retriever = (
-        DispatchRetriever(documents.retriever)
-        if documents is not None and documents.retriever is not None
-        else None
-    )
+    retriever = _dispatch_retriever(repository, conversation, documents)
     orchestrator = QuestionOrchestrator(
         llm_client=_question_client(
             llm_client, repository, conversation, identity.tenant_id, settings, retriever
