@@ -7,8 +7,11 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
+import weakref
 from pathlib import Path
+from typing import Protocol
 
 LOGGER = logging.getLogger(__name__)
 HEARTBEAT_FILENAME = ".heartbeat"
@@ -16,6 +19,70 @@ LAST_CLEANUP_MARKER = ".last_cleanup"
 AUDIT_LOG_FILENAME = "cleanup_audit.log"
 _RMTREE_ATTEMPTS = 3
 _RMTREE_RETRY_DELAY_SECONDS = 0.2
+
+
+class SessionReader(Protocol):
+    def retire(self) -> None: ...
+    def close(self) -> None: ...
+
+
+# Streamlit runs sessions in threads. Keep only weak references to live index handles,
+# never another tab's session_state. Serialize renewal with expiry and directory removal.
+_SESSION_LOCK = threading.RLock()
+_READERS: weakref.WeakSet[SessionLease] = weakref.WeakSet()
+
+
+class SessionLease:
+    """A reader cannot regain access if the same directory is recreated after expiry."""
+
+    def __init__(self, directory: Path, max_age_hours: int, reader: SessionReader) -> None:
+        self.directory = directory.resolve()
+        self.max_age_hours = max_age_hours
+        self._reader = weakref.ref(reader)
+        with _SESSION_LOCK:
+            _READERS.add(self)
+
+    def release(self) -> None:
+        with _SESSION_LOCK:
+            _READERS.discard(self)
+
+    def active(self) -> bool:
+        with _SESSION_LOCK:
+            return self in _READERS and _active(self.directory, self.max_age_hours)
+
+
+def _invalidate(directory: Path) -> None:
+    leases = [lease for lease in _READERS if lease.directory == directory]
+    for lease in leases:
+        lease.release()
+    readers = [reader for lease in leases if (reader := lease._reader()) is not None]
+    if readers:
+        try:
+            # All handles share the same session index. Retire once before closing
+            # every handle, including on Windows where open files prevent removal.
+            readers[0].retire()
+        finally:
+            for reader in readers:
+                reader.close()
+
+
+def _active(directory: Path, max_age_hours: int) -> bool:
+    try:
+        if (directory / HEARTBEAT_FILENAME).stat().st_mtime >= time.time() - max_age_hours * 3600:
+            return True
+    except OSError:
+        pass
+    _invalidate(directory)
+    return False
+
+
+def renew_session_heartbeat(session_dir: Path, max_age_hours: int) -> bool:
+    """Never refresh a stale or missing heartbeat just because the tab reran."""
+    with _SESSION_LOCK:
+        if not _active(session_dir.resolve(), max_age_hours):
+            return False
+        touch_session_heartbeat(session_dir)
+        return True
 
 
 def touch_session_heartbeat(session_dir: Path) -> None:
@@ -107,13 +174,16 @@ def _cleanup_tenant_sessions(
             not candidate.is_dir()
             or candidate.name in excluded
             or re.fullmatch(r"[a-f0-9]{32}", candidate.name) is None
-            or _last_active_time(candidate) >= cutoff
         ):
             continue
         resolved_candidate = candidate.resolve()
         if resolved_candidate.parent != tenant_dir:
             continue
-        _rmtree_with_retries(resolved_candidate)
+        with _SESSION_LOCK:
+            if not resolved_candidate.exists() or _last_active_time(resolved_candidate) >= cutoff:
+                continue
+            _invalidate(resolved_candidate)
+            _rmtree_with_retries(resolved_candidate)
         _append_audit_record(app_data_dir, tenant_id=tenant_dir.name, session_id=candidate.name)
         removed.append(candidate)
     return removed

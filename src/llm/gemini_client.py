@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from config.settings import Settings
 from src.llm.base import LLMConfigurationError, LLMGenerationError, LLMResponse, SchemaT
+from src.llm.dispatch import check_dispatch
 from src.llm.observability import report_served_by, report_usage
 from src.llm.providers import ModelTiers, select_model
 from src.utils.error_reporting import report_error
@@ -105,8 +106,12 @@ class GeminiClient:
                             response_mime_type="application/json",
                             response_json_schema=schema_model.model_json_schema(),
                         )
-                response = self._get_client().models.generate_content(**kwargs)
+                models = self._get_client().models
+                check_dispatch()
+                response = models.generate_content(**kwargs)
                 break
+            except LLMConfigurationError:
+                raise
             except Exception as exc:
                 if attempt >= self.max_retries or not _is_retryable_error(exc):
                     message = report_error(LOGGER, "Gemini generation failed", exc)

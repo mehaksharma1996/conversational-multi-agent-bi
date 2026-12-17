@@ -9,10 +9,12 @@ from reportlab.pdfgen import canvas
 
 from src.agents.rag_agent import answer_with_documents, build_rag_prompt
 from src.documents.chunker import DocumentChunk, chunk_document, chunk_document_pages
+from src.documents.index_selection import SQLITE_FILENAME
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import ChromaDocumentStore, RetrievedChunk
 from src.ingestion.pdf_loader import DocumentPage, PDFLoadError, count_pdf_pages, load_pdf_file
 from src.llm.base import LLMResponse
+from tests.document_index_support import sqlite_test_store
 from tests.test_utils import isolated_vector_path
 
 
@@ -166,13 +168,10 @@ def test_chunk_document_pages_can_span_page_boundaries() -> None:
     assert chunks[0].metadata["page_number"] == "1-2"
 
 
-def test_chroma_document_store_retrieves_relevant_chunk() -> None:
-    store = ChromaDocumentStore(
-        persist_dir=isolated_vector_path("documents"),
-        embedder=FakeEmbedder(),
-    )
+def test_document_store_retrieves_relevant_chunk() -> None:
+    store = sqlite_test_store(isolated_vector_path("documents"), FakeEmbedder())
     store.reset()
-    store.add_chunks(
+    store.replace_chunks(
         [
             DocumentChunk(
                 id="refund",
@@ -197,7 +196,7 @@ def test_chroma_document_store_retrieves_relevant_chunk() -> None:
 
 def test_replace_chunks_swaps_in_new_content() -> None:
     persist_dir = isolated_vector_path("replace_chunks_swap")
-    store = ChromaDocumentStore(persist_dir=persist_dir, embedder=FakeEmbedder())
+    store = sqlite_test_store(persist_dir, FakeEmbedder())
     store.replace_chunks(
         [DocumentChunk(id="old", text="Old refund policy.", metadata={"filename": "old.pdf"})]
     )
@@ -220,12 +219,12 @@ def test_replace_chunks_swaps_in_new_content() -> None:
 
 def test_replace_chunks_refreshes_other_live_readers() -> None:
     persist_dir = isolated_vector_path("replace_chunks_live_reader")
-    reader = ChromaDocumentStore(persist_dir=persist_dir, embedder=FakeEmbedder())
+    reader = sqlite_test_store(persist_dir, FakeEmbedder())
     reader.replace_chunks(
         [DocumentChunk(id="old", text="Old refund policy.", metadata={"filename": "old.pdf"})]
     )
 
-    writer = ChromaDocumentStore(persist_dir=persist_dir, embedder=FakeEmbedder())
+    writer = sqlite_test_store(persist_dir, FakeEmbedder())
     writer.replace_chunks(
         [
             DocumentChunk(
@@ -243,7 +242,7 @@ def test_replace_chunks_refreshes_other_live_readers() -> None:
 
 def test_replace_chunks_leaves_existing_index_untouched_on_failure() -> None:
     persist_dir = isolated_vector_path("replace_chunks_rollback")
-    good_store = ChromaDocumentStore(persist_dir=persist_dir, embedder=FakeEmbedder())
+    good_store = sqlite_test_store(persist_dir, FakeEmbedder())
     good_store.replace_chunks(
         [
             DocumentChunk(
@@ -253,9 +252,7 @@ def test_replace_chunks_leaves_existing_index_untouched_on_failure() -> None:
     )
     assert good_store.count() == 1
 
-    failing_store = ChromaDocumentStore(
-        persist_dir=persist_dir, embedder=FailingAfterFirstBatchEmbedder()
-    )
+    failing_store = sqlite_test_store(persist_dir, FailingAfterFirstBatchEmbedder())
     new_chunks = [
         DocumentChunk(
             id=f"bad-{i}", text=f"Replacement chunk {i}.", metadata={"filename": "bad.pdf"}
@@ -270,67 +267,9 @@ def test_replace_chunks_leaves_existing_index_untouched_on_failure() -> None:
     remaining = good_store.query("Refunds require approval", top_k=1)
     assert remaining and "Refunds require approval" in remaining[0].text
 
-    collection_names = {c.name for c in good_store._client.list_collections()}
-    assert collection_names == {good_store.collection_name}
-
-
-def test_embedding_failure_never_creates_a_staging_collection() -> None:
-    persist_dir = isolated_vector_path("replace_chunks_no_staging")
-    store = ChromaDocumentStore(persist_dir=persist_dir, embedder=FakeEmbedder())
-    store.replace_chunks(
-        [DocumentChunk(id="good", text="Refunds require approval.", metadata={"filename": "g.pdf"})]
-    )
-    created: list[str] = []
-    original = store._client.get_or_create_collection
-
-    def recording(*args, **kwargs):
-        created.append(kwargs.get("name", ""))
-        return original(*args, **kwargs)
-
-    store._client.get_or_create_collection = recording
-    store.embedder = FailingAfterFirstBatchEmbedder()
-
-    with pytest.raises(RuntimeError):
-        store.replace_chunks(
-            [
-                DocumentChunk(id=f"bad-{i}", text=f"Chunk {i}.", metadata={"filename": "b.pdf"})
-                for i in range(4)
-            ],
-            batch_size=1,
-        )
-
-    assert created == [], "embedding must fail before any staging collection is created"
-    assert store.count() == 1
-
-
-def test_failed_add_cleans_up_staging_and_keeps_the_existing_collection() -> None:
-    # Only names and counts are asserted here: deleting a staging collection that
-    # already received a batch can make Chroma 1.5.x fail later *queries* against the
-    # live collection, which is why embedding happens before staging is created.
-    persist_dir = isolated_vector_path("replace_chunks_add_failure")
-    store = ChromaDocumentStore(persist_dir=persist_dir, embedder=FakeEmbedder())
-    store.replace_chunks(
-        [DocumentChunk(id="good", text="Refunds require approval.", metadata={"filename": "g.pdf"})]
-    )
-    original_add = store._add_chunks_to
-
-    def add_then_fail(collection, chunks, embeddings, batch_size):
-        original_add(collection, chunks[:1], embeddings[:1], batch_size)
-        raise RuntimeError("vector store write failed")
-
-    store._add_chunks_to = add_then_fail  # type: ignore[method-assign]
-
-    with pytest.raises(RuntimeError, match="write failed"):
-        store.replace_chunks(
-            [
-                DocumentChunk(id=f"bad-{i}", text=f"Chunk {i}.", metadata={"filename": "b.pdf"})
-                for i in range(3)
-            ],
-            batch_size=1,
-        )
-
-    assert {c.name for c in store._client.list_collections()} == {store.collection_name}
-    assert store.count() == 1
+    # Nothing but the one index file (and SQLite's own journal files) is left behind.
+    names = {p.name for p in persist_dir.iterdir() if not p.name.endswith(("-wal", "-shm"))}
+    assert names == {SQLITE_FILENAME}
 
 
 def test_build_rag_prompt_includes_sources() -> None:

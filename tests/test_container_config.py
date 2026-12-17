@@ -129,8 +129,8 @@ def test_web_waits_for_a_healthy_api_and_images_use_local_tags() -> None:
 def test_streamlit_profile_has_its_own_image_and_healthcheck() -> None:
     streamlit = SERVICES["streamlit"]
 
-    # The optional developer-only UI never shares the production API image (its lock keeps
-    # Pillow below 13 because Streamlit requires it).
+    # The optional developer-only UI never shares the production API image (its lock is
+    # separate and not audited by CI).
     assert streamlit["build"]["dockerfile"] == "Dockerfile.streamlit"
     assert streamlit["image"] != SERVICES["api"]["image"]
     assert SERVICES["api"]["build"]["dockerfile"] == "Dockerfile.api"
@@ -252,6 +252,9 @@ def test_python_images_pin_the_patched_debian_packages(dockerfile: str) -> None:
     # CVE-2026-136270 (glibc): libc6 and libc-bin move together.
     for package in ("libc6", "libc-bin"):
         assert f"{package}=2.36-9+deb12u15" in dockerfile
+    # CVE-2026-150246 (shadow, DSA-6714-1): login and passwd move together.
+    for package in ("login", "passwd"):
+        assert f"{package}=1:4.13.1+dfsg1-0+deb12u1" in dockerfile
     assert "apt-get install --no-install-recommends --yes" in dockerfile
     assert "rm -rf /var/lib/apt/lists/*" in dockerfile
 
@@ -299,14 +302,29 @@ def test_web_image_uses_reproducible_installs_and_an_unprivileged_server() -> No
     assert "EXPOSE 8080" in DOCKERFILE_WEB
 
 
+# Alpine 3.24 fixed CVE-2026-140044 in busybox 1.37.0-r32. A repin may move up, never below it.
+BUSYBOX_CVE_2026_140044_FIXED = (1, 37, 0, 32)
+
+
+def _alpine_version(version: str) -> tuple[int, ...]:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-r(\d+)", version)
+    assert match is not None, version
+    return tuple(int(part) for part in match.groups())
+
+
 def test_web_image_upgrades_every_busybox_package_to_the_patched_release() -> None:
     # CVE-2026-140044: busybox, busybox-binsh and ssl_client are built from one source package,
     # so they move together in a single exact-pinned apk transaction.
     install = _instructions(DOCKERFILE_WEB, "RUN apk")
     assert install == [
-        "RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32"
+        "RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34"
     ]
     assert "apk upgrade" not in DOCKERFILE_WEB
+    pins = dict(re.findall(r"\b(busybox|busybox-binsh|ssl_client)=(\S+)", install[0]))
+    assert set(pins) == {"busybox", "busybox-binsh", "ssl_client"}
+    assert len(set(pins.values())) == 1, "one source package, one release"
+    for version in pins.values():
+        assert _alpine_version(version) >= BUSYBOX_CVE_2026_140044_FIXED
 
 
 def test_toolchain_versions_match_the_repository_declarations() -> None:
@@ -387,7 +405,6 @@ def test_nginx_body_limit_covers_the_largest_permitted_upload() -> None:
     defaults = Settings(
         app_data_dir=Path("."),
         sqlite_db_path=Path("."),
-        chroma_persist_dir=Path("."),
         gemini_api_key=None,
         gemini_model="model",
         embedding_model="embedding",

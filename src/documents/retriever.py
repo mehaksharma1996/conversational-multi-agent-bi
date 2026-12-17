@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 
+from src.documents.index_types import IndexGenerationChanged, RetrievedChunk, metadata_matches
 from src.documents.reranker import Reranker
-from src.documents.vector_store import ChromaDocumentStore, RetrievedChunk, metadata_matches
 
 if TYPE_CHECKING:
-    from src.documents.pgvector_store import PgvectorDocumentStore
+    from src.documents.index_selection import DocumentIndexStore
 
 LOGGER = logging.getLogger(__name__)
 _DUPLICATE_OVERLAP_THRESHOLD = 0.7
+# Contract section 5.1, item 9: one retry, then no evidence, never a mixed-generation result.
+GENERATION_ATTEMPTS = 2
 
 
 @dataclass(frozen=True)
@@ -28,6 +31,12 @@ class RetrievalResult:
     lexical_only_accepted: int = 0
     reranked: int = 0
     rerank_failed: int = 0
+    # Generation-checked stores only: retries spent, and whether evidence was withheld because
+    # the index kept changing during retrieval.
+    generation_retries: int = 0
+    generation_conflict: bool = False
+    # Request-local provenance for the API dispatch check. Never export to telemetry.
+    generation: int | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -42,7 +51,7 @@ class RetrievalFilter:
     def has_page_range(self) -> bool:
         return self.page_min is not None or self.page_max is not None
 
-    def chroma_where(self) -> dict | None:
+    def index_where(self) -> dict | None:
         """Only the filename is pushed down: page numbers are spans like ``"8-10"``, not ints."""
         return {"filename": self.filename} if self.filename is not None else None
 
@@ -58,7 +67,7 @@ class Retriever(Protocol):
 class DocumentRetriever:
     """Dense retrieval fused with gated BM25 lexical retrieval (reciprocal rank fusion).
 
-    The dense stage is unchanged: Chroma candidates, the distance threshold, and the vector+lexical
+    The dense stage is unchanged: index candidates, the distance threshold, and the vector+lexical
     re-score. The lexical stage adds chunks the embedding missed, but only when enough distinctive
     question terms match (see :mod:`src.documents.lexical`), so off-topic questions are still
     refused. With ``hybrid=False`` or no lexical hits the ranking equals the dense-only ranking.
@@ -66,7 +75,7 @@ class DocumentRetriever:
 
     def __init__(
         self,
-        store: ChromaDocumentStore | PgvectorDocumentStore,
+        store: DocumentIndexStore,
         max_distance: float | None = None,
         default_top_k: int = 4,
         hybrid: bool = True,
@@ -86,18 +95,55 @@ class DocumentRetriever:
         top_k: int = 4,
         filters: RetrievalFilter | None = None,
     ) -> RetrievalResult:
+        """Retrieve from one committed generation (contract section 5.1, item 9).
+
+        A store with ``current_generation()`` (the sqlite backend) is read under a generation
+        check: the generation is read first, passed as ``expected_generation`` to the dense and
+        lexical calls, and read once more after fusion and reranking. A change anywhere retries
+        once; a second change returns no evidence, so the answer path refuses without a model call.
+        Other backends are read exactly as before.
+        """
         if top_k == 4:
             top_k = self.default_top_k
+        generation_of = getattr(self.store, "current_generation", None)
+        if not callable(generation_of):
+            return self._retrieve_once(question, top_k, filters, None)
+        for attempt in range(GENERATION_ATTEMPTS):
+            generation = generation_of()
+            try:
+                result = self._retrieve_once(question, top_k, filters, generation)
+            except IndexGenerationChanged:
+                continue
+            if generation_of() == generation:
+                return replace(result, generation_retries=attempt, generation=generation)
+        LOGGER.warning("retrieval_generation_conflict attempts=%d", GENERATION_ATTEMPTS)
+        return RetrievalResult(
+            question=question,
+            chunks=[],
+            generation_retries=GENERATION_ATTEMPTS - 1,
+            generation_conflict=True,
+        )
+
+    def _retrieve_once(
+        self,
+        question: str,
+        top_k: int,
+        filters: RetrievalFilter | None,
+        generation: int | None,
+    ) -> RetrievalResult:
         pool = max(top_k * 3, top_k)
-        where = filters.chroma_where() if filters is not None else None
+        where = filters.index_where() if filters is not None else None
         dense_pool = pool
         if filters is not None and filters.has_page_range:
             # Page ranges are applied after the vector query, so look at every chunk.
             dense_pool = max(pool, int(getattr(self.store, "count", lambda: pool)()))
+        # Only generation-checked stores receive ``expected_generation``; others run as before.
+        query: Callable[..., list[RetrievedChunk]] = self.store.query
+        checked: dict[str, int] = {} if generation is None else {"expected_generation": generation}
         raw_candidates = (
-            self.store.query(question=question, top_k=dense_pool, where=where)
+            query(question=question, top_k=dense_pool, where=where, **checked)
             if where
-            else self.store.query(question=question, top_k=dense_pool)
+            else query(question=question, top_k=dense_pool, **checked)
         )
         if filters is not None and filters.has_page_range:
             raw_candidates = [c for c in raw_candidates if filters.matches(c.metadata)]
@@ -128,7 +174,7 @@ class DocumentRetriever:
             reverse=True,
         )
 
-        lexical_hits = self._lexical_hits(question, pool, filters)
+        lexical_hits = self._lexical_hits(question, pool, filters, generation)
         ordered, dense_keys = _fuse(ranked_candidates, lexical_hits)
         ordered, reranked, rerank_failed = self._rerank(question, ordered, pool)
 
@@ -191,7 +237,11 @@ class DocumentRetriever:
         return [head[index] for index in order] + tail, len(head), 0
 
     def _lexical_hits(
-        self, question: str, pool: int, filters: RetrievalFilter | None
+        self,
+        question: str,
+        pool: int,
+        filters: RetrievalFilter | None,
+        generation: int | None = None,
     ) -> list[RetrievedChunk]:
         search = getattr(self.store, "lexical_search", None) if self.hybrid else None
         if not callable(search):
@@ -203,12 +253,14 @@ class DocumentRetriever:
                 "page_min": filters.page_min,
                 "page_max": filters.page_max,
             }
+        if generation is not None:
+            arguments["expected_generation"] = generation
         return [chunk for chunk, _score in search(question, pool, **arguments)]
 
     def clear(self) -> None:
         """Delete every indexed chunk in this collection's store (UI-5, #153).
 
-        Chroma drops and recreates its collection; pgvector deletes the scope's rows. A store that
+        The sqlite index clears its own rows; pgvector deletes the scope's rows. A store that
         cannot clear itself refuses, so a deletion never reports success while data remains.
         """
         reset = getattr(self.store, "reset", None)
@@ -221,6 +273,17 @@ class DocumentRetriever:
         purge = getattr(self.store, "purge", None)
         if callable(purge):
             purge()
+
+    def retire(self) -> None:
+        """Retire the index before its directory is removed (contract section 5.1, item 9).
+
+        Only the sqlite backend has retirement: it commits ``state = retired``, drops the path's
+        cached vectors and closes, so no store object in any process answers from it again.
+        Other backends have nothing to retire; their deletion is unchanged.
+        """
+        retire = getattr(self.store, "retire", None)
+        if callable(retire):
+            retire()
 
     def close(self) -> None:
         self.store.close()

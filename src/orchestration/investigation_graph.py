@@ -35,6 +35,7 @@ from typing import Any
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from config.tracing_guard import enforce_local_only_tracing
 from packages.investigation.state import CHANNEL_OWNERS, InvestigationState, Writer
 from src.orchestration.investigation_checkpoint import (
     NodeStep,
@@ -107,6 +108,7 @@ class InvestigationGraphBuilder:
     def compile(self) -> CompiledStateGraph[Any, Any, Any, Any]:
         """Compile with a strict saver, then refuse the graph unless every node is guarded."""
         self._require_open()
+        enforce_local_only_tracing()
         self.__compiled = True
         graph = self.__graph.compile(checkpointer=new_investigation_saver())
         if self.__proposal:

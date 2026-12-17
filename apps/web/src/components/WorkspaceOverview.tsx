@@ -49,11 +49,22 @@ export function WorkspaceOverview({
     {
       section: "documents",
       label: "Documents",
-      status: documents ? "Indexed" : "Not added",
-      detail: documents
-        ? `${documents.document_count} document(s) \u00b7 ${documents.page_count} page(s)`
-        : "Index text-based PDFs for cited answers.",
-      complete: documents !== null,
+      // "Indexed" only for a ready collection: an unknown status is never shown as searchable.
+      status: !documents
+        ? "Not added"
+        : documents.status === "ready"
+          ? "Indexed"
+          : documents.status === "requires_reupload"
+            ? "Upload again"
+            : "Unavailable",
+      detail: !documents
+        ? "Index text-based PDFs for cited answers."
+        : documents.status === "ready"
+          ? `${documents.document_count} document(s) \u00b7 ${documents.page_count} page(s)`
+          : documents.status === "requires_reupload"
+            ? "Upload the PDFs again to search them."
+            : "Remove the documents, then upload the PDFs again.",
+      complete: documents?.status === "ready",
     },
     {
       section: "ask",

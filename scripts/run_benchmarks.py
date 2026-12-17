@@ -56,8 +56,8 @@ from packages.retrieval.service import (  # noqa: E402 - offline boundary must r
 from src.analytics.anomaly_detection import recommend_anomaly_features  # noqa: E402
 from src.analytics.pipeline import build_analysis_bundle  # noqa: E402
 from src.documents.chunker import chunk_document_pages  # noqa: E402
+from src.documents.index_selection import DocumentIndexStore, open_document_index  # noqa: E402
 from src.documents.retriever import DocumentRetriever  # noqa: E402
-from src.documents.vector_store import ChromaDocumentStore  # noqa: E402
 from src.ingestion.pdf_loader import load_pdf_file  # noqa: E402
 from src.profiling.data_profiler import profile_dataframe  # noqa: E402
 from src.profiling.schema_mapper import map_schema  # noqa: E402
@@ -136,6 +136,19 @@ class Benchmark:
     name: str
     description: str
     build: Callable[[Sizes, Path], Iterator[Case]]
+    # A group with its own report section (percentiles, child processes, verdicts) instead of
+    # median-timed cases; ``run`` stores its result under ``report[name]``.
+    section: Callable[[Path, bool], dict[str, object]] | None = None
+
+
+def _no_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
+    return iter(())
+
+
+def _document_index_section(workdir: Path, quick: bool) -> dict[str, object]:
+    from scripts.document_index_benchmark import run_group
+
+    return run_group(workdir, quick=quick)
 
 
 def synthetic_transactions(rows: int, seed: int = SEED) -> pd.DataFrame:
@@ -243,6 +256,20 @@ def _sql_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
                 yield Case(f"sql_execute/{label}/rows={rows}", rows, "rows", 1, execute)
 
 
+_INDEX_BACKEND = {"name": "sqlite"}  # set by --index-backend; sqlite only since SEC-2 S5
+
+
+def _open_bench_store(directory: Path, embedder: HashingEmbedder) -> DocumentIndexStore:
+    """A store of the selected backend through the shared selector (never keyed, synthetic data)."""
+    return open_document_index(
+        _INDEX_BACKEND["name"],
+        directory=directory,
+        embedder=embedder,
+        embedding_model=embedder.name,
+        scope=f"benchmark/{directory.name}",
+    )
+
+
 def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
     embedder = HashingEmbedder()
     questions = [
@@ -257,7 +284,7 @@ def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
             for index in range(count)
         ]
         chunks = chunk_document_pages(pages, "bench.pdf", document_id=f"bench-{count}")
-        store = ChromaDocumentStore(workdir / f"chroma-{count}", embedder)
+        store = _open_bench_store(workdir / f"index-{count}", embedder)
         store.replace_chunks(chunks)
         for hybrid in (False, True):
             retriever = DocumentRetriever(store, max_distance=None, default_top_k=4, hybrid=hybrid)
@@ -278,9 +305,7 @@ def _retrieval_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
 
         def rebuild(chunks=chunks, count: int = count, builds=builds) -> object:
             builds["runs"] += 1
-            scratch = ChromaDocumentStore(
-                workdir / f"chroma-build-{count}-{builds['runs']}", embedder
-            )
+            scratch = _open_bench_store(workdir / f"index-build-{count}-{builds['runs']}", embedder)
             try:
                 scratch.replace_chunks(chunks)
             finally:
@@ -311,7 +336,7 @@ def _pdf_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
 
         def embed_and_store(chunks=chunks, pages: int = pages, counter=counter) -> object:
             counter["runs"] += 1
-            store = ChromaDocumentStore(
+            store = _open_bench_store(
                 workdir / f"pdf-embed-{pages}-{counter['runs']}", HashingEmbedder()
             )
             try:
@@ -332,6 +357,8 @@ def _pdf_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
                     max_chunks=100_000,
                     retrieval_top_k=4,
                     retrieval_max_distance=None,
+                    index_backend=_INDEX_BACKEND["name"],
+                    index_scope=f"benchmark/pdf-e2e-{pages}",
                 )
             )
             result.retriever.close()
@@ -346,9 +373,15 @@ def _pdf_cases(sizes: Sizes, workdir: Path) -> Iterator[Case]:
 BENCHMARKS = (
     Benchmark("analysis", "Profiling and the full deterministic analysis bundle", _analysis_cases),
     Benchmark("sql", "SQL validation and guarded read-only execution", _sql_cases),
-    Benchmark("retrieval", "Dense and hybrid retrieval on a Chroma index", _retrieval_cases),
+    Benchmark("retrieval", "Dense and hybrid retrieval on the document index", _retrieval_cases),
     Benchmark(
         "pdf", "PDF extraction, chunking, embedding+storage, and end-to-end indexing", _pdf_cases
+    ),
+    Benchmark(
+        "document_index",
+        "SEC-2 exact document index: contract section 10 P1-P13 (sqlite, plaintext and keyed)",
+        _no_cases,
+        section=_document_index_section,
     ),
 )
 
@@ -405,7 +438,6 @@ def environment() -> dict[str, object]:
         "pandas": version("pandas"),
         "numpy": version("numpy"),
         "scikit-learn": version("scikit-learn"),
-        "chromadb": version("chromadb"),
         "commit": commit,
     }
 
@@ -429,10 +461,13 @@ def run(
     profile_case: str | None = None,
 ) -> dict[str, object]:
     results: list[dict[str, object]] = []
+    sections: dict[str, dict[str, object]] = {}
     profile_output = ""
     with tempfile.TemporaryDirectory(prefix="bench-", ignore_cleanup_errors=True) as directory:
         workdir = Path(directory)
         for benchmark in selected_benchmarks(only):
+            if benchmark.section is not None and profile_case is None:
+                sections[benchmark.name] = benchmark.section(workdir, sizes is QUICK)
             for case in benchmark.build(sizes, workdir):
                 try:
                     if profile_case is None:
@@ -448,8 +483,10 @@ def run(
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "seed": SEED,
         "mode": "quick" if sizes is QUICK else "standard",
+        "index_backend": _INDEX_BACKEND["name"],
         "environment": environment(),
         "results": results,
+        **sections,
         "profile": profile_output,
     }
 
@@ -487,6 +524,11 @@ def render_markdown(report: dict[str, object]) -> str:
             f"{row['median_ms']:,.2f} | {row['min_ms']:,.2f} | {row['max_ms']:,.2f} | "
             f"{row['ms_per_unit']:.4f} |"
         )
+    document_index = report.get("document_index")
+    if isinstance(document_index, dict):
+        from scripts.document_index_benchmark import render
+
+        lines += ["", render(document_index)]
     return "\n".join(lines)
 
 
@@ -496,12 +538,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--quick", action="store_true", help="tiny sizes for a fast sanity run")
     parser.add_argument(
-        "--only", action="append", help="benchmark group (analysis|sql|retrieval|pdf)"
+        "--only",
+        action="append",
+        help="benchmark group (analysis|sql|retrieval|pdf|document_index)",
     )
     parser.add_argument("--output", type=invocation_path, help="write the JSON report to this path")
     parser.add_argument("--profile", metavar="CASE", help="cProfile one case instead of timing it")
     parser.add_argument("--list", action="store_true", help="list benchmark groups and exit")
+    parser.add_argument(
+        "--index-backend",
+        choices=("sqlite",),
+        default="sqlite",
+        help="document index for the retrieval and pdf groups (sqlite; Chroma removed in SEC-2 S5)",
+    )
     args = parser.parse_args(argv)
+    _INDEX_BACKEND["name"] = args.index_backend
 
     if args.list:
         for benchmark in BENCHMARKS:

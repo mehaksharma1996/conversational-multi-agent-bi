@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+from src.documents.index_types import DocumentIndexError, RetrievedChunk
 from src.documents.retriever import Retriever
-from src.documents.vector_store import RetrievedChunk
 from src.llm.base import LLMClient
 from src.llm.observability import llm_purpose
 from src.utils.pii_redaction import redact_pii
@@ -39,10 +39,15 @@ class RAGAgentError(RuntimeError):
         *,
         candidates_considered: int = 0,
         candidates_rejected_by_distance: int = 0,
+        index_failure: str | None = None,
+        generation_conflict: bool = False,
     ) -> None:
         super().__init__(message)
         self.candidates_considered = candidates_considered
         self.candidates_rejected_by_distance = candidates_rejected_by_distance
+        # A closed ``index_*`` category name (contract section 6), never a path or content.
+        self.index_failure = index_failure
+        self.generation_conflict = generation_conflict
 
 
 @dataclass(frozen=True)
@@ -82,20 +87,41 @@ def answer_with_documents(
     if not question.strip():
         raise RAGAgentError("Question cannot be empty.")
 
-    retrieval = retriever.retrieve(question=question, top_k=top_k)
+    try:
+        retrieval = retriever.retrieve(question=question, top_k=top_k)
+    except DocumentIndexError as exc:
+        # Contract section 6: every index_* category means "no document evidence" and never
+        # reaches a model. Only the category name is kept; the original stays chained.
+        if exc.category == "index_resource_exhausted":
+            raise RAGAgentError(
+                "Document search is temporarily unavailable. Try again shortly.",
+                index_failure=exc.category,
+            ) from exc
+        raise RAGAgentError(
+            "The document index for this workspace cannot be used.", index_failure=exc.category
+        ) from exc
+    if getattr(retrieval, "generation_conflict", False):
+        raise RAGAgentError(
+            "The documents changed while they were being searched. Ask again to use the "
+            "current documents.",
+            generation_conflict=True,
+        )
     if not retrieval.chunks:
-        counts = {
-            "candidates_considered": retrieval.candidates_considered,
-            "candidates_rejected_by_distance": retrieval.candidates_rejected_by_distance,
-        }
-        if retrieval.candidates_rejected_by_distance:
+        considered = retrieval.candidates_considered
+        rejected = retrieval.candidates_rejected_by_distance
+        if rejected:
             raise RAGAgentError(
                 f"No relevant document chunks were found ("
-                f"{retrieval.candidates_rejected_by_distance} candidate(s) considered "
+                f"{rejected} candidate(s) considered "
                 "but none were similar enough to the question).",
-                **counts,
+                candidates_considered=considered,
+                candidates_rejected_by_distance=rejected,
             )
-        raise RAGAgentError("No relevant document chunks were found.", **counts)
+        raise RAGAgentError(
+            "No relevant document chunks were found.",
+            candidates_considered=considered,
+            candidates_rejected_by_distance=rejected,
+        )
 
     prompt = build_rag_prompt(question=question, chunks=retrieval.chunks)
     with llm_purpose("rag_answer"):

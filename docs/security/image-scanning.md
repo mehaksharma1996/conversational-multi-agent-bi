@@ -31,7 +31,8 @@ should be rejected in review.
 
 ## Related policy
 
-- Python dependency CVEs: `pip-audit` in the `security` job, with reasoned `--ignore-vuln` entries.
+- Python dependency CVEs: `pip-audit --strict` in the `security` job, with no ignored advisories since the
+  four chromadb entries left with chromadb (SEC-2 S5). A new `--ignore-vuln` entry needs a recorded reason and review.
 - Secrets: gitleaks in the `security` job.
 - Licenses: [license policy](license-policy.md).
 - Threat model: [threat-model.md](threat-model.md).
