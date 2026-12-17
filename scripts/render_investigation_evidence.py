@@ -103,7 +103,7 @@ def render() -> str:
         ]
     )
     for case_id, row in results.items():
-        fields = (
+        fields: tuple[object, ...] = (
             case_id,
             row["outcome"],
             (row.get("trajectory") or {}).get("status") or "No run status recorded",
