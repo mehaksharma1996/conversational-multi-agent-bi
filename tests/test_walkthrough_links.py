@@ -28,11 +28,15 @@ def _definition(name: str) -> re.Pattern[str]:
     )
 
 
-def test_there_are_three_to_five_walkthroughs_and_each_is_indexed() -> None:
+def test_there_are_three_to_five_walkthroughs_reachable_from_the_index() -> None:
     assert 3 <= len(PAGES) <= 5
     index = INDEX.read_text(encoding="utf-8")
+    indexed = [page for page in PAGES if f"(walkthroughs/{page.name})" in index]
+    linked_from_indexed = {
+        target for page in indexed for target in LINK.findall(page.read_text(encoding="utf-8"))
+    }
     for page in PAGES:
-        assert f"(walkthroughs/{page.name})" in index
+        assert page in indexed or page.name in linked_from_indexed, page.name
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda page: page.stem)

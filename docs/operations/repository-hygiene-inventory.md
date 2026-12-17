@@ -1,5 +1,31 @@
 # Repository hygiene inventory
 
+## December 16, 2026 update
+
+The snapshot contains 83 worktrees, 108 local branches, 111 cached origin refs (including
+`origin/HEAD`), and 43 open GitHub pull requests. GitHub `main` was
+`3a442694617b91bba0a056479164a2d1adcc95da`. The tables further down retain the November snapshot
+for provenance. Use the decisions below for the reviewed items and recheck each current tip and
+worktree status before acting on any older row.
+
+| Item | Classification and evidence | Proposed action |
+| --- | --- | --- |
+| #231 docs index and hygiene | The exact branch tip `6775b0e` is an ancestor of main. The ongoing walkthroughs are on the separate `sprint/e-hire` branch. | Retire the merged branch and clean worktree only with item-specific approvals. Keep `sprint/e-hire`. |
+| #223 EVAL-3 and #230 INV-12 ADR | Main contains tips `281f988` and `b1bd4c3`. ADR 0025 still has Proposed status. EVAL-3 acceptance and INV-12 implementation are separate from retention of these branch tips. | Treat the original branches as obsolete candidates. Keep INV-12/13 design and implementation worktrees. |
+| #225 UI-4 and #226 UI-5 | Main contains tips `7ed8abd` and `2c25614`. The outstanding data-ready focus correction is on #253. | Review the original clean branches and worktrees for retirement separately from #253. |
+| #224 schema focus and #228 lazy-panel wait | Main contains tips `3897a74` and `b9d5664`. The later delayed-commit focus fix remains on #253. | Review the original clean branches and worktrees for retirement. Keep #253 pending integration. |
+| #244 chart JSON and #246 orjson parent changes | Both branch tips are ancestors of the local SEC-2 candidate `4988bbb` and neither is on main. The candidate retains the explicit Plotly serializer and carries later lockfile changes. | Mark standalone PRs as supersession candidates after the integrated replacements pass protected main. Keep refs and PRs open in the meantime. |
+| #248 Chroma and tracing | The original tip is in `4988bbb`. The candidate removes the Chroma backend and has a separate tracing guard. | Review the tracing behavior on the integrated head before declaring the standalone PR superseded. |
+| #258, #260 and #267–#270 | Their local tips are ancestors of `4988bbb`; that candidate is local and unmerged. Some source worktrees contain outstanding changes. | Keep the stacked and remediation PRs for traceability and until Claude reconciles the exact heads and working changes. |
+| #253, #264–#266; `sprint/e-hire` | The focus fix, accessibility slice, restart plan, deployment validator and walkthroughs have separate deliverables and live work. | Keep and integrate separately. |
+| `integration/iteration2-sprint-local`, detached rehearsals, and active SEC-2 worktrees | An integration or detached HEAD may preserve evidence even when its commits appear reachable elsewhere. The main security integration remains in progress. | Keep with their current owners. |
+| Primary checkout and dirty linked worktrees | The primary checkout has Architecture HTML, its visual check, a stack dump and a repository audit draft. UI-7, INV-12, DEP-1, consent, expiry and journal worktrees have local changes. | Preserve the primary checkout and all local changes; confirm ownership before acting on artifacts. |
+| Open Dependabot PRs | Remediation and dependency replacements can share affected packages. Branch ancestry alone does not establish version or advisory coverage. | Keep under the existing dependency review. |
+
+Ancestry was checked with `git merge-base --is-ancestor <tip> <base>`. Candidates with unresolved
+ownership, newer local commits, divergent remote tips, or ignored evidence stay under review.
+Approval log for this update: no cleanup actions taken or approved.
+
 HIRE-4 ([#207](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/207)).
 A snapshot taken on **2026-11-17** of the maintainer's local clone and the GitHub remote: worktrees,
 branches, and untracked local files, each with a **proposed** action. Nothing listed here has been

@@ -3,6 +3,8 @@
 *About 6 minutes. Code references are checked against the repository by
 `tests/test_walkthrough_links.py`. Written against `main` at `3a44269`.*
 
+For the surrounding investigation, see [orchestration and human approval](approval-and-orchestration.md).
+
 ## The problem
 
 A language model writes SQL from a user's question. A model can be wrong, and prompt injection can
