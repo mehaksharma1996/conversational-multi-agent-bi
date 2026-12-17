@@ -41,6 +41,7 @@ import { ConfirmDialog, type ConfirmationRequest } from "./components/ConfirmDia
 import { ConsentPanel } from "./components/ConsentPanel";
 import { ConversationPanel } from "./components/ConversationPanel";
 import { DemoGuide } from "./components/DemoGuide";
+import { LoadBoundary, LoadFailure } from "./components/LoadBoundary";
 import { OperationAnnouncer, type Announcement } from "./components/OperationAnnouncer";
 import { ProductOverview } from "./components/ProductOverview";
 import { StatusBanner } from "./components/StatusBanner";
@@ -1386,36 +1387,40 @@ export default function App() {
 
       {activeSection === "data" ? (
         <div className="section-stack" id="data-workspace" aria-busy={mutationBusy || undefined}>
-          <Suspense fallback={<div className="panel" role="status">Loading upload controls…</div>}>
-            <UploadStep
-              disabled={!workspace || busy}
-              capabilities={tabularCapabilities}
-              capabilitiesUnavailable={capabilitiesUnavailable}
-              operation={dataOperationView}
-              sheets={sheets}
-              file={drafts.datasetFile}
-              sheet={drafts.sheet}
-              onFileChange={(file) => updateDraft("datasetFile", file)}
-              onSheetChange={(sheet) => updateDraft("sheet", sheet)}
-              onUpload={handleUpload}
-              onSelectSheet={handleSheet}
-              onCancel={stopWaitingForData}
-              onRetryCapabilities={() => void loadTabularCapabilities()}
-            />
-          </Suspense>
-
-          {dataset?.status === "review_required" ? (
-            <Suspense fallback={<div className="panel" role="status">Loading schema review…</div>}>
-              <SchemaReview
-                dataset={dataset}
-                busy={busy}
-                draft={drafts.schema?.datasetId === dataset.id ? drafts.schema.mapping : null}
-                onDraftChange={(mapping) => updateDraft("schema", { datasetId: dataset.id, mapping })}
-                onConfirm={handleSchema}
-                focusOnMount={schemaFocusId === dataset.id}
-                onFocused={() => setSchemaFocusId(null)}
+          <LoadBoundary fallback={<LoadFailure what="The upload controls" />}>
+            <Suspense fallback={<div className="panel" role="status">Loading upload controls…</div>}>
+              <UploadStep
+                disabled={!workspace || busy}
+                capabilities={tabularCapabilities}
+                capabilitiesUnavailable={capabilitiesUnavailable}
+                operation={dataOperationView}
+                sheets={sheets}
+                file={drafts.datasetFile}
+                sheet={drafts.sheet}
+                onFileChange={(file) => updateDraft("datasetFile", file)}
+                onSheetChange={(sheet) => updateDraft("sheet", sheet)}
+                onUpload={handleUpload}
+                onSelectSheet={handleSheet}
+                onCancel={stopWaitingForData}
+                onRetryCapabilities={() => void loadTabularCapabilities()}
               />
             </Suspense>
+          </LoadBoundary>
+
+          {dataset?.status === "review_required" ? (
+            <LoadBoundary fallback={<LoadFailure what="Schema review" />}>
+              <Suspense fallback={<div className="panel" role="status">Loading schema review…</div>}>
+                <SchemaReview
+                  dataset={dataset}
+                  busy={busy}
+                  draft={drafts.schema?.datasetId === dataset.id ? drafts.schema.mapping : null}
+                  onDraftChange={(mapping) => updateDraft("schema", { datasetId: dataset.id, mapping })}
+                  onConfirm={handleSchema}
+                  focusOnMount={schemaFocusId === dataset.id}
+                  onFocused={() => setSchemaFocusId(null)}
+                />
+              </Suspense>
+            </LoadBoundary>
           ) : null}
           {dataset?.status === "ready" ? (
             <section className="panel compact-completion" aria-labelledby="data-ready-heading">
@@ -1494,15 +1499,17 @@ export default function App() {
           ) : null}
 
           {analysis ? (
-            <Suspense fallback={<div className="panel" role="status">Loading analysis results…</div>}>
-              <AnalysisDashboard
-                analysis={analysis}
-                downloadBusy={busy}
-                onDownloadReport={handleReportDownload}
-                focusRequest={analysisFocus}
-                onFocusRequestHandled={clearAnalysisFocus}
-              />
-            </Suspense>
+            <LoadBoundary fallback={<LoadFailure what="The analysis dashboard" />}>
+              <Suspense fallback={<div className="panel" role="status">Loading analysis results…</div>}>
+                <AnalysisDashboard
+                  analysis={analysis}
+                  downloadBusy={busy}
+                  onDownloadReport={handleReportDownload}
+                  focusRequest={analysisFocus}
+                  onFocusRequestHandled={clearAnalysisFocus}
+                />
+              </Suspense>
+            </LoadBoundary>
           ) : null}
           {dataset?.status !== "ready" ? (
             <section className="empty-workspace-state" aria-labelledby="analysis-empty-heading">
@@ -1517,17 +1524,19 @@ export default function App() {
 
       {activeSection === "documents" ? (
         <div className="section-stack" id="documents-workspace" aria-busy={mutationBusy || undefined}>
-          <Suspense fallback={<div className="panel" role="status">Loading the document stage…</div>}>
-            <DocumentUpload
-              disabled={!workspace || busy}
-              busy={isActive("documents")}
-              collection={documents}
-              files={drafts.documentFiles}
-              onFilesChange={(files) => updateDraft("documentFiles", files)}
-              onUpload={handleDocuments}
-              onRemove={handleRemoveDocuments}
-            />
-          </Suspense>
+          <LoadBoundary fallback={<LoadFailure what="The document stage" />}>
+            <Suspense fallback={<div className="panel" role="status">Loading the document stage…</div>}>
+              <DocumentUpload
+                disabled={!workspace || busy}
+                busy={isActive("documents")}
+                collection={documents}
+                files={drafts.documentFiles}
+                onFilesChange={(files) => updateDraft("documentFiles", files)}
+                onUpload={handleDocuments}
+                onRemove={handleRemoveDocuments}
+              />
+            </Suspense>
+          </LoadBoundary>
         </div>
       ) : null}
 
@@ -1575,30 +1584,32 @@ export default function App() {
               investigationMessageId={investigationProposal?.id ?? null}
               investigationPanel={
                 investigationProposal?.proposal ? (
-                  <Suspense fallback={<p className="field-hint">Loading investigation controls...</p>}>
-                  <InvestigationPanel
-                    proposal={investigationProposal.proposal}
-                    availability={investigation.availability}
-                    investigation={investigation.investigation}
-                    sqlWave={investigation.sqlWave}
-                    command={investigation.command}
-                    unconfirmed={investigation.unconfirmed}
-                    cancellation={investigation.cancellation}
-                    error={investigation.error}
-                    job={investigation.job}
-                    busy={busy}
-                    startBlockedReason={consentGateReason(investigationGate(consent.view, workspace))}
-                    onStart={() => void investigation.start()}
-                    onApprove={() => void handleInvestigationPlanDecision("approve")}
-                    onReject={() => void handleInvestigationPlanDecision("reject")}
-                    onCancel={() => void handleInvestigationCancel()}
-                    onCheckServerState={() => void investigation.checkServerState()}
-                    onRefreshJob={investigation.refreshJob}
-                    onSubmitSqlWave={(decision) => void investigation.submitSqlWave(decision)}
-                    onAnnounce={announce}
-                    beginDownload={() => begin("download")}
-                  />
-                  </Suspense>
+                  <LoadBoundary fallback={<LoadFailure what="The investigation controls" />}>
+                    <Suspense fallback={<p className="field-hint" role="status">Loading investigation controls...</p>}>
+                      <InvestigationPanel
+                        proposal={investigationProposal.proposal}
+                        availability={investigation.availability}
+                        investigation={investigation.investigation}
+                        sqlWave={investigation.sqlWave}
+                        command={investigation.command}
+                        unconfirmed={investigation.unconfirmed}
+                        cancellation={investigation.cancellation}
+                        error={investigation.error}
+                        job={investigation.job}
+                        busy={busy}
+                        startBlockedReason={consentGateReason(investigationGate(consent.view, workspace))}
+                        onStart={() => void investigation.start()}
+                        onApprove={() => void handleInvestigationPlanDecision("approve")}
+                        onReject={() => void handleInvestigationPlanDecision("reject")}
+                        onCancel={() => void handleInvestigationCancel()}
+                        onCheckServerState={() => void investigation.checkServerState()}
+                        onRefreshJob={investigation.refreshJob}
+                        onSubmitSqlWave={(decision) => void investigation.submitSqlWave(decision)}
+                        onAnnounce={announce}
+                        beginDownload={() => begin("download")}
+                      />
+                    </Suspense>
+                  </LoadBoundary>
                 ) : null
               }
             />

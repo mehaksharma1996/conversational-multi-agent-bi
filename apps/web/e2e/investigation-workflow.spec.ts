@@ -728,7 +728,8 @@ for (const [name, viewport] of VIEWPORTS) {
     await page.keyboard.press("Tab");
     await expect(rows).toBeFocused();
     await page.keyboard.press("ArrowRight");
-    await expect.poll(async () => Number(await rows.evaluate("element => element.scrollLeft"))).toBeGreaterThan(0);
+    await expect.poll(async () => Number(await page.evaluate("document.activeElement.scrollLeft"))).toBeGreaterThan(0);
+    await expect(rows).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(card.getByRole("button", { name: "Measurement f1" })).toBeFocused();
     await card.getByRole("button", { name: "Findings claim 1" }).focus();

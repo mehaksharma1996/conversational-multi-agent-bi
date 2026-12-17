@@ -19,7 +19,11 @@ the nginx image in the container job.
 - pending SQL approval controls; and, against the real API with a scripted model
   (`apps/web/e2e/real`), the restored workspace with answers, evidence panels, and an approval, at
   desktop and 375 px widths;
-- the safe API error banner with its request ID.
+- the safe API error banner with its request ID; and
+- a section or chart drawing whose code cannot be fetched: the failure is stated in place (an
+  alert for a section and a status beside the chart's text alternative), while the shell and other
+  sections keep working. The browser checks the section's loading status and reload recovery, and
+  reaches the chart's data by keyboard after its drawing fails.
 
 The keyboard-only journey proves the skip link is first, becomes visible on focus, moves focus into
 `main`, then reaches the workspace summaries and guided-demo control in document order. It verifies

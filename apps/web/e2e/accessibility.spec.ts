@@ -307,6 +307,40 @@ test("axe baseline: error banner", async ({ page }) => {
   await expectNoAxeViolations(page);
 });
 
+test("a section whose code cannot load is stated in place; the workbench keeps working (UI-7)", async ({ page }) => {
+  await routeWorkspace(page);
+  let finishRequest!: () => void;
+  const pendingRequest = new Promise<void>((resolve) => { finishRequest = resolve; });
+  await page.route("**/assets/DocumentUpload-*.js", async (route) => {
+    await pendingRequest;
+    await route.abort("failed");
+  }, { times: 1 });
+  try {
+    await page.goto("/#documents", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("status").filter({ hasText: "Loading the document stage" })).toBeVisible();
+  } finally {
+    finishRequest();
+  }
+
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The document stage could not be loaded.");
+  await expect(alert.getByRole("button", { name: "Reload page" })).toBeEnabled();
+  await expectNoAxeViolations(page);
+
+  // The shell and the other sections are unaffected.
+  await page.getByRole("link", { name: /Data/ }).click();
+  await expect(page.getByLabel("CSV or Excel file")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await page.getByRole("link", { name: /Documents/ }).click();
+  const reload = alert.getByRole("button", { name: "Reload page" });
+  await reload.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("PDF documents")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expectNoAxeViolations(page);
+});
+
 test("a chart drawing that cannot load leaves its summary and data table (UI-7)", async ({ page }) => {
   await routeTabularJourney(page, true);
   await page.route("**/assets/PlotlyChart-*.js", (route) => route.abort("failed"));
@@ -328,6 +362,11 @@ test("a chart drawing that cannot load leaves its summary and data table (UI-7)"
   await expect(figure.getByRole("region", { name: "Amount trend data" })).toBeFocused();
   await expect(page.getByRole("heading", { name: "Analysis dashboard" })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 812 });
+  await expect(table).toBeVisible();
+  await expect
+    .poll(() => page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"))
+    .toBeLessThanOrEqual(0);
   await expectNoAxeViolations(page);
 });
 
