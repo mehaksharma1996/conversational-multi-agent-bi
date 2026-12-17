@@ -153,8 +153,8 @@ def test_errors_never_carry_a_path_or_key_material(tmp_path: Path) -> None:
         assert leaked not in text
 
 
-def test_the_module_adds_no_store_and_no_caller_yet() -> None:
-    """Groundwork only: no production module opens a store with it until ADR 0025 is decided."""
+def test_only_the_checkpoint_store_opens_keyed_connections() -> None:
+    """ADR 0025 (accepted, D1): the durable checkpoint store is the one production caller."""
     root = Path(__file__).resolve().parents[1]
     users = [
         path.relative_to(root).as_posix()
@@ -163,4 +163,4 @@ def test_the_module_adds_no_store_and_no_caller_yet() -> None:
         if "keyed_sqlite" in path.read_text(encoding="utf-8")
         and path.resolve() != Path(keyed_sqlite.__file__).resolve()
     ]
-    assert users == []
+    assert users == ["apps/api/investigation_checkpoints.py"]

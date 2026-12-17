@@ -116,13 +116,38 @@ def _skeleton(*decisions: str) -> pytest.MarkDecorator:
     )
 
 
-@_skeleton("D1")
-def test_enabling_durable_checkpoints_without_a_key_refuses_startup() -> None:
+def test_enabling_durable_checkpoints_without_a_key_refuses_startup(tmp_path: Path) -> None:
     """Setting on, no ``APP_ENCRYPTION_KEY``: startup refuses with a fixed configuration error
     before any checkpoint table or file is created. Wrong key, missing driver, plaintext legacy
-    file, and corrupt page: the store cannot open, nothing is converted or replaced, and each
-    affected pause is ``interrupted`` (``src/storage/keyed_sqlite.py`` is the opener)."""
-    _pending("D1")
+    file, and corrupt page leave the store unopened and unchanged: covered against the checkpoint
+    store in ``tests/test_investigation_checkpoints.py`` and against the opener in
+    ``tests/test_keyed_sqlite.py``."""
+    from dataclasses import replace
+
+    from apps.api.main import create_app
+    from config.settings import Settings
+
+    settings = replace(
+        Settings(
+            app_data_dir=tmp_path,
+            sqlite_db_path=tmp_path / "sqlite" / "app.db",
+            gemini_api_key=None,
+            gemini_model="fake-model",
+            embedding_model="fake-embedding",
+        ),
+        investigation_durable_checkpoints=True,
+    )
+    with pytest.raises(ValueError, match="INVESTIGATION_DURABLE_CHECKPOINTS requires"):
+        create_app(settings=settings)
+    assert list(tmp_path.rglob("*")) == []
+
+
+@_skeleton("D1", "D7")
+def test_an_unreadable_checkpoint_store_interrupts_each_affected_pause() -> None:
+    """Wrong key, missing driver, plaintext legacy file, or corrupt page at startup: each affected
+    ``awaiting_plan_approval`` record becomes ``interrupted`` with a fixed reason code, and nothing
+    is converted, replaced, or deleted."""
+    _pending("D1", "D7")
 
 
 @_skeleton("D1", "D2", "D3")

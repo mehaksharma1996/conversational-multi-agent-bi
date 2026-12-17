@@ -379,8 +379,12 @@ Method and limits: [evaluation methodology](governance/evaluation.md#scripted-in
 - **No deployment.** This is a local, single-process, loopback-only stack. Deployment readiness and a cloud
   cost plan are open ([#159](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/159),
   [#206](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/206)).
-- **No durable checkpoints.** A restart moves live investigations to `interrupted` rather than resuming
-  them ([#149](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/149)).
+- **No durable checkpoints yet.** A restart moves live investigations to `interrupted` rather than resuming
+  them ([#149](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/149)). The
+  first INV-12 slice ([#275](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/275))
+  adds the default-off `INVESTIGATION_DURABLE_CHECKPOINTS` setting, which refuses to start without
+  `APP_ENCRYPTION_KEY`, and a keyed-only checkpoint store with a strict JSON envelope. Nothing writes
+  or restores a checkpoint yet, so turning the setting on changes no restart behaviour.
 - **Sequential only.** Parallel specialists are not implemented
   ([#150](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/150)).
 - **A budget consequence remains open.** Independent checks spend SQL executions and no limit was raised,

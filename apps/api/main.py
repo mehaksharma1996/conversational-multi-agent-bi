@@ -82,6 +82,7 @@ def create_app(
     active_settings = settings or get_settings()
     active_settings.validate_identity_configuration()
     active_settings.validate_encryption_configuration()
+    active_settings.validate_investigation_checkpoint_configuration()
     active_settings.validate_document_index_configuration()
     active_settings.validate_investigation_model_configuration()
     if active_settings.document_index_backend == "sqlite":
