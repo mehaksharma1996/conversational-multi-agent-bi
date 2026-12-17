@@ -216,7 +216,11 @@ lock lives in the shared `bi-data` volume, so it works between the `api` contain
 holder exits, including a crash, so no stale lock remains; an interrupted restore is still caught
 by its installation marker. Limits: the lock is advisory, so every writer must take it (the API and
 `restore` do; nothing else writes `/data/api`), and it needs a local filesystem under one kernel. Do
-not place `/data` on a network share. `backup` does not take the lock, so stopping the API before a
+not place `/data` on a network share. Never delete, move or replace `/data/.api.lock`: on Linux a
+new file at that path is a different lock, so a process could take it while the API still holds
+the old one. No supported procedure touches it, and it is outside the root that `restore` swaps.
+The API takes the lock in its startup lifespan; the image command keeps uvicorn's lifespan on, and
+running the API with `--lifespan off` is unsupported. `backup` does not take the lock, so stopping the API before a
 backup remains an operator requirement. Do not modify the archive while a restore runs: `restore`
 verifies the file and then reads it again to install it.
 
