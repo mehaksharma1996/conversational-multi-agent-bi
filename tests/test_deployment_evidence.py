@@ -2,7 +2,7 @@
 
 import pytest
 
-from scripts.deployment_evidence import persistence_blockers
+from scripts.deployment_evidence import confidential_release_blockers, persistence_blockers
 
 PRODUCTION: dict[str, object] = {
     "deployment_class": "confidential_production",
@@ -12,6 +12,8 @@ PRODUCTION: dict[str, object] = {
     "sqlite_encrypted": True,
     "document_index_encrypted": True,
     "index_canary_passed": True,
+    "commit": "0" * 40,
+    "image_digest": "sha256:" + "a" * 64,
 }
 
 
@@ -46,4 +48,94 @@ def test_missing_or_malformed_facts_block_without_echoing_values(field: str) -> 
 def test_other_backends_cannot_borrow_sqlite_proof(backend: str) -> None:
     assert persistence_blockers({**PRODUCTION, "document_index_backend": backend}) == (
         "sqlite_index_evidence_required",
+    )
+
+
+class _EqualsEverything(str):
+    """A malformed fact that claims equality with any string."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = str.__hash__
+
+
+@pytest.mark.parametrize("field", ["deployment_class", "api_auth_mode", "document_index_backend"])
+def test_string_subclasses_cannot_impersonate_a_declaration(field: str) -> None:
+    assert persistence_blockers({**PRODUCTION, field: _EqualsEverything("x")})
+
+
+def test_a_non_mapping_record_is_refused_without_raising() -> None:
+    records: tuple[object, ...] = (None, [], "confidential_production", PRODUCTION.items())
+    for record in records:
+        assert persistence_blockers(record) == ("evidence",)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("commit", "0" * 39),
+        ("commit", "A" * 40),
+        ("commit", "0" * 40 + "\n"),
+        ("image_digest", "a" * 64),
+        ("image_digest", "sha256:" + "a" * 63),
+        ("image_digest", "conversational-bi/api:local"),
+    ],
+)
+def test_production_records_must_name_the_exact_build(field: str, value: str) -> None:
+    assert persistence_blockers({**PRODUCTION, field: value}) == (field,)
+
+
+@pytest.mark.parametrize("profile", ["local", "synthetic"])
+def test_nonproduction_records_do_not_need_build_provenance(profile: str) -> None:
+    keyed = {k: v for k, v in PRODUCTION.items() if k not in {"commit", "image_digest"}}
+    assert persistence_blockers({**keyed, "deployment_class": profile}) == ()
+
+
+RELEASE: dict[str, object] = {
+    "backup_consistency": "quiesced",
+    "legacy_plaintext": "absent",
+    "model_execution": "disabled",
+    "mcp_journal": "mcp_disabled",
+    "oidc_authorization_verified": True,
+    "scripted_containers_smoke_passed": True,
+}
+
+
+def test_complete_synthetic_release_evidence_admits_both_supported_control_paths() -> None:
+    assert confidential_release_blockers({**PRODUCTION, **RELEASE}) == ()
+    assert (
+        confidential_release_blockers(
+            {
+                **PRODUCTION,
+                **RELEASE,
+                "backup_consistency": "consistent_snapshot",
+                "legacy_plaintext": "migrated_and_plaintext_removed",
+                "model_execution": "bounded_verified",
+                "mcp_journal": "restrictions_verified",
+            }
+        )
+        == ()
+    )
+
+
+@pytest.mark.parametrize("field", RELEASE)
+def test_complete_persistence_cannot_substitute_for_release_controls(field: str) -> None:
+    record = {**PRODUCTION, **RELEASE}
+    del record[field]
+    assert confidential_release_blockers(record) == (field,)
+    for value in (_EqualsEverything("x"), 1, False, "sensitive-placeholder"):
+        assert confidential_release_blockers({**record, field: value}) == (field,)
+
+
+def test_release_checks_keep_persistence_and_classification_blockers() -> None:
+    assert confidential_release_blockers(None) == ("evidence",)
+    assert confidential_release_blockers({**RELEASE, "api_auth_mode": "local"}) == (
+        "deployment_class",
+    )
+    assert confidential_release_blockers(
+        {**RELEASE, "deployment_class": "synthetic", "api_auth_mode": "local"}
+    ) == ("confidential_classification_required",)
+    assert confidential_release_blockers({**PRODUCTION, **RELEASE, "key_valid": False}) == (
+        "key_valid",
     )
