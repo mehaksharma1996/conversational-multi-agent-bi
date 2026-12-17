@@ -108,6 +108,21 @@ def test_deterministic_browser_providers_are_absent_from_production_configuratio
     assert "e2e_fake_app" not in production
     assert "deterministic-browser-test" not in production
     assert "compose.e2e.yaml" not in production
+    assert "compose.e2e-investigation.yaml" not in production
+    assert "investigation_app" not in production
+
+
+def test_the_api_image_copies_no_test_code() -> None:
+    copied = [line.split()[1] for line in DOCKERFILE_API.splitlines() if line.startswith("COPY ")]
+    assert not [path for path in copied if path.startswith("tests")]
+
+
+def test_the_investigation_overlay_mounts_tests_read_only_and_selects_scripted_adapters() -> None:
+    overlay = yaml.safe_load((ROOT / "compose.e2e-investigation.yaml").read_text(encoding="utf-8"))
+    api = overlay["services"]["api"]
+    assert api["volumes"] == ["./tests:/app/tests:ro"]
+    assert "tests.e2e.investigation_app:build_scripted_app" in api["command"]
+    assert set(overlay["services"]) == {"api"}
 
 
 def test_api_state_lives_in_named_volumes_and_orphans_are_swept() -> None:

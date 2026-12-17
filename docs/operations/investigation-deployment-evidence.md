@@ -48,11 +48,16 @@ such a record exists. The deployment options and the tier requirements are in th
 
 ## Evidence still required
 
-- **DEP-1 (#159).** Keep one process per workspace root. Restart interrupts nonterminal
-  investigations. Specialists execute sequentially. Keep routing off by default pending explicit
-  owner approval. Record a scripted investigation through the test-only Compose overlay in
-  containers CI, verify the normal image excludes test providers, and review SEC-1, UI-6c,
-  UI-7, EVAL-2 and PROD-1 evidence before a real-model readiness claim.
+- **DEP-1 (#159).** One process per workspace root is enforced: the API holds an exclusive lock on
+  the storage root, and a restore takes the same lock ([restore quiescence](local-containers.md#backup-and-restore-workspace-state)).
+  Restart interrupts nonterminal investigations unless durable checkpoints are explicitly enabled.
+  Specialists execute sequentially unless INV-13 (#150) is enabled, and it is not implemented. Keep
+  routing off by default pending explicit owner approval. The containers CI job runs a scripted
+  investigation through nginx and the API image with the test-only `compose.e2e-investigation.yaml`
+  overlay (plan approval, a stale digest and a duplicate decision refused, the SQL wave approval, one
+  report, a rejected plan with no SQL wave, and no model call), after checking that the image itself
+  carries no test code. That is scripted evidence, not a model result: review SEC-1, UI-6c, UI-7,
+  EVAL-2 and PROD-1 evidence before a real-model readiness claim.
 - **HIRE-2 (#205).** Retain EVAL-1 scripted results separately from EVAL-2 measured comparisons
   and indicative benchmarks. Regenerate all tables from committed inputs including failures,
   refusals, scoring rules, model, date, commit, sample size and cost basis. Include concurrency

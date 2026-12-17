@@ -273,6 +273,13 @@ jobs:
           docker compose -f compose.yaml -f compose.e2e.yaml up -d --wait --wait-timeout 300 --force-recreate api web
           cd apps/web
           E2E_BASE_URL=http://127.0.0.1:8080 E2E_REAL_STACK=fake npx playwright test e2e/real-stack.spec.ts
+      - name: Scripted investigation through nginx and the API image (test-only overlay, no model provider)
+        run: |
+          # The image itself carries no test code: only the overlay below mounts it, read-only.
+          docker compose exec -T api python -c "import pathlib, sys; sys.exit(pathlib.Path('/app/tests').exists())"
+          docker compose -f compose.yaml -f compose.e2e-investigation.yaml up -d --wait --wait-timeout 300 --force-recreate api web
+          docker compose -f compose.yaml -f compose.e2e-investigation.yaml exec -T api \
+            python -m tests.e2e.compose_investigation_smoke --base-url http://web:8080
       - name: Container logs
         if: failure()
         run: docker compose --profile streamlit logs --no-color --tail 200
