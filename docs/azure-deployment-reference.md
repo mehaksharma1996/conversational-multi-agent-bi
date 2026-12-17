@@ -60,6 +60,14 @@ no retained demo backups, and external model calls disabled. The optional Key Va
 line is for secret operations only. Any live IdP rehearsal still has its own acceptance
 gates and licensing question. Egress and its allowance are outside the price subtotal.
 
+The B2s is a sizing hypothesis for a single synthetic workload. Before accepting it, fit the OS,
+nginx, API, embedding model, SQLCipher index and working files within the VM's 4 GiB of RAM
+and both disk limits. Verify startup and one representative upload, indexing, analysis and
+report cycle. Record peak memory, disk headroom and sustained CPU so burst credits do not
+mask under-sizing. If the workload exceeds the limits, reprice a larger SKU or keep the
+demo local. The current evidence is from local Compose.
+[Local container prerequisites](operations/local-containers.md)
+
 The always-on demo comparison is **$37.57** on the same assumptions. The
 small-team compute, disks and Key Vault subtotal is **$67.51**, or **$79.01** including the
 illustrative log line. Add the unquoted lines for a full monthly estimate. A request to stop the
