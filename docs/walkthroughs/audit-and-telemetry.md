@@ -3,6 +3,9 @@
 *About 6 minutes. Code references are checked against the repository by
 `tests/test_walkthrough_links.py`. Written against `main` at `3a44269`.*
 
+See the [evaluation walkthrough](evaluation-evidence.md) for the checks that make recorded
+investigation outcomes reviewable.
+
 ## The problem
 
 A business-intelligence tool handles uploaded tables, policy documents, user questions and
