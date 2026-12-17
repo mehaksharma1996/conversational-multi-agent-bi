@@ -150,6 +150,9 @@ def _case_result(
             "retrieval_returned": run.returned,
             "retrieval_lexical_only_accepted": run.lexical_only,
             "recall_at_k": run.recall if case["evidence"] else None,
+            # SEC-2 S3 (contract section 7, R8): reported per case, never gated or baselined.
+            "precision_at_k": run.precision if case["evidence"] else None,
+            "dense_control_precision_at_k": control.precision if case["evidence"] else None,
             "reciprocal_rank": run.reciprocal_rank if case["evidence"] else None,
             "dense_control_recall_at_k": control.recall if case["evidence"] else None,
             "rerank_reciprocal_rank": reranked.reciprocal_rank if case["evidence"] else None,

@@ -6,6 +6,7 @@ import json
 from typing import Any, cast
 
 import pandas as pd
+from plotly.graph_objects import Figure
 
 from apps.api.consent_notices import consent_in_force
 from apps.api.models import (
@@ -241,7 +242,7 @@ def analysis_response(record: AnalysisRecord) -> AnalysisResponse:
                 chart_type=chart.chart_type,
                 description=chart.description,
                 metadata=chart.metadata,
-                figure=json.loads(chart.figure.to_json()),
+                figure=_figure_payload(chart.figure),
                 alternative=(
                     ChartAlternativeResponse(
                         summary=chart.alternative.summary,
@@ -276,7 +277,7 @@ def document_collection_response(
     return DocumentCollectionResponse(
         id=record.id,
         workspace_id=record.workspace_id,
-        status="ready",
+        status=record.status,
         document_count=len(record.filenames),
         page_count=record.page_count,
         chunk_count=record.chunk_count,
@@ -491,3 +492,15 @@ def _records(dataframe: pd.DataFrame) -> list[dict[str, Any]]:
     payload = dataframe.to_json(orient="records", date_format="iso")
     records: list[dict[str, Any]] = json.loads(payload)
     return records
+
+
+def _figure_payload(figure: Figure) -> dict[str, Any]:
+    """Serialize a chart with Plotly's standard-library JSON engine.
+
+    Plotly's default ``auto`` engine picks orjson whenever it can import it. orjson 3.12.0 had
+    unpatched serializer heap overflows (PYSEC-2026-4403 to PYSEC-2026-4406) that chart labels
+    and values from uploaded datasets could reach. orjson is no longer installed; the explicit
+    engine stays so a future transitive orjson cannot be selected silently.
+    """
+    payload: dict[str, Any] = json.loads(figure.to_json(engine="json"))
+    return payload

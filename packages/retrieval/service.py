@@ -10,10 +10,9 @@ from pathlib import Path
 from src.documents.chunker import chunk_document_pages
 from src.documents.embedding import TextEmbedder
 from src.documents.embedding_cache import CachingTextEmbedder, EmbeddingVectorCache
-from src.documents.pgvector_store import PgvectorDocumentStore
+from src.documents.index_selection import DocumentIndexStore, open_document_index
 from src.documents.reranker import Reranker
 from src.documents.retriever import DocumentRetriever
-from src.documents.vector_store import ChromaDocumentStore
 from src.ingestion.pdf_loader import count_pdf_pages, load_pdf_file
 from src.utils.hashing import sha256_bytes
 
@@ -27,6 +26,7 @@ class DocumentPayload:
 @dataclass(frozen=True)
 class IndexDocumentsCommand:
     documents: tuple[DocumentPayload, ...]
+    # The backend's own directory (``src.documents.index_selection.index_directory``).
     persist_dir: Path
     embedding_model: str
     max_pages: int
@@ -35,12 +35,18 @@ class IndexDocumentsCommand:
     retrieval_max_distance: float | None
     retrieval_hybrid: bool = True
     # Backend selection (server configuration only). The connection factory holds the DSN privately.
-    index_backend: str = "chroma"
+    index_backend: str = "sqlite"
     index_scope: str | None = None
     pgvector_connect: Callable[[], object] | None = field(default=None, repr=False)
     pgvector_auto_migrate: bool = False
     cache_tenant_id: str | None = None
     cache_workspace_id: str | None = None
+    # SEC-2 S2: the sqlite backend's key and the confidential-production requirement.
+    encryption_key: bytes | None = field(default=None, repr=False)
+    encryption_required: bool = False
+    register_open: Callable[[Callable[[], DocumentIndexStore]], DocumentIndexStore] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -147,9 +153,7 @@ class DocumentApplicationService:
             reranker=self._reranker,
         )
 
-    def _open_store(
-        self, command: IndexDocumentsCommand
-    ) -> ChromaDocumentStore | PgvectorDocumentStore:
+    def _open_store(self, command: IndexDocumentsCommand) -> DocumentIndexStore:
         embedder: TextEmbedder = self._embedder_factory(command.embedding_model)
         if (
             self._embedding_cache is not None
@@ -163,6 +167,7 @@ class DocumentApplicationService:
                 tenant_id=tenant_id,
                 workspace_id=command.cache_workspace_id,
                 model_identity=command.embedding_model,
+                bind_workspace=True,
                 observer=lambda hits, misses, entries: self._observe_cache(
                     tenant_id,
                     hits,
@@ -170,20 +175,21 @@ class DocumentApplicationService:
                     entries,
                 ),
             )
-        if command.index_backend == "pgvector":
-            if command.pgvector_connect is None or not command.index_scope:
-                raise ValueError(
-                    "The pgvector backend needs a connection factory and an index scope."
-                )
-            return PgvectorDocumentStore(
-                command.pgvector_connect,
-                command.index_scope,
-                embedder,
-                auto_migrate=command.pgvector_auto_migrate,
+
+        def open_store() -> DocumentIndexStore:
+            return open_document_index(
+                command.index_backend,
+                directory=command.persist_dir,
+                embedder=embedder,
+                embedding_model=command.embedding_model,
+                scope=command.index_scope,
+                encryption_key=command.encryption_key,
+                encryption_required=command.encryption_required,
+                pgvector_connect=command.pgvector_connect,
+                pgvector_auto_migrate=command.pgvector_auto_migrate,
             )
-        if command.index_backend != "chroma":
-            raise ValueError("Unknown document index backend.")
-        return ChromaDocumentStore(persist_dir=command.persist_dir, embedder=embedder)
+
+        return command.register_open(open_store) if command.register_open else open_store()
 
     def _observe_cache(self, tenant_id: str, hits: int, misses: int, entries: int) -> None:
         if self._cache_observer is not None:

@@ -73,6 +73,7 @@ x-app-environment: &app-environment
   GEMINI_EXCLUDE_SAMPLE_VALUES: ${GEMINI_EXCLUDE_SAMPLE_VALUES:-false}
   DEBUG_LOG_RAW_CONTENT: ${DEBUG_LOG_RAW_CONTENT:-false}
   APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-}
+  DOCUMENT_INDEX_BACKEND: ${DOCUMENT_INDEX_BACKEND:-sqlite}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
   HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
   RETRIEVAL_MAX_DISTANCE: ${RETRIEVAL_MAX_DISTANCE:-0.7}
@@ -101,7 +102,7 @@ services:
       DURABLE_METADATA: "true"
       SWEEP_ORPHANED_WORKSPACES: "true"
     volumes:
-      - bi-data:/data       # per-workspace SQLite/Chroma files (short-lived)
+      - bi-data:/data       # per-workspace SQLite files (short-lived)
       - bi-audit:/audit     # append-only audit log; back this up
       - bi-models:/models   # Hugging Face model cache (avoids re-downloading)
     tmpfs:
@@ -125,8 +126,8 @@ services:
     tmpfs:
       - /tmp
 
-  # Optional, developer-only compatibility UI with its own image and lock (Pillow 12.3.0 with
-  # known advisories; trusted local use only): docker compose --profile streamlit up -d --wait
+  # Optional, developer-only compatibility UI with its own image and lock (not audited by CI;
+  # trusted local use only): docker compose --profile streamlit up -d --wait
   streamlit:
     <<: *hardened
     profiles: ["streamlit"]

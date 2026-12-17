@@ -11,8 +11,8 @@ import pytest
 
 from src.agents.rag_agent import RAGAgentError, answer_with_documents
 from src.agents.sql_agent import answer_with_sql
+from src.documents.index_types import RetrievedChunk
 from src.documents.retriever import RetrievalResult
-from src.documents.vector_store import RetrievedChunk
 from src.llm.base import LLMResponse
 from src.orchestration.graph_state import AnswerDiagnostics
 from src.orchestration.langgraph_orchestrator import (

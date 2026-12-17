@@ -1,0 +1,87 @@
+name: SEC-2 controlled Linux benchmark
+
+# Controlled Linux evidence for amendment A1 / A1-M (docs/architecture/local-exact-document-index.md,
+# section 15, decision 11). One job on one fresh GitHub-hosted runner runs every measurement in
+# sequence, so no other job or test competes with it. It reports; it never gates a merge.
+on:
+  push:
+    branches: [sec2/s2-callers-config]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sec2-linux-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  controlled:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      OUT: ${{ github.workspace }}/sec2-linux-benchmark
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.lock
+      - name: Record runner and dependency evidence
+        run: |
+          mkdir -p "$OUT"
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "runner: $RUNNER_NAME $RUNNER_OS $RUNNER_ARCH image ${ImageOS:-?} ${ImageVersion:-?}"
+            uname -a
+            echo "nproc: $(nproc)"
+            lscpu
+            free -m
+            cat /proc/loadavg
+            head -1 /proc/stat
+            python --version
+            python -m pip check
+            python -m pip freeze
+          } > "$OUT/runner.txt" 2>&1
+          ps -eo pid,pcpu,pmem,comm --sort=-pcpu | head -15 > "$OUT/processes-before.txt"
+      - name: P13 controlled matrix (four rotated rounds)
+        run: |
+          python -m scripts.document_index_benchmark "$RUNNER_TEMP/p13" p13-matrix 4 8 \
+            384,1024 sqlite,sqlite-keyed array,array-cached,array-bound,list no-replace \
+            > "$OUT/p13-matrix.json"
+          cp "$RUNNER_TEMP/p13/p13-matrix.jsonl" "$OUT/"
+      - name: P9 array-native matrix (three rotated rounds, native controls)
+        run: |
+          python -m scripts.document_index_benchmark "$RUNNER_TEMP/p9" p9-matrix 3 \
+            384,1024 sqlite,sqlite-keyed list,array,array-cached,array-bound \
+            > "$OUT/p9-matrix.json"
+          cp "$RUNNER_TEMP/p9/p9-matrix.jsonl" "$OUT/"
+      - name: Standard document_index group (P1-P12 verdicts)
+        run: |
+          python -m scripts.run_benchmarks --only document_index \
+            --output "$OUT/document-index-standard.json" > "$OUT/document-index-standard.md"
+      - name: P11 cache ceiling tests
+        run: |
+          python -m scripts.run_pytest --target tests/test_sqlite_document_index_cache.py \
+            --target tests/test_document_index_s3.py -q > "$OUT/p11-tests.txt" 2>&1 \
+            || { cat "$OUT/p11-tests.txt"; exit 1; }
+          tail -3 "$OUT/p11-tests.txt"
+      - name: Summarize for A1 / A1-M
+        if: always()
+        run: |
+          ps -eo pid,pcpu,pmem,comm --sort=-pcpu | head -15 > "$OUT/processes-after.txt"
+          cat /proc/loadavg >> "$OUT/runner.txt"
+          if [ -f "$OUT/p13-matrix.json" ] && [ -f "$OUT/p9-matrix.json" ]; then
+            python -m scripts.document_index_linux_acceptance "$OUT/p13-matrix.json" \
+              "$OUT/p9-matrix.json" --output "$OUT/summary.md"
+            cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sec2-linux-benchmark
+          path: sec2-linux-benchmark/
+          if-no-files-found: warn

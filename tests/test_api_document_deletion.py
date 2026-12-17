@@ -11,7 +11,7 @@ from apps.api.dependencies import get_identity
 from apps.api.main import create_app
 from packages.connectors import IdentityContext
 from packages.governance import InMemoryAuditSink
-from src.documents.vector_store import ChromaDocumentStore
+from src.documents.index_selection import index_directory, open_document_index, sqlite_index_path
 from src.utils.identity import LOCAL_DEV_TENANT_ID
 from tests.test_api_features import FakeEmbedder, FakeLLM, _pdf_payload, _settings
 from tests.test_utils import isolated_directory_path
@@ -42,13 +42,25 @@ def _index(client: TestClient) -> tuple[str, str]:
 
 
 def _stored_chunks(app: object, workspace_id: str) -> int:
+    """Chunks in the workspace's index under the configured backend (sqlite by default, S4)."""
     repository = app.state.repository  # type: ignore[attr-defined]
-    store = ChromaDocumentStore(
-        repository.workspace_dir(workspace_id, LOCAL_DEV_TENANT_ID) / "vectorstore",
-        FakeEmbedder(),
+    settings = app.state.settings  # type: ignore[attr-defined]
+    backend = settings.document_index_backend
+    workspace_dir = repository.workspace_dir(workspace_id, LOCAL_DEV_TENANT_ID)
+    directory = index_directory(workspace_dir, backend)
+    if backend == "sqlite" and not sqlite_index_path(directory).is_file():
+        return 0  # deletion retires and removes the file; never create one to count it
+    store = open_document_index(
+        backend,
+        directory=directory,
+        embedder=FakeEmbedder(),
+        embedding_model=settings.embedding_model,
+        scope=f"{LOCAL_DEV_TENANT_ID}/{workspace_id}",
+        encryption_key=settings.sqlite_encryption_key,
+        read_only=True,
     )
     try:
-        return int(store._collection.count())
+        return store.count()
     finally:
         store.close()
 

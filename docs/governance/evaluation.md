@@ -8,7 +8,7 @@ safeguards around the model still behave correctly?* It implements
 ## What it does and does not measure
 
 It runs each fixture question through the **real** `QuestionOrchestrator`, SQL guard, SQLite
-executor, Chroma store, retriever, grounding checks, and redaction. Only two things are
+executor, SQLite document index, retriever, grounding checks, and redaction. Only two things are
 substituted so the run is offline and repeatable:
 
 - a **scripted model** that returns the output a fixture specifies, including adversarial output

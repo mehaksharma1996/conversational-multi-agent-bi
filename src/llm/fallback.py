@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from src.llm.base import LLMConfigurationError, LLMGenerationError, LLMResponse, SchemaT
+from src.llm.dispatch import check_dispatch
 from src.llm.observability import report_fallbacks
 
 
@@ -84,6 +85,7 @@ class FallbackLLMClient:
         failures = 0
         last: LLMGenerationError | None = None
         for member in usable:
+            check_dispatch()
             try:
                 result = call(member)
             except LLMGenerationError as exc:

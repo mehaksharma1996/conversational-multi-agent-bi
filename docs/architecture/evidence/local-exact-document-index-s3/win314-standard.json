@@ -1,0 +1,1224 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-14T01:42:34+00:00",
+  "seed": 20261006,
+  "mode": "standard",
+  "index_backend": "chroma",
+  "environment": {
+    "python": "3.14.3",
+    "implementation": "CPython",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+    "logical_cpus": 12,
+    "pandas": "3.0.6",
+    "numpy": "2.5.3",
+    "scikit-learn": "1.9.1",
+    "chromadb": "1.5.9",
+    "commit": "655cf4f"
+  },
+  "results": [],
+  "document_index": {
+    "mode": "standard",
+    "environment": {
+      "python": "3.14.3",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+      "logical_cpus": 12,
+      "numpy": "2.5.3",
+      "sqlite": "3.50.4",
+      "sqlcipher": "4.12.0 community",
+      "seed": 20261213
+    },
+    "in_process": {
+      "sqlite/384/169": {
+        "vectors": "random-unit",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 29.809,
+          "p95": 34.503,
+          "max": 34.503
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 0.675,
+          "p95": 0.895,
+          "max": 4.53
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 0.549,
+          "p95": 0.875,
+          "max": 8.154
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 0.895,
+          "p95": 1.499,
+          "max": 4.92
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 1.526,
+          "p95": 2.441,
+          "max": 9.112
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 6.822,
+          "p95": 8.708,
+          "max": 10.83,
+          "throughput_qps": 1100.8,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 3.034,
+          "p95": 35.398,
+          "max": 35.398
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 2.089,
+          "p95": 5.187,
+          "max": 5.187
+        }
+      },
+      "sqlite-keyed/384/169": {
+        "vectors": "random-unit",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 44.978,
+          "p95": 54.693,
+          "max": 54.693
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 0.506,
+          "p95": 0.875,
+          "max": 1.401
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 0.505,
+          "p95": 0.79,
+          "max": 4.554
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 0.913,
+          "p95": 1.602,
+          "max": 5.662
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 1.562,
+          "p95": 2.948,
+          "max": 19.114
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 6.976,
+          "p95": 11.082,
+          "max": 14.357,
+          "throughput_qps": 1042.4,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 15.553,
+          "p95": 54.742,
+          "max": 54.742
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 1.895,
+          "p95": 1.949,
+          "max": 1.949
+        }
+      },
+      "sqlite/384/1693": {
+        "vectors": "random-unit",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 271.918,
+          "p95": 610.632,
+          "max": 610.632
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 0.776,
+          "p95": 1.399,
+          "max": 8.239
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 0.804,
+          "p95": 1.339,
+          "max": 9.181
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 1.138,
+          "p95": 1.853,
+          "max": 3.266
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 9.899,
+          "p95": 14.281,
+          "max": 18.083
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 8.783,
+          "p95": 11.436,
+          "max": 16.527,
+          "throughput_qps": 881.4,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 22.798,
+          "p95": 50.617,
+          "max": 50.617
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 2.968,
+          "p95": 3.711,
+          "max": 3.711
+        }
+      },
+      "sqlite-keyed/384/1693": {
+        "vectors": "random-unit",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 501.499,
+          "p95": 567.073,
+          "max": 567.073
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 1.659,
+          "p95": 2.699,
+          "max": 6.691
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 1.844,
+          "p95": 2.351,
+          "max": 4.911
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 2.158,
+          "p95": 3.299,
+          "max": 8.499
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 10.966,
+          "p95": 15.78,
+          "max": 22.468
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 8.553,
+          "p95": 11.12,
+          "max": 14.551,
+          "throughput_qps": 908.3,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 230.43,
+          "p95": 281.515,
+          "max": 281.515
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 2.416,
+          "p95": 2.902,
+          "max": 2.902
+        }
+      },
+      "sqlite/384/5000": {
+        "vectors": "random-unit",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 1000.184,
+          "p95": 1261.699,
+          "max": 1261.699
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 1.952,
+          "p95": 3.611,
+          "max": 7.702
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 2.052,
+          "p95": 3.589,
+          "max": 5.775
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 2.593,
+          "p95": 4.497,
+          "max": 8.362
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 29.636,
+          "p95": 39.977,
+          "max": 44.888
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 9.722,
+          "p95": 12.652,
+          "max": 14.39,
+          "throughput_qps": 796.4,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 56.689,
+          "p95": 110.433,
+          "max": 110.433
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 6.473,
+          "p95": 6.782,
+          "max": 6.782
+        }
+      },
+      "sqlite-keyed/384/5000": {
+        "vectors": "random-unit",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 1975.828,
+          "p95": 2113.702,
+          "max": 2113.702
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 3.033,
+          "p95": 4.512,
+          "max": 11.282
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 2.744,
+          "p95": 3.863,
+          "max": 10.151
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 3.349,
+          "p95": 3.994,
+          "max": 17.473
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 31.376,
+          "p95": 45.0,
+          "max": 68.621
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 9.424,
+          "p95": 12.557,
+          "max": 18.187,
+          "throughput_qps": 819.5,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 705.674,
+          "p95": 801.094,
+          "max": 801.094
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 4.799,
+          "p95": 5.598,
+          "max": 5.598
+        }
+      },
+      "sqlite/1024/169": {
+        "vectors": "hashing",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 59.091,
+          "p95": 74.985,
+          "max": 74.985
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 0.827,
+          "p95": 1.002,
+          "max": 10.489
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 0.849,
+          "p95": 1.112,
+          "max": 6.102
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 3.386,
+          "p95": 6.519,
+          "max": 27.176
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 4.845,
+          "p95": 7.42,
+          "max": 27.361
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 8.008,
+          "p95": 20.239,
+          "max": 38.813,
+          "throughput_qps": 810.7,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 2.601,
+          "p95": 3.411,
+          "max": 3.411
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 1.584,
+          "p95": 2.06,
+          "max": 2.06
+        }
+      },
+      "sqlite-keyed/1024/169": {
+        "vectors": "hashing",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 78.83,
+          "p95": 101.615,
+          "max": 101.615
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 0.57,
+          "p95": 1.029,
+          "max": 7.075
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 0.646,
+          "p95": 1.036,
+          "max": 15.643
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 3.216,
+          "p95": 5.584,
+          "max": 43.047
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 3.854,
+          "p95": 6.74,
+          "max": 25.077
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 8.012,
+          "p95": 9.399,
+          "max": 14.471,
+          "throughput_qps": 948.0,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 25.529,
+          "p95": 51.654,
+          "max": 51.654
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 2.022,
+          "p95": 2.282,
+          "max": 2.282
+        }
+      },
+      "sqlite/1024/1693": {
+        "vectors": "hashing",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 550.051,
+          "p95": 581.877,
+          "max": 581.877
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 1.452,
+          "p95": 2.565,
+          "max": 14.814
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 1.401,
+          "p95": 2.552,
+          "max": 22.847
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 6.164,
+          "p95": 8.809,
+          "max": 24.326
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 16.281,
+          "p95": 31.078,
+          "max": 43.62
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 10.275,
+          "p95": 13.019,
+          "max": 25.378,
+          "throughput_qps": 739.8,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 12.632,
+          "p95": 21.426,
+          "max": 21.426
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 3.007,
+          "p95": 3.937,
+          "max": 3.937
+        }
+      },
+      "sqlite-keyed/1024/1693": {
+        "vectors": "hashing",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 864.502,
+          "p95": 956.652,
+          "max": 956.652
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 2.733,
+          "p95": 3.82,
+          "max": 31.702
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 2.11,
+          "p95": 3.332,
+          "max": 24.286
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 4.981,
+          "p95": 8.785,
+          "max": 24.473
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 13.388,
+          "p95": 29.262,
+          "max": 40.889
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 10.033,
+          "p95": 13.683,
+          "max": 20.078,
+          "throughput_qps": 752.2,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 315.784,
+          "p95": 352.54,
+          "max": 352.54
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 3.357,
+          "p95": 3.409,
+          "max": 3.409
+        }
+      },
+      "sqlite/1024/5000": {
+        "vectors": "hashing",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 1225.968,
+          "p95": 1325.862,
+          "max": 1325.862
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 3.484,
+          "p95": 5.002,
+          "max": 23.087
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 2.302,
+          "p95": 3.651,
+          "max": 22.633
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 6.473,
+          "p95": 9.793,
+          "max": 23.624
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 26.374,
+          "p95": 44.916,
+          "max": 72.436
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 10.612,
+          "p95": 16.011,
+          "max": 24.375,
+          "throughput_qps": 692.8,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 21.705,
+          "p95": 51.33,
+          "max": 51.33
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 7.621,
+          "p95": 8.182,
+          "max": 8.182
+        }
+      },
+      "sqlite-keyed/1024/5000": {
+        "vectors": "hashing",
+        "P6_replace_ms": {
+          "n": 5,
+          "p50": 2381.595,
+          "p95": 2609.863,
+          "max": 2609.863
+        },
+        "P1_query_ms": {
+          "n": 300,
+          "p50": 3.7,
+          "p95": 5.64,
+          "max": 27.625
+        },
+        "P2_filtered_ms": {
+          "n": 300,
+          "p50": 4.133,
+          "p95": 6.156,
+          "max": 22.467
+        },
+        "P3_dense_ms": {
+          "n": 150,
+          "p50": 8.612,
+          "p95": 14.815,
+          "max": 31.544
+        },
+        "P4_hybrid_ms": {
+          "n": 150,
+          "p50": 31.673,
+          "p95": 66.257,
+          "max": 119.885
+        },
+        "P8_8x40_ms": {
+          "n": 320,
+          "p50": 10.164,
+          "p95": 14.688,
+          "max": 24.536,
+          "throughput_qps": 725.2,
+          "errors": 0
+        },
+        "P7_reset_ms": {
+          "n": 3,
+          "p50": 934.172,
+          "p95": 944.321,
+          "max": 944.321
+        },
+        "P7_expiry_rmtree_ms": {
+          "n": 3,
+          "p50": 5.426,
+          "p95": 7.305,
+          "max": 7.305
+        }
+      }
+    },
+    "cold": {
+      "sqlite/384": {
+        "open_verify_ms": {
+          "n": 10,
+          "p50": 301.303,
+          "p95": 384.388,
+          "max": 384.388
+        },
+        "first_query_ms": {
+          "n": 10,
+          "p50": 174.43,
+          "p95": 224.218,
+          "max": 224.218
+        },
+        "P5_total_ms": {
+          "n": 10,
+          "p50": 479.393,
+          "p95": 601.388,
+          "max": 601.388
+        }
+      },
+      "sqlite-keyed/384": {
+        "open_verify_ms": {
+          "n": 10,
+          "p50": 509.764,
+          "p95": 570.017,
+          "max": 570.017
+        },
+        "first_query_ms": {
+          "n": 10,
+          "p50": 313.099,
+          "p95": 346.999,
+          "max": 346.999
+        },
+        "P5_total_ms": {
+          "n": 10,
+          "p50": 814.586,
+          "p95": 910.748,
+          "max": 910.748
+        }
+      },
+      "sqlite/1024": {
+        "open_verify_ms": {
+          "n": 10,
+          "p50": 262.278,
+          "p95": 287.842,
+          "max": 287.842
+        },
+        "first_query_ms": {
+          "n": 10,
+          "p50": 196.702,
+          "p95": 211.635,
+          "max": 211.635
+        },
+        "P5_total_ms": {
+          "n": 10,
+          "p50": 443.989,
+          "p95": 494.533,
+          "max": 494.533
+        }
+      },
+      "sqlite-keyed/1024": {
+        "open_verify_ms": {
+          "n": 10,
+          "p50": 618.812,
+          "p95": 748.011,
+          "max": 748.011
+        },
+        "first_query_ms": {
+          "n": 10,
+          "p50": 366.076,
+          "p95": 455.364,
+          "max": 455.364
+        },
+        "P5_total_ms": {
+          "n": 10,
+          "p50": 987.057,
+          "p95": 1203.375,
+          "max": 1203.375
+        }
+      }
+    },
+    "memory": {
+      "sqlite/384": 38.4,
+      "sqlite-keyed/384": 38.6,
+      "sqlite/1024": 99.5,
+      "sqlite-keyed/1024": 99.6
+    },
+    "many": {
+      "384/1": {
+        "peak_delta_mb": 35.4609375,
+        "cache_peak_mb": 7.381482124328613,
+        "ceiling_mb": 256,
+        "evictions": 0,
+        "admission_rejected": 0
+      },
+      "384/8": {
+        "peak_delta_mb": 70.1328125,
+        "cache_peak_mb": 59.051856994628906,
+        "ceiling_mb": 256,
+        "evictions": 0,
+        "admission_rejected": 0
+      },
+      "384/32": {
+        "peak_delta_mb": 255.1796875,
+        "cache_peak_mb": 236.20742797851562,
+        "ceiling_mb": 256,
+        "evictions": 0,
+        "admission_rejected": 0
+      },
+      "1024/1": {
+        "peak_delta_mb": 98.11328125,
+        "cache_peak_mb": 19.588513374328613,
+        "ceiling_mb": 256,
+        "evictions": 0,
+        "admission_rejected": 0
+      },
+      "1024/8": {
+        "peak_delta_mb": 171.15234375,
+        "cache_peak_mb": 156.7081069946289,
+        "ceiling_mb": 256,
+        "evictions": 0,
+        "admission_rejected": 0
+      },
+      "1024/32": {
+        "peak_delta_mb": 279.8125,
+        "cache_peak_mb": 254.65067386627197,
+        "ceiling_mb": 256,
+        "evictions": 51,
+        "admission_rejected": 0
+      }
+    },
+    "concurrency": {
+      "sqlite/384": {
+        "P13_other_indexes_ms": {
+          "n": 663,
+          "p50": 12.62,
+          "p95": 166.563,
+          "max": 805.824
+        },
+        "replaced_index_ms_including_lock_wait": {
+          "n": 222,
+          "p50": 17.078,
+          "p95": 1065.193,
+          "max": 1234.079
+        },
+        "errors": 0,
+        "mixed_results": 0
+      },
+      "sqlite-keyed/384": {
+        "P13_other_indexes_ms": {
+          "n": 399,
+          "p50": 12.773,
+          "p95": 122.58,
+          "max": 1003.379
+        },
+        "replaced_index_ms_including_lock_wait": {
+          "n": 137,
+          "p50": 14.986,
+          "p95": 1842.152,
+          "max": 1848.946
+        },
+        "errors": 0,
+        "mixed_results": 0
+      },
+      "sqlite/1024": {
+        "P13_other_indexes_ms": {
+          "n": 602,
+          "p50": 15.659,
+          "p95": 387.901,
+          "max": 1166.7
+        },
+        "replaced_index_ms_including_lock_wait": {
+          "n": 201,
+          "p50": 17.255,
+          "p95": 857.607,
+          "max": 1054.343
+        },
+        "errors": 0,
+        "mixed_results": 0
+      },
+      "sqlite-keyed/1024": {
+        "P13_other_indexes_ms": {
+          "n": 297,
+          "p50": 13.76,
+          "p95": 338.805,
+          "max": 1129.859
+        },
+        "replaced_index_ms_including_lock_wait": {
+          "n": 103,
+          "p50": 15.789,
+          "p95": 1999.481,
+          "max": 2014.822
+        },
+        "errors": 0,
+        "mixed_results": 0
+      }
+    },
+    "verdicts": [
+      {
+        "check": "P1",
+        "case": "sqlite/384/5000",
+        "value": 3.611,
+        "threshold": "p95 <= 3.0",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P2",
+        "case": "sqlite/384/5000",
+        "value": 3.589,
+        "threshold": "p95 <= 5",
+        "verdict": "pass"
+      },
+      {
+        "check": "P3",
+        "case": "sqlite/384/5000",
+        "value": 4.497,
+        "threshold": "p95 <= 5 and <= Chroma S0 10.8",
+        "verdict": "pass"
+      },
+      {
+        "check": "P4",
+        "case": "sqlite/384/5000",
+        "value": 39.977,
+        "threshold": "p95 <= Chroma S0 36.9",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P5",
+        "case": "sqlite/384/5000",
+        "value": 601.388,
+        "threshold": "p95 <= 500",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P6",
+        "case": "sqlite/384/5000",
+        "value": 1261.699,
+        "threshold": "p95 <= 3000 (gated keyed 1,024-d)",
+        "verdict": "pass"
+      },
+      {
+        "check": "P7",
+        "case": "sqlite/384/5000",
+        "value": "110.433 / 6.782",
+        "threshold": "reset <= 2000; expiry <= 1000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P8",
+        "case": "sqlite/384/5000",
+        "value": "12.652 ms; 796.4 q/s",
+        "threshold": "0 errors; p95 <= 25; >= 266 q/s",
+        "verdict": "pass"
+      },
+      {
+        "check": "P9",
+        "case": "sqlite/384/5000",
+        "value": 38.4,
+        "threshold": "<= Chroma S0 82.8 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P10",
+        "case": "sqlite/384/5000",
+        "value": 601.388,
+        "threshold": "max(P4, P5) p95 <= 2000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P13",
+        "case": "sqlite/384/5000",
+        "value": "166.563 ms; 0 errors; 0 mixed",
+        "threshold": "0 errors; 0 mixed; other-index p95 <= 25",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P1",
+        "case": "sqlite-keyed/384/5000",
+        "value": 4.512,
+        "threshold": "p95 <= 3.0",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P2",
+        "case": "sqlite-keyed/384/5000",
+        "value": 3.863,
+        "threshold": "p95 <= 5",
+        "verdict": "pass"
+      },
+      {
+        "check": "P3",
+        "case": "sqlite-keyed/384/5000",
+        "value": 3.994,
+        "threshold": "p95 <= 5 and <= Chroma S0 10.8",
+        "verdict": "pass"
+      },
+      {
+        "check": "P4",
+        "case": "sqlite-keyed/384/5000",
+        "value": 45.0,
+        "threshold": "p95 <= Chroma S0 36.9",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P5",
+        "case": "sqlite-keyed/384/5000",
+        "value": 910.748,
+        "threshold": "p95 <= 1000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P6",
+        "case": "sqlite-keyed/384/5000",
+        "value": 2113.702,
+        "threshold": "p95 <= 3000 (gated keyed 1,024-d)",
+        "verdict": "pass"
+      },
+      {
+        "check": "P7",
+        "case": "sqlite-keyed/384/5000",
+        "value": "801.094 / 5.598",
+        "threshold": "reset <= 2000; expiry <= 1000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P8",
+        "case": "sqlite-keyed/384/5000",
+        "value": "12.557 ms; 819.5 q/s",
+        "threshold": "0 errors; p95 <= 25; >= 266 q/s",
+        "verdict": "pass"
+      },
+      {
+        "check": "P9",
+        "case": "sqlite-keyed/384/5000",
+        "value": 38.6,
+        "threshold": "<= Chroma S0 82.8 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P10",
+        "case": "sqlite-keyed/384/5000",
+        "value": 910.748,
+        "threshold": "max(P4, P5) p95 <= 2000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P13",
+        "case": "sqlite-keyed/384/5000",
+        "value": "122.58 ms; 0 errors; 0 mixed",
+        "threshold": "0 errors; 0 mixed; other-index p95 <= 25",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P12",
+        "case": "sqlite/384/1 indexes",
+        "value": 35.5,
+        "threshold": "<= ceiling 256 + P9 38.4 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P12",
+        "case": "sqlite/384/8 indexes",
+        "value": 70.1,
+        "threshold": "<= ceiling 256 + P9 38.4 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P12",
+        "case": "sqlite/384/32 indexes",
+        "value": 255.2,
+        "threshold": "<= ceiling 256 + P9 38.4 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P1",
+        "case": "sqlite/1024/5000",
+        "value": 5.002,
+        "threshold": "p95 <= 5.0",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P2",
+        "case": "sqlite/1024/5000",
+        "value": 3.651,
+        "threshold": "p95 <= 5",
+        "verdict": "pass"
+      },
+      {
+        "check": "P3",
+        "case": "sqlite/1024/5000",
+        "value": 9.793,
+        "threshold": "p95 <= 5 and <= Chroma S0 14.7",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P4",
+        "case": "sqlite/1024/5000",
+        "value": 44.916,
+        "threshold": "p95 <= Chroma S0 43.4",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P5",
+        "case": "sqlite/1024/5000",
+        "value": 494.533,
+        "threshold": "p95 <= 500",
+        "verdict": "pass"
+      },
+      {
+        "check": "P6",
+        "case": "sqlite/1024/5000",
+        "value": 1325.862,
+        "threshold": "p95 <= 3000 (gated keyed 1,024-d)",
+        "verdict": "pass"
+      },
+      {
+        "check": "P7",
+        "case": "sqlite/1024/5000",
+        "value": "51.33 / 8.182",
+        "threshold": "reset <= 2000; expiry <= 1000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P8",
+        "case": "sqlite/1024/5000",
+        "value": "16.011 ms; 692.8 q/s",
+        "threshold": "0 errors; p95 <= 25; >= 266 q/s",
+        "verdict": "pass"
+      },
+      {
+        "check": "P9",
+        "case": "sqlite/1024/5000",
+        "value": 99.5,
+        "threshold": "<= Chroma S0 104.7 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P10",
+        "case": "sqlite/1024/5000",
+        "value": 494.533,
+        "threshold": "max(P4, P5) p95 <= 2000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P13",
+        "case": "sqlite/1024/5000",
+        "value": "387.901 ms; 0 errors; 0 mixed",
+        "threshold": "0 errors; 0 mixed; other-index p95 <= 25",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P1",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 5.64,
+        "threshold": "p95 <= 5.0",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P2",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 6.156,
+        "threshold": "p95 <= 5",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P3",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 14.815,
+        "threshold": "p95 <= 5 and <= Chroma S0 14.7",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P4",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 66.257,
+        "threshold": "p95 <= Chroma S0 43.4",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P5",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 1203.375,
+        "threshold": "p95 <= 1000",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P6",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 2609.863,
+        "threshold": "p95 <= 3000 (gated keyed 1,024-d)",
+        "verdict": "pass"
+      },
+      {
+        "check": "P7",
+        "case": "sqlite-keyed/1024/5000",
+        "value": "944.321 / 7.305",
+        "threshold": "reset <= 2000; expiry <= 1000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P8",
+        "case": "sqlite-keyed/1024/5000",
+        "value": "14.688 ms; 725.2 q/s",
+        "threshold": "0 errors; p95 <= 25; >= 266 q/s",
+        "verdict": "pass"
+      },
+      {
+        "check": "P9",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 99.6,
+        "threshold": "<= Chroma S0 104.7 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P10",
+        "case": "sqlite-keyed/1024/5000",
+        "value": 1203.375,
+        "threshold": "max(P4, P5) p95 <= 2000",
+        "verdict": "pass"
+      },
+      {
+        "check": "P13",
+        "case": "sqlite-keyed/1024/5000",
+        "value": "338.805 ms; 0 errors; 0 mixed",
+        "threshold": "0 errors; 0 mixed; other-index p95 <= 25",
+        "verdict": "MISS"
+      },
+      {
+        "check": "P12",
+        "case": "sqlite/1024/1 indexes",
+        "value": 98.1,
+        "threshold": "<= ceiling 256 + P9 99.5 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P12",
+        "case": "sqlite/1024/8 indexes",
+        "value": 171.2,
+        "threshold": "<= ceiling 256 + P9 99.5 MB",
+        "verdict": "pass"
+      },
+      {
+        "check": "P12",
+        "case": "sqlite/1024/32 indexes",
+        "value": 279.8,
+        "threshold": "<= ceiling 256 + P9 99.5 MB",
+        "verdict": "pass"
+      }
+    ]
+  },
+  "profile": ""
+}

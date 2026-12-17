@@ -120,24 +120,6 @@ def test_repository_dotenv_loader_is_disabled_before_settings_import(tmp_path: P
     _assert_no_dotenv_access(completed)
 
 
-def test_chromadb_import_and_persistent_client_do_not_access_dotenv(tmp_path: Path) -> None:
-    persist_dir = (tmp_path / "chroma").resolve()
-    probe = (
-        "import chromadb; "
-        f"client = chromadb.PersistentClient(path={json.dumps(str(persist_dir))}); "
-        "client.get_or_create_collection('offline_probe')"
-    )
-    completed = run_offline_python(
-        [sys.executable, "-c", probe],
-        environ=_tripwire_environment(tmp_path),
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-
-    _assert_no_dotenv_access(completed)
-
-
 def test_openapi_generation_runs_behind_tripwire(tmp_path: Path) -> None:
     output = (tmp_path / "openapi.json").resolve()
     completed = _run_entrypoint(["scripts.generate_openapi", "--output", str(output)], tmp_path)

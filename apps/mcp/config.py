@@ -8,17 +8,18 @@ injected into a host - cannot widen the data scope or pick another tenant.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from config.settings import Settings, get_settings
-from src.documents.vector_store import DEFAULT_COLLECTION_NAME
 from src.storage.sqlite_store import DEFAULT_TABLE_NAME, validate_identifier
 from src.utils.identity import LOCAL_DEV_TENANT_ID, derive_tenant_id
 
 MAX_ROW_LIMIT = 1_000
 MAX_TIMEOUT_SECONDS = 30.0
+_WORKSPACE_ID = re.compile(r"ws_[a-f0-9]{32}")
 
 
 class McpConfigurationError(ValueError):
@@ -33,9 +34,11 @@ class McpConfig:
     tenant_id: str
     max_rows: int
     query_timeout_seconds: float
-    vectorstore_dir: Path | None
-    collection_name: str
     audit_dir: Path
+    # SEC-2 S2: the sqlite backend's index file and the scope it must record. MCP opens it
+    # read-only; the scope binds it to this server's tenant, so another tenant's file fails closed.
+    document_index_path: Path | None = None
+    document_index_scope: str | None = None
 
 
 def load_mcp_config(
@@ -65,10 +68,43 @@ def load_mcp_config(
         env, "MCP_QUERY_TIMEOUT_SECONDS", default=5.0, high=MAX_TIMEOUT_SECONDS
     )
 
-    raw_vectorstore = env.get("MCP_VECTORSTORE_DIR", "").strip()
-    vectorstore_dir = Path(raw_vectorstore).expanduser().resolve() if raw_vectorstore else None
-    if vectorstore_dir is not None and not vectorstore_dir.is_dir():
-        raise McpConfigurationError("MCP_VECTORSTORE_DIR must be an existing directory.")
+    # The Chroma backend was removed in SEC-2 S5. Its variables fail closed with a message naming
+    # the replacement, so a stale configuration never starts with document search silently off.
+    if env.get("MCP_VECTORSTORE_DIR", "").strip():
+        raise McpConfigurationError(
+            "MCP_VECTORSTORE_DIR named a Chroma directory; the Chroma backend was removed. "
+            "Set MCP_DOCUMENT_INDEX_PATH to the document index file instead."
+        )
+    if env.get("MCP_COLLECTION_NAME", "").strip():
+        raise McpConfigurationError(
+            "MCP_COLLECTION_NAME configured the removed Chroma backend; unset it. "
+            "MCP_DOCUMENT_INDEX_PATH and MCP_DOCUMENT_INDEX_WORKSPACE select the document index."
+        )
+    raw_index = env.get("MCP_DOCUMENT_INDEX_PATH", "").strip()
+    raw_workspace = env.get("MCP_DOCUMENT_INDEX_WORKSPACE", "").strip()
+    document_index_path: Path | None = None
+    document_index_scope: str | None = None
+    if (raw_index or raw_workspace) and active_settings.document_index_backend != "sqlite":
+        raise McpConfigurationError(
+            "MCP_DOCUMENT_INDEX_PATH and MCP_DOCUMENT_INDEX_WORKSPACE require "
+            "DOCUMENT_INDEX_BACKEND=sqlite."
+        )
+    if active_settings.document_index_backend == "sqlite":
+        if raw_index:
+            document_index_path = Path(raw_index).expanduser().resolve()
+            if not document_index_path.is_file():
+                raise McpConfigurationError(
+                    "MCP_DOCUMENT_INDEX_PATH must point to an existing document index file."
+                )
+            if _WORKSPACE_ID.fullmatch(raw_workspace) is None:
+                raise McpConfigurationError(
+                    "MCP_DOCUMENT_INDEX_WORKSPACE must name the workspace the index belongs to."
+                )
+            document_index_scope = f"{tenant_id}/{raw_workspace}"
+        elif raw_workspace:
+            raise McpConfigurationError(
+                "MCP_DOCUMENT_INDEX_WORKSPACE requires MCP_DOCUMENT_INDEX_PATH."
+            )
 
     # A separate directory from the API's audit files: the hash-chained JSONL sink assumes a
     # single writer per file, and the API may be running at the same time.
@@ -79,10 +115,9 @@ def load_mcp_config(
         tenant_id=tenant_id,
         max_rows=max_rows,
         query_timeout_seconds=timeout,
-        vectorstore_dir=vectorstore_dir,
-        collection_name=env.get("MCP_COLLECTION_NAME", DEFAULT_COLLECTION_NAME).strip()
-        or DEFAULT_COLLECTION_NAME,
         audit_dir=active_settings.audit_dir / "mcp",
+        document_index_path=document_index_path,
+        document_index_scope=document_index_scope,
     )
 
 

@@ -36,7 +36,7 @@ flowchart LR
     metadata[("metadata.db<br/>resource metadata")]
     content[("content.db<br/>conversation + exports")]
     table[("app.db<br/>queryable table copy")]
-    index[("Chroma index<br/>or pgvector")]
+    index[("SQLite document index<br/>or pgvector")]
     uploads[("uploaded source files")]
   end
 
@@ -204,7 +204,7 @@ and [policy-to-SQL verifier](policy-sql-predicate-verification.md).
 |---|---|---|
 | Identity | OIDC Bearer validation, authorization-code + PKCE browser login, HttpOnly sessions, CSRF/Origin checks, roles/capabilities, and auth audit events | Validate against a live IdP and define TLS, account, abuse, and public-hosting operations before lifting loopback-only exposure |
 | Persistence | Versioned SQLite metadata and per-workspace content/index stores recover on one API process; backup/restore, deletion, migrations, and corruption paths are tested | Multi-process coordination and horizontal scale are not implemented; in-flight jobs do not recover and pending approvals are rejected on restart |
-| Vector storage | Local Chroma (unencrypted under ADR 0021) or tested pgvector adapter | Select and validate encryption/managed storage for any hosted deployment |
+| Vector storage | Local exact SQLite index (ADR 0027; encrypted when `APP_ENCRYPTION_KEY` is set; legacy Chroma directories stay unencrypted under ADR 0021 until re-upload) or tested pgvector adapter | Select and validate encryption/managed storage for any hosted deployment |
 | Retrieval | Dense + BM25 fusion, relevance refusal, metadata filters, and an opt-in pinned local cross-encoder reranker | Query rewriting and quality measurement with a selected real reranker/model |
 | Observability | Allowlists, structured logs, opt-in Prometheus metrics, W3C request/job trace correlation, opt-in OTLP export, hash-chained audit | No bundled collector, scraper, dashboard, alert delivery, or end-to-end monitoring profile |
 | Evaluation | 85 deterministic offline cases, 20 scripted-provider browser journeys, and one preserved successful live Gemini hybrid run | Calibrated multi-run live-model and real-embedding/reranker quality evaluation |

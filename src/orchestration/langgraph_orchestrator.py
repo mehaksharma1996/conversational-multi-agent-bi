@@ -17,6 +17,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
+from config.tracing_guard import enforce_local_only_tracing
 from src.agents.rag_agent import RAGAnswer
 from src.agents.sql_agent import (
     SQLAgentError,
@@ -155,7 +156,8 @@ def build_checkpoint_serializer() -> JsonPlusSerializer:
         pickle_fallback=True,
         allowed_msgpack_modules=(
             ("src.agents.rag_agent", "RAGAnswer"),
-            ("src.documents.vector_store", "RetrievedChunk"),
+            # The class's defining module, which is what the serializer records (not a re-export).
+            ("src.documents.index_types", "RetrievedChunk"),
             ("src.orchestration.graph_state", "AnswerDiagnostics"),
         ),
     )
@@ -339,6 +341,7 @@ class QuestionOrchestrator:
         return result
 
     def _build_graph(self):
+        enforce_local_only_tracing()
         graph = StateGraph(QuestionGraphState)
         graph.add_node("route", self._route_node)
         graph.add_node("memory", self._memory_node)

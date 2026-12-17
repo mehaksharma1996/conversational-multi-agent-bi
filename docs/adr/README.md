@@ -27,11 +27,12 @@ React/FastAPI runtime became the primary local product.
 | [0018](0018-pgvector-document-index.md) | pgvector document index behind the existing port; user-data SQL stays on SQLite | Accepted |
 | [0019](0019-answer-cache-privacy.md) | No application answer cache yet; privacy requirements if one is added | Accepted |
 | [0020](0020-in-process-execution-and-job-contract.md) | In-process execution with a bounded job contract; worker deferred | Accepted |
-| [0021](0021-vector-store-encryption-waiver.md) | Vector-store encryption at rest waived until 2027-01-31, with compensating controls | Accepted (time-bounded waiver) |
+| [0021](0021-vector-store-encryption-waiver.md) | Vector-store encryption at rest waived until 2027-01-31, with compensating controls | Accepted (time-bounded waiver); scope narrowed to legacy Chroma data by 0027 |
 | [0022](0022-durable-workspace-metadata.md) | Durable workspace metadata with versioned migrations and recovery (slice 12a) | Accepted |
 | [0023](0023-optional-local-reranker.md) | Optional local cross-encoder reranker | Accepted |
 | [0024](0024-multi-agent-investigation.md) | Multi-agent investigation workflow on LangGraph | Accepted |
 | [0025](0025-durable-encrypted-investigation-checkpoints.md) | Durable, encrypted investigation checkpoints at approval pauses | Proposed |
+| [0027](0027-local-exact-document-index.md) | Replace ChromaDB with an exact-search SQLite document index | Accepted |
 
 ## ADR lifecycle
 

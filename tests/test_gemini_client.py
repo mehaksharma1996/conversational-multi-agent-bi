@@ -115,7 +115,6 @@ def _settings(**overrides) -> Settings:
     base = Settings(
         app_data_dir=Path("data"),
         sqlite_db_path=Path("data/sqlite/app.db"),
-        chroma_persist_dir=Path("data/vectorstore"),
         gemini_api_key="real-key",
         gemini_model="gemini-2.5-flash",
         embedding_model="all-MiniLM-L6-v2",

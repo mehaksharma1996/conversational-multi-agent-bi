@@ -78,7 +78,7 @@ def _run_with_tripwire(code: str, tmp_path: Path) -> subprocess.CompletedProcess
         "import apps.api.runtime; assert 'apps.api.main' not in sys.modules",
         "import apps.mcp.__main__",
         "import apps.mcp.server",
-        "import src.documents.vector_store; assert 'chromadb' not in sys.modules",
+        "import src.documents.index_selection; assert 'chromadb' not in sys.modules",
     ],
 )
 def test_repository_imports_do_not_access_dotenv(statement: str, tmp_path: Path) -> None:
@@ -88,11 +88,19 @@ def test_repository_imports_do_not_access_dotenv(statement: str, tmp_path: Path)
     assert TRIPWIRE_MESSAGE not in completed.stderr
 
 
-def test_known_chromadb_import_time_dotenv_access_is_characterized(tmp_path: Path) -> None:
-    completed = _run_with_tripwire("import chromadb", tmp_path)
+def test_chromadb_and_orjson_are_not_installed_or_importable() -> None:
+    """SEC-2 S5: the reintroduction guard (contract section 12).
 
-    assert completed.returncode != 0
-    assert TRIPWIRE_MESSAGE in completed.stderr
+    ChromaDB's import-time ``.env`` access (and the #248 lock-down that answered it) needed
+    chromadb installed; orjson came in with it. Neither may return to a supported environment.
+    """
+    import importlib.metadata as metadata
+    import importlib.util
+
+    for name in ("chromadb", "orjson"):
+        assert importlib.util.find_spec(name) is None, f"{name} is importable"
+    installed = {(dist.metadata["Name"] or "").lower() for dist in metadata.distributions()}
+    assert not {"chromadb", "orjson"} & installed
 
 
 def test_runtime_loader_uses_explicit_file_without_overriding_environment(
@@ -131,7 +139,6 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
     values: dict[str, object] = {
         "app_data_dir": tmp_path,
         "sqlite_db_path": tmp_path / "sqlite" / "app.db",
-        "chroma_persist_dir": tmp_path / "vectorstore",
         "gemini_api_key": None,
         "gemini_model": "gemini-2.5-flash",
         "embedding_model": "all-MiniLM-L6-v2",

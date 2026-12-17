@@ -1,4 +1,4 @@
-"""pgvector-backed document index implementing the same contract as ``ChromaDocumentStore``.
+"""pgvector-backed document index implementing the shared document-index contract.
 
 Isolation: every row carries a ``scope`` (``<tenant>/<workspace>``) and every statement filters on
 it with a bound parameter, so one scope can never read, replace, or delete another's rows. The
@@ -30,13 +30,13 @@ from typing import Any
 
 from src.documents.chunker import DocumentChunk
 from src.documents.embedding import TextEmbedder
-from src.documents.lexical import BM25Index
-from src.documents.pg_migrations import apply_migrations, verify_schema
-from src.documents.vector_store import (
+from src.documents.index_types import (
     DEFAULT_EMBEDDING_BATCH_SIZE,
     RetrievedChunk,
     metadata_matches,
 )
+from src.documents.lexical import BM25Index
+from src.documents.pg_migrations import apply_migrations, verify_schema
 
 ConnectionFactory = Callable[[], Any]
 MAX_QUERY_RESULTS = 200

@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from src.llm.base import LLMConfigurationError, LLMGenerationError, LLMResponse
+from src.llm.dispatch import check_dispatch
 from src.llm.observability import current_purpose, report_served_by, report_usage
 
 LOGGER = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ class _JsonHttpClient:
         """Return ``(json_document, retries_used)`` or raise ``LLMGenerationError``."""
         retries = 0
         for attempt in range(self._max_retries + 1):
+            check_dispatch()
             try:
                 return self._once(url, headers, body), retries
             except _Retryable:

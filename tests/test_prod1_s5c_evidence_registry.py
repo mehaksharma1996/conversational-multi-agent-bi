@@ -230,7 +230,10 @@ def test_an_unsupported_schema_version_is_refused() -> None:
 @pytest.mark.parametrize(
     ("changes", "expected"),
     [
-        ({"expires_on": TODAY}, EvidenceRefusal.EXPIRED),
+        (
+            {"reviewed_on": TODAY - timedelta(days=1), "expires_on": TODAY},
+            EvidenceRefusal.EXPIRED,
+        ),
         (
             {"reviewed_on": TODAY - timedelta(days=10), "expires_on": TODAY - timedelta(days=1)},
             EvidenceRefusal.EXPIRED,
@@ -249,7 +252,10 @@ def test_expired_or_impossibly_dated_evidence_is_refused(
 
 
 def test_expired_evidence_never_reaches_the_gate(root: Path) -> None:
-    stale = {SNAPSHOT: bundle(expires_on=TODAY)}
+    # Both dates are explicit: ``TODAY`` is fixed at collection, while ``bundle()`` defaults
+    # read the clock at run time, so a suite crossing UTC midnight would otherwise build
+    # ``expires_on == reviewed_on`` (INVALID) instead of expired evidence.
+    stale = {SNAPSHOT: bundle(reviewed_on=TODAY - timedelta(days=1), expires_on=TODAY)}
     assert admit(root, stale) is AdmissionDecision.EVIDENCE_EXPIRED
 
 

@@ -69,7 +69,6 @@ def _settings(tmp_path: Path) -> Settings:
     return Settings(
         app_data_dir=tmp_path,
         sqlite_db_path=tmp_path / "sqlite" / "app.db",
-        chroma_persist_dir=tmp_path / "vectorstore",
         gemini_api_key="test-api-key",
         gemini_model="fake-model",
         embedding_model="fake-embedder",

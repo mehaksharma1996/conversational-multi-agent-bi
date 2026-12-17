@@ -298,7 +298,9 @@ class _Repository:
     def __init__(self, workspace: Any) -> None:
         self.workspace = workspace
 
-    def get_workspace(self, workspace_id: str, tenant_id: str) -> Any:
+    def workspace_for_dispatch(
+        self, workspace_id: str, tenant_id: str, collection_id: str | None
+    ) -> Any:
         if (workspace_id, tenant_id) != (SCOPE.workspace_id, SCOPE.tenant_id):
             raise LookupError(workspace_id)
         return self.workspace
