@@ -23,7 +23,7 @@ environment dumps, raw events, database files, document content or user data.
 | `deployment_class` | Explicit owner declaration of `local`, `synthetic` or `confidential_production`. Missing or unknown declarations block review. |
 | `api_auth_mode` | Effective `local` or `oidc` setting. A local identity blocks production and cannot waive encryption. OIDC retains the interim SEC-2 encryption requirement. |
 | `key_valid` | Trusted startup verification that `APP_ENCRYPTION_KEY` decodes to 32 bytes and the intended encrypted store opens. Record only the boolean. |
-| `document_index_backend` | The SEC-2 SQLite evidence path requires `sqlite`. Chroma and pgvector need their own assessment. |
+| `document_index_backend` | The SEC-2 SQLite evidence path requires `sqlite`. `chroma` was removed by SEC-2 and is refused at startup; pgvector needs its own assessment. |
 | `sqlite_encrypted`, `document_index_encrypted` | Both booleans must be true on the same SEC-2 `service.started` event. Configuration intent alone cannot establish on-disk encryption. |
 | `index_canary_passed` | Fresh synthetic index round-trip succeeds with the intended key, rejects missing and incorrect keys without modification, and the plaintext marker is absent from the index and sidecars. A skipped scan leaves this field unset. |
 
