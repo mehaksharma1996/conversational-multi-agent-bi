@@ -32,7 +32,9 @@ def _serve(data: Path) -> Iterator[httpx.Client]:
         port = listener.getsockname()[1]
     executable = sys.executable
     overrides = {"E2E_DATA_DIR": str(data)}
+    creationflags = 0
     if sys.platform == "win32":
+        creationflags = subprocess.CREATE_NO_WINDOW
         # Start the interpreter directly so terminating it also stops the API. The Windows
         # virtual environment executable can be a launcher for a separate Python process.
         executable = str(Path(sys.base_prefix) / "python.exe")
@@ -56,7 +58,7 @@ def _serve(data: Path) -> Iterator[httpx.Client]:
             env=offline_environment(isolated_cwd=data, overrides=overrides),
             stdout=output,
             stderr=subprocess.STDOUT,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            creationflags=creationflags,
         ) as server,
         httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=10) as client,
     ):
