@@ -253,7 +253,12 @@ export function MessageCard({
         {message.sql ? (
           <div className="sql-section">
             <h4>Generated SQL</h4>
-            <pre className="sql-block" tabIndex={0}>
+            <pre
+              className="sql-block"
+              tabIndex={0}
+              role="group"
+              aria-label={`Generated SQL for answer ${position}`}
+            >
               <code>{message.sql}</code>
             </pre>
           </div>

@@ -25,6 +25,7 @@ checked by `tests/test_docs_index.py`, which also fails when a page in `architec
 |---|---|
 | [System overview](architecture/system-overview.md) | Components, query lifecycle, trust boundaries |
 | [Investigation workflow](architecture/investigation-workflow.md) | The multi-agent investigation API, jobs, and states |
+| [Investigation checkpoint acceptance](architecture/investigation-checkpoint-acceptance.md) | INV-12 durable plan-approval checkpoints: ADR 0025 D1–D7 implementation and acceptance evidence (off by default) |
 | [Routing contract](architecture/routing-contract.md) | How questions are routed |
 | [LangGraph SQL approval](architecture/langgraph-sql-approval.md) | The SQL approval interrupt |
 | [Evidence grounding](architecture/evidence-grounding.md) | Evidence grounding and policy-to-SQL verification |
