@@ -206,8 +206,21 @@ docker compose run --rm --no-deps -v "${PWD}/backups:/backup" --entrypoint pytho
 docker compose up -d --wait api
 ```
 
-Restore refuses while the database is in use, verifies before changing anything, and never deletes the
-previous state: with `--replace` it is moved to `/data/api.pre-restore-<UTC stamp>` for you to remove once
+Restore quiescence is enforced, not only documented. The API takes an exclusive operating-system
+lock on `/data/.api.lock` before it reads a restore marker or opens any store, and holds it until it
+stops. `restore` takes the same lock before it inspects the storage root and holds it until it has
+published the pending marker. A restore therefore refuses ("the storage root is in use") while any
+API process runs, even an idle one, and an API that starts during a restore refuses to start. The
+lock lives in the shared `bi-data` volume, so it works between the `api` container and a
+`docker compose run` container on the same Docker host. The operating system releases it when its
+holder exits, including a crash, so no stale lock remains; an interrupted restore is still caught
+by its installation marker. Limits: the lock is advisory, so every writer must take it (the API and
+`restore` do; nothing else writes `/data/api`), and it needs a local filesystem under one kernel. Do
+not place `/data` on a network share. `backup` does not take the lock, so stopping the API before a
+backup remains an operator requirement. Do not modify the archive while a restore runs: `restore`
+verifies the file and then reads it again to install it.
+
+Restore verifies before changing anything, and never deletes the previous state: with `--replace` it is moved to `/data/api.pre-restore-<UTC stamp>` for you to remove once
 satisfied. Backups contain uploaded user data; protect them like the data itself.
 
 The restore command publishes an installation marker beside the storage root before replacing it.

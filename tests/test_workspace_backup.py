@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import sqlite3
+import subprocess
+import sys
 import tarfile
 from collections.abc import Callable
 from contextlib import closing
@@ -560,3 +562,140 @@ def test_a_legacy_chroma_index_is_reported_and_restored_in_place_not_into_the_ne
     [restored] = target.glob(f"*/{workspace_id}/vectorstore/chroma.sqlite3")
     assert restored.read_bytes() == legacy.read_bytes(), "kept byte for byte"
     assert not list(target.glob("*/ws_*/docindex")), "never restored into the SQLite store"
+
+
+# --- DEP-1 (#159): the storage lock enforces API quiescence for restores ------------------------
+
+
+def _hold_lock_in_child(root: Path) -> subprocess.Popen[str]:
+    """Start a separate process that takes the storage lock, as a running API or restore does."""
+    code = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from apps.api.workspace_restore import StorageLock\n"
+        "lock = StorageLock(Path(sys.argv[1]))\n"
+        "print('held', flush=True)\n"
+        "time.sleep(120)\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(root)],
+        cwd=Path(__file__).resolve().parents[1],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None and child.stdout.readline().strip() == "held"
+    return child
+
+
+def test_restore_refuses_while_a_running_api_holds_the_storage_root(
+    backup: tuple[Deployment, Path, str, str],
+) -> None:
+    deployment, archive, workspace_id, _ = backup
+    root = deployment.root / "api"
+    with TestClient(deployment.app()) as client:
+        # The API is idle: no SQLite transaction is open, so only the lock can refuse here.
+        with pytest.raises(BackupError, match="in use"):
+            restore_backup(archive, root, replace=True)
+        assert client.get(f"/api/v1/workspaces/{workspace_id}").status_code == 200
+    assert not list(root.parent.glob("api.pre-restore-*")), "the live root was not moved"
+    assert not marker_exists(installing_marker(root.resolve()))
+    restore_backup(archive, root, replace=True)  # the API released the lock on shutdown
+    assert marker_exists(pending_marker(root.resolve()))
+
+
+def test_negative_control_without_the_lock_an_idle_api_does_not_stop_a_restore(
+    backup: tuple[Deployment, Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SQLite probe alone passes while the API runs idle: the lock is what refuses."""
+    deployment, archive, *_ = backup
+
+    class NoLock:
+        def __init__(self, _root: Path) -> None:
+            pass
+
+        def __enter__(self) -> NoLock:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+        def release(self) -> None:
+            pass
+
+    class ReachedInstallation(Exception):
+        pass
+
+    def stop_at_installation(*_args: object, **_kwargs: object) -> None:
+        raise ReachedInstallation
+
+    monkeypatch.setattr(workspace_backup, "StorageLock", NoLock)
+    monkeypatch.setattr(workspace_backup, "publish_path", stop_at_installation)
+    with TestClient(deployment.app()), pytest.raises(ReachedInstallation):
+        # Every quiescence check passed with the API running; on Linux the swap would follow.
+        restore_backup(archive, deployment.root / "api", replace=True)
+
+
+def test_the_api_refuses_to_start_while_another_process_holds_the_storage_root(
+    tmp_path: Path,
+) -> None:
+    deployment = Deployment("lock_held_start")
+    root = deployment.root / "api"
+    child = _hold_lock_in_child(root.resolve())
+    try:
+        with pytest.raises(RuntimeError, match="in use"), TestClient(deployment.app()):
+            pytest.fail("The API started while the storage root was held")
+        assert not (root / ".metadata").exists(), "startup opened no store"
+    finally:
+        child.kill()
+        child.wait()
+    # The operating system released the dead holder's lock: no stale lock blocks recovery.
+    with TestClient(deployment.app()) as client:
+        assert client.get("/health/ready").status_code == 200
+
+
+def test_the_restore_holds_the_lock_until_its_pending_marker_is_published(
+    backup: tuple[Deployment, Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment, archive, *_ = backup
+    root = (deployment.root / "api").resolve()
+    publish = workspace_backup.publish_path
+    attempts: list[str] = []
+
+    def start_api_during_each_step(source: Path, target: Path, *, replace: bool = True) -> None:
+        with pytest.raises(RuntimeError, match="in use"), TestClient(deployment.app()):
+            pytest.fail("The API started during a restore")
+        attempts.append(target.name)
+        publish(source, target, replace=replace)
+
+    monkeypatch.setattr(workspace_backup, "publish_path", start_api_during_each_step)
+    restore_backup(archive, root, replace=True)
+    assert attempts[-1] == pending_marker(root).name
+    assert len(attempts) == 4  # installing marker, move aside, install, pending marker
+    monkeypatch.setattr(workspace_backup, "publish_path", publish)
+    with TestClient(deployment.app()) as client:
+        assert client.get("/health/ready").status_code == 200
+    assert not marker_exists(pending_marker(root))
+
+
+def test_an_interrupted_restore_leaves_its_marker_but_no_lock(
+    backup: tuple[Deployment, Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment, archive, *_ = backup
+    root = (deployment.root / "api").resolve()
+    publish = workspace_backup.publish_path
+
+    def crash_after_marker(source: Path, target: Path, *, replace: bool = True) -> None:
+        publish(source, target, replace=replace)
+        if target == installing_marker(root):
+            raise KeyboardInterrupt  # the operator or the host stops the restore here
+
+    monkeypatch.setattr(workspace_backup, "publish_path", crash_after_marker)
+    with pytest.raises(KeyboardInterrupt):
+        restore_backup(archive, root, replace=True)
+    # The lock is free again, so it is the durable marker, not the lock, that keeps the API down.
+    from apps.api.workspace_restore import StorageLock
+
+    StorageLock(root).release()
+    with pytest.raises(RuntimeError, match="restore installation is incomplete"):
+        with TestClient(deployment.app()):
+            pytest.fail("Startup accepted an interrupted restore")
