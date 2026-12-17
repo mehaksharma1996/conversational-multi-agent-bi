@@ -448,3 +448,18 @@ def test_a_consent_snapshot_is_required_at_the_decision() -> None:
     pending = fresh.service.restore_proposal(_mint(restart))
     assert isinstance(authority().consent, ConsentSnapshot)
     assert fresh.decide(pending) is not None
+
+
+def test_the_trusted_registry_does_not_retain_sources() -> None:
+    import gc
+
+    from src.orchestration import investigation_proposal_source as module
+
+    restart = _restart()
+    gc.collect()
+    before = len(module._MINTED)
+    source = _mint(restart)
+    assert len(module._MINTED) == before + 1
+    del source
+    gc.collect()
+    assert len(module._MINTED) == before  # only live holders keep a source trusted

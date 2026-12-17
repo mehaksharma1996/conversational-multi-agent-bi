@@ -281,7 +281,10 @@ def decode_checkpoint(
     """
     if not hmac.compare_digest(checkpoint_digest(data), expected_digest):
         raise CheckpointError("digest_mismatch")
-    envelope = _validate(_parse(data))
+    return _content(_validate(_parse(data)), expected_binding)
+
+
+def _content(envelope: _Envelope, expected_binding: CheckpointBinding) -> CheckpointContent:
     if envelope.binding != expected_binding:
         raise CheckpointError("binding_mismatch")
     state = _check_consistency(envelope)
@@ -291,6 +294,44 @@ def decode_checkpoint(
         planning_usage=envelope.planning_usage,
         state=state,
     )
+
+
+def decode_published(
+    data: bytes,
+    *,
+    expected_digest: str,
+    tenant_id: str,
+    workspace_id: str,
+    investigation_id: str,
+    conversation_id: str,
+    plan_digest_value: str,
+    authority_epoch: int,
+    sequence: int,
+) -> CheckpointContent:
+    """``decode_checkpoint`` against a record's published digest and its own binding fields.
+
+    The metadata record holds no approval deadline: the digest it published covers the stored
+    bytes, so once the digest matches, the ``expires_at`` inside is the one that was published,
+    and every other binding field must equal the record's.
+    """
+    if not hmac.compare_digest(checkpoint_digest(data), expected_digest):
+        raise CheckpointError("digest_mismatch")
+    envelope = _validate(_parse(data))
+    try:
+        expected = CheckpointBinding(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            investigation_id=investigation_id,
+            conversation_id=conversation_id,
+            state_version=1,
+            plan_digest=plan_digest_value,
+            authority_epoch=authority_epoch,
+            expires_at=envelope.binding.expires_at,
+            sequence=sequence,
+        )
+    except ValidationError:
+        raise CheckpointError("binding_mismatch") from None
+    return _content(envelope, expected)
 
 
 class InvestigationCheckpointStore:
@@ -360,6 +401,21 @@ class InvestigationCheckpointStore:
             bytes(row[0]), expected_binding=binding, expected_digest=expected_digest
         )
 
+    def load(self, investigation_id: str, sequence: int) -> bytes:
+        """The stored bytes of one checkpoint, unvalidated: pass them to ``decode_published``."""
+        with self._connection(create=False) as connection:
+            try:
+                row = connection.execute(
+                    f"SELECT payload FROM {CHECKPOINT_TABLE} "
+                    "WHERE investigation_id = ? AND sequence = ?",
+                    (investigation_id, sequence),
+                ).fetchone()
+            except Exception:
+                raise CheckpointError("store_unavailable") from None
+        if row is None:
+            raise CheckpointError("checkpoint_missing")
+        return bytes(row[0])
+
     def remove(self, investigation_id: str) -> int:
         """Delete every checkpoint row of one investigation; return how many were removed."""
         with self._connection(create=False) as connection:
@@ -393,5 +449,6 @@ __all__ = [
     "InvestigationCheckpointStore",
     "checkpoint_digest",
     "decode_checkpoint",
+    "decode_published",
     "encode_checkpoint",
 ]

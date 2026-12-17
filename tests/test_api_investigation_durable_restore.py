@@ -1,0 +1,375 @@
+"""INV-12 (#275): a plan pause survives a real application restart, and nothing else does.
+
+Each test builds a fresh FastAPI app on the same data directory (a restart), with durable metadata,
+``APP_ENCRYPTION_KEY`` set, and ``INVESTIGATION_DURABLE_CHECKPOINTS`` on. Planning and execution use
+the scripted reviewed-adapter stand-ins; no provider, network, or private data is involved.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from apps.api.investigation_checkpoints import CheckpointError, InvestigationCheckpointStore
+from apps.api.investigation_store import InvestigationRecordStore
+from apps.api.investigations import InvestigationRuntime, PlanningProvider
+from apps.api.main import create_app
+from tests.investigation_planning_fakes import ENVELOPE, ScriptedDeadlineAdapter, evidence, pricing
+from tests.test_api_auth import TEST_ENCRYPTION_KEY
+from tests.test_api_features import FakeEmbedder, FakeLLM, _settings
+from tests.test_api_investigations import (
+    ScriptedAdapters,
+    _approve,
+    _approve_wave,
+    _create,
+    _proposal,
+    _status,
+    _until,
+)
+from tests.test_utils import isolated_directory_path
+
+pytestmark = pytest.mark.filterwarnings("ignore::ResourceWarning")
+MISSING = ["Which fiscal calendar defines the quarter?"]
+
+
+class CountingAdapters(ScriptedAdapters):
+    """The scripted adapters, with a missing-information question and call counts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.planning_calls = 0
+        self.execution_calls = 0
+
+    def planning(self) -> PlanningProvider:
+        self.planning_calls += 1
+        text = json.dumps(
+            {"plan": self.plan.model_dump(mode="json"), "missing_information": MISSING}
+        )
+        return PlanningProvider(
+            adapter=ScriptedDeadlineAdapter(answers=[text]),
+            evidence=evidence(),
+            pricing=pricing(),
+            envelope=ENVELOPE,
+        )
+
+    def execution(self) -> Any:
+        self.execution_calls += 1
+        return super().execution()
+
+
+class Deployment:
+    def __init__(self, name: str, *, durable: bool = True) -> None:
+        from packages.governance.audit import InMemoryAuditSink
+
+        self.root = isolated_directory_path(name)
+        self.adapters = CountingAdapters()
+        self.audit = InMemoryAuditSink()
+        self.durable = durable
+        self.telemetry: Any = None
+
+    def app(self, *, durable: bool | None = None) -> FastAPI:
+        from packages.observability import InMemoryTelemetrySink
+
+        self.telemetry = InMemoryTelemetrySink()
+        settings = replace(
+            _settings(self.root),
+            durable_metadata=True,
+            investigation_routing_enabled=True,
+            sqlite_encryption_key=TEST_ENCRYPTION_KEY,
+            investigation_durable_checkpoints=self.durable if durable is None else durable,
+        )
+        return create_app(
+            settings=settings,
+            embedder_factory=lambda _model: FakeEmbedder(),
+            llm_client_factory=lambda _settings: FakeLLM(),
+            telemetry_sink=self.telemetry,
+            audit_sink=self.audit,
+            investigation_adapters=self.adapters,
+        )
+
+    def started(self) -> dict[str, Any]:
+        return dict(self.telemetry.named("service.started")[-1].attributes)
+
+    def names(self, name: str) -> list[Any]:
+        return [event for event in self.audit.events if event.name == name]
+
+
+def _records(client: TestClient) -> InvestigationRecordStore:
+    store: InvestigationRecordStore = client.app.state.investigation_records
+    return store
+
+
+def _runtime(client: TestClient) -> InvestigationRuntime:
+    runtime: InvestigationRuntime = client.app.state.investigations
+    return runtime
+
+
+def _consent_exact_provider(client: TestClient, workspace_id: str) -> None:
+    """``_proposal`` adds the scripted execution recipient in process; a restart forgets it."""
+    repository = client.app.state.repository
+    record = repository._workspaces[workspace_id]
+    if "Exact Provider" not in record.consent_recipients:
+        repository._workspaces[workspace_id] = replace(
+            record, consent_recipients=(*record.consent_recipients, "Exact Provider")
+        )
+
+
+def _paused(client: TestClient) -> tuple[str, str, dict[str, Any]]:
+    workspace_id, conversation_id, message_id = _proposal(client)
+    investigation_id = _create(client, conversation_id, message_id).json()["id"]
+    body = _until(client, investigation_id, _status("awaiting_plan_approval", "failed"))
+    assert body["status"] == "awaiting_plan_approval", body
+    return workspace_id, investigation_id, body
+
+
+def _store(client: TestClient, investigation_id: str) -> tuple[InvestigationCheckpointStore, Any]:
+    record = next(r for r in _records(client).records() if r.id == investigation_id)
+    path = _records(client).content_path(record)
+    return InvestigationCheckpointStore(path, encryption_key=TEST_ENCRYPTION_KEY), record
+
+
+def test_an_eligible_plan_pause_survives_two_restarts_unchanged() -> None:
+    deployment = Deployment("inv12_two_restarts")
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, before = _paused(client)
+        store, record = _store(client, investigation_id)
+        assert record.checkpoint_sequence == 1 and record.checkpoint_digest is not None
+        assert store.load(investigation_id, 1)  # encrypted content was published
+    assert len(deployment.names("agent.investigation_proposed")) == 1
+    for _ in range(2):
+        with TestClient(deployment.app()) as client:
+            after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+            assert after["status"] == "awaiting_plan_approval"
+            assert after["proposal"] == before["proposal"]  # original review and deadline
+            assert after["proposal"]["missing_information"] == MISSING
+            assert after["plan"] == before["plan"] and after["plan_digest"] == before["plan_digest"]
+            assert deployment.started()["investigations_restored"] == 1
+            assert deployment.started()["investigations_interrupted"] == 0
+            _, live = _store(client, investigation_id)
+            busy = _create(client, live.conversation_id, live.message_id, key="k2")
+            assert busy.status_code == 409  # the conversation's one slot is taken
+            assert busy.json()["error"]["code"] == "conversation_busy"
+    assert len(deployment.names("agent.investigation_proposed")) == 1  # never a second one
+    reconciled = deployment.names("agent.investigation_reconciled")
+    assert [e.attributes for e in reconciled] == [
+        {
+            "outcome": "success",
+            "investigation_status": "awaiting_plan_approval",
+            "reason": "restored",
+        }
+    ] * 2
+    assert deployment.adapters.planning_calls == 1 and deployment.adapters.execution_calls == 0
+
+
+def test_a_restored_pause_runs_only_after_a_fresh_decision_and_only_once() -> None:
+    deployment = Deployment("inv12_fresh_decision")
+    with TestClient(deployment.app()) as client:
+        workspace_id, investigation_id, before = _paused(client)
+    with TestClient(deployment.app()) as client:
+        _consent_exact_provider(client, workspace_id)
+        assert deployment.adapters.execution_calls == 0  # nothing ran on restore
+        approved = _approve(client, before)
+        assert approved.status_code == 200, approved.text
+        assert _approve(client, before).status_code == 409  # a duplicate decision is refused
+        _until(client, investigation_id, _status("awaiting_sql_approval", "failed"))
+        assert _approve_wave(client, investigation_id).status_code == 202
+        done = _until(client, investigation_id, _status("completed", "completed_partial", "failed"))
+        assert done["status"] == "completed", done
+        assert deployment.adapters.execution_calls == 1
+        store, record = _store(client, investigation_id)
+        assert record.checkpoint_digest is None and record.checkpoint_sequence is None
+        with pytest.raises(CheckpointError, match="checkpoint_missing"):
+            store.load(investigation_id, 1)  # retired: metadata first, then content
+    with TestClient(deployment.app()) as client:  # a finished investigation stays finished
+        assert client.get(f"/api/v1/investigations/{investigation_id}").json()["status"] == (
+            "completed"
+        )
+        assert deployment.started()["investigations_restored"] == 0
+
+
+def test_cancelling_a_restored_pause_retires_its_checkpoint() -> None:
+    deployment = Deployment("inv12_cancel")
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, _ = _paused(client)
+    with TestClient(deployment.app()) as client:
+        assert client.post(f"/api/v1/investigations/{investigation_id}/cancel").is_success
+        store, record = _store(client, investigation_id)
+        assert record.checkpoint_digest is None
+        with pytest.raises(CheckpointError, match="checkpoint_missing"):
+            store.load(investigation_id, 1)
+    with TestClient(deployment.app()) as client:
+        body = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert body["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("damage", ["content_missing", "digest_changed", "feature_off"])
+def test_a_missing_or_mismatched_checkpoint_interrupts(damage: str) -> None:
+    deployment = Deployment("inv12_damage_" + damage)
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, before = _paused(client)
+        store, record = _store(client, investigation_id)
+        if damage == "content_missing":
+            store.remove(investigation_id)
+        if damage == "digest_changed":
+            metadata = client.app.state.repository.metadata_store
+            metadata.save_investigation(replace(record.stored(), checkpoint_digest="0" * 64))
+    with TestClient(deployment.app(durable=damage != "feature_off")) as client:
+        after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert after["status"] == "interrupted" and after["proposal"] is None
+        assert after["explanation_code"] == "interrupted_by_restart"
+        assert _approve(client, before).status_code == 409
+        _, record = _store(client, investigation_id)
+        assert record.checkpoint_digest is None  # retired with the interruption
+    reasons = [e.attributes["reason"] for e in deployment.names("agent.investigation_reconciled")]
+    assert reasons == [
+        {
+            "content_missing": "checkpoint_missing",
+            "digest_changed": "checkpoint_digest_mismatch",
+            "feature_off": "interrupted_by_restart",
+        }[damage]
+    ]
+    assert deployment.adapters.execution_calls == 0
+
+
+def test_a_pause_restored_after_its_deadline_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apps.api import investigations
+
+    deployment = Deployment("inv12_expired")
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, before = _paused(client)
+    deadline = datetime.fromisoformat(before["proposal"]["plan_expires_at"])
+    monkeypatch.setattr(investigations._SystemClock, "now", lambda _self: deadline)
+    with TestClient(deployment.app()) as client:
+        after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert after["status"] == "expired" and after["proposal"] is None
+        _, record = _store(client, investigation_id)
+        assert record.checkpoint_digest is None
+    reasons = [e.attributes for e in deployment.names("agent.investigation_reconciled")]
+    assert reasons == [
+        {"outcome": "success", "investigation_status": "expired", "reason": "approval_expired"}
+    ]
+
+
+def test_a_pause_restored_just_before_its_deadline_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apps.api import investigations
+
+    deployment = Deployment("inv12_before_deadline")
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, before = _paused(client)
+    deadline = datetime.fromisoformat(before["proposal"]["plan_expires_at"])
+    monkeypatch.setattr(
+        investigations._SystemClock, "now", lambda _self: deadline - timedelta(seconds=1)
+    )
+    with TestClient(deployment.app()) as client:
+        after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert after["status"] == "awaiting_plan_approval"
+        assert after["proposal"]["plan_expires_at"] == before["proposal"]["plan_expires_at"]
+
+
+def test_a_changed_schema_refuses_the_restored_plan_at_the_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deployment = Deployment("inv12_schema")
+    with TestClient(deployment.app()) as client:
+        workspace_id, investigation_id, before = _paused(client)
+    with TestClient(deployment.app()) as client:
+        _consent_exact_provider(client, workspace_id)
+        runtime = _runtime(client)
+        monkeypatch.setattr(runtime, "_current_schema", lambda _scope: (("renamed", "text"),))
+        refused = _approve(client, before)
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "schema_changed"
+        after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert after["status"] == "failed"
+        assert deployment.adapters.execution_calls == 0
+
+
+def test_without_durable_checkpoints_a_pause_is_interrupted_as_before() -> None:
+    deployment = Deployment("inv12_off", durable=False)
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, _ = _paused(client)
+        _, record = _store(client, investigation_id)
+        assert record.checkpoint_digest is None  # nothing was published
+    with TestClient(deployment.app()) as client:
+        after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert after["status"] == "interrupted"
+        assert deployment.started()["investigations_restored"] == 0
+
+
+def test_the_wall_clock_used_here_is_utc() -> None:
+    assert datetime.now(UTC).tzinfo is UTC
+
+
+def _rewrite(client: TestClient, record: Any, **changes: Any) -> None:
+    """Write a metadata row directly, as a crash between two commits would have left it."""
+    metadata = client.app.state.repository.metadata_store
+    metadata.save_investigation(replace(record.stored(), **changes))
+
+
+@pytest.mark.parametrize("crash_after", ["checkpoint_written", "record_retired"])
+def test_a_crash_between_the_two_stores_never_authorizes_work(crash_after: str) -> None:
+    deployment = Deployment("inv12_crash_" + crash_after)
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, before = _paused(client)
+        store, record = _store(client, investigation_id)
+        if crash_after == "checkpoint_written":  # content committed, metadata never published
+            _rewrite(client, record, checkpoint_sequence=None, checkpoint_digest=None)
+        else:  # an approval's metadata committed (retired), its content was never removed
+            _rewrite(
+                client, record, status="queued", checkpoint_sequence=None, checkpoint_digest=None
+            )
+    with TestClient(deployment.app()) as client:
+        after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert after["status"] == "interrupted" and after["proposal"] is None
+        assert _approve(client, before).status_code == 409
+        store, _ = _store(client, investigation_id)
+        with pytest.raises(CheckpointError, match="checkpoint_missing"):
+            store.load(investigation_id, 1)  # the orphan was purged when the record settled
+    assert deployment.adapters.execution_calls == 0
+
+
+def test_retired_checkpoints_remain_inaccessible_when_cleanup_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deployment = Deployment("inv12_cleanup_fails")
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, before = _paused(client)
+
+        def unavailable(_record: Any) -> None:
+            raise CheckpointError("store_unavailable")
+
+        monkeypatch.setattr(_runtime(client), "retire_checkpoint", unavailable)
+        assert client.post(f"/api/v1/investigations/{investigation_id}/cancel").is_success
+        store, record = _store(client, investigation_id)
+        assert record.checkpoint_digest is None  # metadata retired first
+        assert store.load(investigation_id, 1)  # the content is an unreachable orphan
+    monkeypatch.undo()
+    for durable in (False, True):  # disabling and re-enabling the feature revives nothing
+        with TestClient(deployment.app(durable=durable)) as client:
+            after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+            assert after["status"] == "cancelled" and after["proposal"] is None
+            assert _approve(client, before).status_code == 409
+            assert deployment.started()["investigations_restored"] == 0
+    assert deployment.adapters.execution_calls == 0
+
+
+@pytest.mark.parametrize("status", ["planning", "queued", "running", "awaiting_sql_approval"])
+def test_every_other_non_terminal_status_is_interrupted(status: str) -> None:
+    deployment = Deployment("inv12_other_" + status)
+    with TestClient(deployment.app()) as client:
+        _, investigation_id, _ = _paused(client)
+        _, record = _store(client, investigation_id)
+        # Even a stale published checkpoint on another status is never restored.
+        _rewrite(client, record, status=status)
+    with TestClient(deployment.app()) as client:
+        after = client.get(f"/api/v1/investigations/{investigation_id}").json()
+        assert after["status"] == "interrupted"
+        assert after["explanation_code"] == "interrupted_by_restart"
+        assert after["job_id"] is None and after["progress"] is None
+        assert deployment.started()["investigations_restored"] == 0
+    assert deployment.adapters.execution_calls == 0

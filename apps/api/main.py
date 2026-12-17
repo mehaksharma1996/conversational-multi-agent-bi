@@ -21,7 +21,7 @@ from apps.api.feature_routes import router as feature_router
 from apps.api.investigation_evidence_routes import router as investigation_evidence_router
 from apps.api.investigation_providers import select_investigation_adapters
 from apps.api.investigation_routes import router as investigation_router
-from apps.api.investigation_store import InvestigationRecord, InvestigationRecordStore
+from apps.api.investigation_store import RESTORED, InvestigationRecord, InvestigationRecordStore
 from apps.api.investigations import InvestigationAdapters, InvestigationRuntime
 from apps.api.job_routes import router as job_router
 from apps.api.metadata_store import MetadataError, MetadataStore
@@ -186,6 +186,9 @@ def create_app(
         metadata=application.state.repository.metadata_store,
         encryption_key=application.state.repository.encryption_key,
         on_terminal=_investigation_ended(observability),
+        on_checkpoint_retired=lambda record: application.state.investigations.retire_checkpoint(
+            record
+        ),
     )
     # Trusted provider configuration comes from this factory's caller (tests inject scripted
     # adapters) or else from server settings through the PROD-1 admission sequence, which admits
@@ -202,6 +205,8 @@ def create_app(
         recorder=observability.recorder,
         adapters=investigation_adapters,
         telemetry=observability.telemetry,
+        durable_checkpoints=active_settings.investigation_durable_checkpoints,
+        encryption_key=application.state.repository.encryption_key,
     )
     application.state.repository.lifecycle_listener = _workspace_lifecycle_listener(
         observability,
@@ -502,7 +507,10 @@ def _start(app: FastAPI) -> None:
         raise RuntimeError(not_writable) from exc
     if not repository.ready() or (audit_ready is not None and not audit_ready()):
         raise RuntimeError(not_writable)
-    reconciled = _reconcile_investigations(app.state.investigation_records, observability)
+    # After workspace recovery and expiry (above), so a restore sees each workspace's final state.
+    reconciled, restored = _reconcile_investigations(
+        app.state.investigation_records, observability, app.state.investigations
+    )
     swept_count = 0
     failures = 0
     # If the metadata database was quarantined, every workspace directory looks orphaned. Keep them
@@ -542,6 +550,7 @@ def _start(app: FastAPI) -> None:
         document_collections_pending=recovery.collections_pending,
         conversations_pending=recovery.conversations_pending,
         investigations_interrupted=reconciled,
+        investigations_restored=restored,
     )
 
 
@@ -561,30 +570,36 @@ def _investigation_ended(observability: ApiObservability) -> Callable[[Investiga
 
 
 def _reconcile_investigations(
-    records: InvestigationRecordStore, observability: ApiObservability
-) -> int:
-    """INV-11 E8: every investigation that was live before this start is ``interrupted``.
+    records: InvestigationRecordStore,
+    observability: ApiObservability,
+    runtime: InvestigationRuntime,
+) -> tuple[int, int]:
+    """INV-11 E8 and INV-12: settle every investigation that was live before this start.
 
-    Runs, grants, waves, and jobs were process-local, so nothing can resume. Each change is audited
-    from the stored record's own tenant (``agent.investigation_reconciled``).
+    Runs, grants, waves, and jobs were process-local, so nothing resumes running. With durable
+    checkpoints on, a plan pause whose checkpoint validates is restored and waits for a fresh
+    decision (ADR 0025); every other one is ``interrupted`` (or ``expired``). Each is audited from
+    the stored record's own tenant with a fixed reason (``agent.investigation_reconciled``).
+    Returns the interrupted or expired count and the restored count.
     """
     try:
         records.load()
-        changed = records.reconcile()
+        settled = records.reconcile(restore=runtime.restore_pause)
     except MetadataError as exc:
         raise RuntimeError(
             f"Investigation records cannot be used; refusing to start. {exc}"
         ) from exc
-    for record in changed:
+    for record, reason in settled:
         observability.recorder.record(
             "agent.investigation_reconciled",
             tenant_id=record.tenant_id,
             resource_id=record.id,
             outcome="success",
             investigation_status=record.status.value,
-            reason=record.explanation_code,
+            reason=reason,
         )
-    return len(changed)
+    restored = sum(1 for _, reason in settled if reason == RESTORED)
+    return len(settled) - restored, restored
 
 
 def _stop(app: FastAPI) -> None:

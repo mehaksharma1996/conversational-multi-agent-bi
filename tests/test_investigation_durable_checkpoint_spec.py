@@ -19,6 +19,7 @@ import sqlite3
 import tarfile
 import zipfile
 from contextlib import closing
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import NoReturn
@@ -150,23 +151,24 @@ def test_an_unreadable_checkpoint_store_interrupts_each_affected_pause() -> None
     _pending("D1", "D7")
 
 
-@_skeleton("D1", "D2", "D3")
 def test_an_eligible_plan_pause_survives_two_restarts_unchanged() -> None:
     """A valid ``awaiting_plan_approval`` record with nonempty missing information survives two
     restarts: one occupied conversation slot, the original review (cost, missing information,
     derived requirements) and ``expires_at``, no second ``agent.investigation_proposed``, and no
     execution, SQL, provider, or retrieval call."""
-    _pending("D1", "D2", "D3")
+    from tests import test_api_investigation_durable_restore as api
+
+    api.test_an_eligible_plan_pause_survives_two_restarts_unchanged()
 
 
-@_skeleton("D1", "D3")
 def test_a_restored_pause_runs_only_after_a_new_decision_and_only_once() -> None:
     """After restore, only the plan-decision endpoint can start work; one approval executes once,
     a duplicate decision is refused, and schema-dependent checks equal an uninterrupted run's."""
-    _pending("D1", "D3")
+    from tests import test_api_investigation_durable_restore as api
+
+    api.test_a_restored_pause_runs_only_after_a_fresh_decision_and_only_once()
 
 
-@_skeleton("D2", "D3")
 @pytest.mark.parametrize(
     "missing_field",
     ["missing_information", "pending_approval", "planning_consent_recipients"],
@@ -178,7 +180,15 @@ def test_incomplete_review_interrupts_even_with_a_matching_digest(missing_field:
     validated empty list is distinguishable from an omitted missing-information field.
     No provider call or SQL query occurs during reconciliation.
     """
-    _pending("D2", "D3")
+    from tests import test_investigation_checkpoints as ck
+
+    ck.test_an_omitted_review_input_is_incomplete_even_with_a_matching_digest(
+        ck._paused(), missing_field
+    )
+    # A decode failure of any kind interrupts at startup with no call (the runtime mapping).
+    from tests import test_api_investigation_durable_restore as api
+
+    api.test_a_missing_or_mismatched_checkpoint_interrupts("digest_changed")
 
 
 def test_concurrent_fresh_decisions_cannot_claim_two_executions() -> None:
@@ -215,12 +225,13 @@ def test_caller_cannot_construct_restored_authority_or_bypass_schema_binding() -
     d3.test_a_changed_schema_refuses_the_source_at_restore_and_later()
 
 
-@_skeleton("D1")
 @pytest.mark.parametrize("status", ["planning", "queued", "running", "awaiting_sql_approval"])
 def test_every_other_non_terminal_status_is_interrupted(status: str) -> None:
     """With the setting on, each of these becomes ``interrupted`` (``interrupted_by_restart``)
     with no usable handle, grant, reservation, wave, or job; terminal records stay as they are."""
-    _pending("D1")
+    from tests import test_api_investigation_durable_restore as api
+
+    api.test_every_other_non_terminal_status_is_interrupted(status)
 
 
 @_skeleton("D1", "D2")
@@ -246,23 +257,38 @@ def test_a_binding_mismatch_interrupts_without_running_a_node(field: str) -> Non
     _pending("D1", "D2")
 
 
-@_skeleton("D6")
 def test_a_restore_never_extends_the_approval_deadline() -> None:
     """Just before, exactly at, and after the earlier of the stored ``expires_at`` and the
     workspace's current expiry: before restores, at or after becomes ``expired``. Extending the
     workspace's retention never extends the approval; an expired workspace stays inaccessible."""
-    _pending("D6")
+    from tests import test_investigation_restored_source as d3
+    from tests.investigation_execution_fakes import reset_replay_registry
+
+    reset_replay_registry()
+    d3.test_the_workspace_expiry_only_shortens_the_carried_deadline()
+    for offset in (timedelta(0), timedelta(microseconds=1)):
+        d3.test_a_restore_at_or_after_the_carried_deadline_registers_nothing(offset)
+    d3.test_a_restore_just_before_the_carried_deadline_still_waits_for_a_decision()
 
 
-@_skeleton("D7")
 def test_restored_planning_usage_must_be_closed_and_complete() -> None:
     """The checkpoint's planning usage must be ``completed`` with zero outstanding reservations
     and equal the record's; otherwise interrupt. Restore rebuilds no ledger (see
     ``tests/test_investigation_plan_pause_budget.py`` for the in-process premise)."""
-    _pending("D7")
+    from tests import test_investigation_checkpoints as ck
+    from tests import test_investigation_restored_source as d3
+
+    paused = ck._paused()
+    for usage in (
+        {"closed_reason": None},
+        {"closed_reason": "exhausted"},
+        {"closed_reason": "completed", "outstanding_reservations": 1},
+    ):
+        ck.test_planning_usage_must_be_closed_and_settled(paused, usage)
+    ck.test_planning_usage_in_the_envelope_matches_the_state(paused)
+    d3.test_minting_requires_closed_planning_usage()
 
 
-@_skeleton("D4")
 @pytest.mark.parametrize(
     "crash_after",
     [
@@ -276,17 +302,27 @@ def test_a_crash_between_the_two_stores_never_authorizes_work(crash_after: str) 
     """Stop the process after each commit of publish and retirement. A missing or mismatched half
     interrupts; an acknowledged decision, cancellation, or expiry never reappears as pending on an
     ordinary restart; orphaned checkpoint rows are purged under the chosen rule."""
-    _pending("D4")
+    from tests import test_api_investigation_durable_restore as api
+
+    if crash_after == "record_published":  # both halves committed: a valid restore
+        api.test_an_eligible_plan_pause_survives_two_restarts_unchanged()
+    elif crash_after == "checkpoint_deleted":  # both halves retired: the approved run
+        api.test_a_restored_pause_runs_only_after_a_fresh_decision_and_only_once()
+    else:
+        api.test_a_crash_between_the_two_stores_never_authorizes_work(crash_after)
 
 
-@_skeleton("D4")
-def test_retired_checkpoints_remain_inaccessible_when_cleanup_cannot_run() -> None:
+def test_retired_checkpoints_remain_inaccessible_when_cleanup_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Retire the metadata, then interrupt cleanup or make the key unavailable.
 
     An orphan cannot reconstruct a pause, including after disabling and re-enabling the feature.
     Verify removal only when the approved lifecycle completes with access to the store.
     """
-    _pending("D4")
+    from tests import test_api_investigation_durable_restore as api
+
+    api.test_retired_checkpoints_remain_inaccessible_when_cleanup_cannot_run(monkeypatch)
 
 
 @_skeleton("D5")
@@ -318,9 +354,11 @@ def test_live_authority_is_rechecked_after_restore(boundary: str, changed: str) 
     _pending("D6")
 
 
-@_skeleton("D7")
 def test_restores_are_reported_with_fixed_codes_apart_from_interruptions() -> None:
     """``agent.investigation_reconciled`` keeps its attributes (status ``awaiting_plan_approval``
     for a restore); ``service.started`` reports restored and interrupted counts separately; audit,
     telemetry, and logs carry codes only, never plan text or missing information."""
-    _pending("D7")
+    from tests import test_api_investigation_durable_restore as api
+
+    api.test_an_eligible_plan_pause_survives_two_restarts_unchanged()  # restored counts
+    api.test_a_missing_or_mismatched_checkpoint_interrupts("content_missing")  # codes only

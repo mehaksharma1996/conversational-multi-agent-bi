@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import secrets
 import threading
 from collections.abc import Callable, Mapping
@@ -45,12 +46,24 @@ from typing import Any, Literal, Protocol
 from apps.api.consent_notices import effective_recipients
 from apps.api.errors import ResourceNotFoundError
 from apps.api.evidence_dispatch import DispatchRetriever
+from apps.api.investigation_checkpoints import (
+    CheckpointBinding,
+    CheckpointError,
+    CheckpointReview,
+    CheckpointSchemaField,
+    InvestigationCheckpointStore,
+    decode_published,
+    encode_checkpoint,
+)
 from apps.api.investigation_content import (
     VerifiedContent,
     read_verified_content,
     stored_evidence_json,
 )
 from apps.api.investigation_store import (
+    APPROVAL_EXPIRED,
+    INTERRUPTED_BY_RESTART,
+    RESTORED,
     InvestigationConflictError,
     InvestigationRecord,
     InvestigationRecordStore,
@@ -108,6 +121,11 @@ from src.orchestration.investigation_execution import (
     InvestigationExecutionRun,
 )
 from src.orchestration.investigation_proposal import InvestigationProposalRun
+from src.orchestration.investigation_proposal_source import (
+    ProposalSource,
+    ProposalSourceError,
+    restored_proposal_source,
+)
 from src.orchestration.tool_gateway import ScriptedExecutionAdmission
 from src.storage.sqlite_store import StoredTable
 
@@ -140,7 +158,9 @@ ErrorCode = Literal[
     "sql_wave_not_pending",
     "legacy_index_requires_reupload",
     "document_index_unavailable",
+    "schema_changed",
 ]
+LOGGER = logging.getLogger(__name__)
 
 
 class InvestigationRequestError(Exception):
@@ -332,7 +352,7 @@ class _Live:
     scope: InvestigationScope
     conversation_id: str
     capabilities: frozenset[str]
-    proposal: InvestigationProposalRun | None = None
+    proposal: InvestigationProposalRun | ProposalSource | None = None
     proposal_review: InvestigationProposal | None = None
     pending_plan: PendingPlanApproval | None = None
     grant: PlanApprovalGrant | None = None
@@ -401,7 +421,13 @@ class InvestigationRuntime:
         adapters: InvestigationAdapters | None = None,
         new_id: Callable[[], str] = lambda: secrets.token_hex(16),
         telemetry: Telemetry | None = None,
+        durable_checkpoints: bool = False,
+        encryption_key: bytes | None = None,
     ) -> None:
+        if durable_checkpoints and encryption_key is None:
+            raise ValueError("Durable investigation checkpoints require an encryption key.")
+        self._durable_checkpoints = durable_checkpoints
+        self._encryption_key = encryption_key
         self._telemetry = telemetry
         self._enabled = enabled
         self._repository = repository
@@ -644,10 +670,168 @@ class InvestigationRuntime:
         with self._lock:
             live.pending_plan = pending
             live.registered = True
+        # INV-12 D4: encrypted content first; the metadata publishes it with the status below.
+        checkpoint = self._publish_checkpoint(record, run, result.proposal, pending, live)
         try:
-            self._records.update(investigation_id, tenant, status=S.AWAITING_PLAN_APPROVAL)
+            self._records.update(
+                investigation_id, tenant, status=S.AWAITING_PLAN_APPROVAL, checkpoint=checkpoint
+            )
         except InvestigationConflictError:
             self.approvals.cancel(live.scope)  # cancelled meanwhile: the proposal goes too
+
+    # --- INV-12: durable plan-pause checkpoints (ADR 0025) ---------------------------------------
+
+    def _checkpoint_store(self, record: InvestigationRecord) -> InvestigationCheckpointStore:
+        return InvestigationCheckpointStore(
+            self._records.content_path(record), encryption_key=self._encryption_key
+        )
+
+    def _publish_checkpoint(
+        self,
+        record: InvestigationRecord,
+        run: InvestigationProposalRun,
+        proposal: InvestigationProposal,
+        pending: PendingPlanApproval,
+        live: _Live,
+    ) -> tuple[int, str] | None:
+        """Write the pause's encrypted checkpoint; ``None`` (restart interrupts) on any failure."""
+        if not self._durable_checkpoints or not self._records.durable:
+            return None
+        try:
+            view = run.state()
+            assert view.proposal_record is not None
+            sequence = (record.checkpoint_sequence or 0) + 1
+            binding = CheckpointBinding(
+                tenant_id=pending.scope.tenant_id,
+                workspace_id=pending.scope.workspace_id,
+                investigation_id=pending.scope.investigation_id,
+                conversation_id=pending.conversation_id,
+                state_version=1,
+                plan_digest=pending.plan_digest,
+                authority_epoch=pending.authority_epoch,
+                expires_at=pending.expires_at,
+                sequence=sequence,
+            )
+            review = CheckpointReview(
+                proposal=proposal,
+                missing_information=tuple(proposal.missing_information),
+                pending_approval=pending,
+                planning_consent_recipients=tuple(
+                    sorted(run.planning_authority.consent_recipients)
+                ),
+                schema_fields=tuple(
+                    CheckpointSchemaField(name=name, logical_type=kind)
+                    for name, kind in run.schema_fields
+                ),
+            )
+            data = encode_checkpoint(
+                binding=binding,
+                review=review,
+                planning_usage=view.proposal_record.planning_usage,
+                state=view.model_dump(mode="json"),
+            )
+            digest = self._checkpoint_store(record).write(binding, data)
+        except Exception:
+            LOGGER.warning("investigation_checkpoint_not_published")
+            return None
+        return sequence, digest
+
+    def retire_checkpoint(self, record: InvestigationRecord) -> None:
+        """Remove a retired pause's encrypted content (its metadata was cleared first)."""
+        if self._encryption_key is None:
+            return  # unreadable without the key; the cleared metadata already makes it unusable
+        if not self._records.content_path(record).is_file():
+            return  # no content was ever written for this workspace
+        self._checkpoint_store(record).remove(record.id)
+
+    def _current_schema(self, scope: InvestigationScope) -> tuple[tuple[str, str], ...]:
+        if scope.dataset_id is None:
+            return ()
+        dataset = self._repository.get_dataset(scope.dataset_id, scope.tenant_id)
+        return tuple(
+            (column.name, _logical_type(column.dtype)) for column in dataset.profile.columns
+        )
+
+    def _schema_current(self, live: _Live) -> bool:
+        """D6: a restored source is usable only while the workspace's schema is unchanged."""
+        source = live.proposal
+        if not isinstance(source, ProposalSource):
+            return True
+        try:
+            source.require_schema(self._current_schema(live.scope))
+        except Exception:
+            return False
+        return True
+
+    def restore_pause(self, record: InvestigationRecord) -> str:
+        """Startup (INV-12 D3/D7): restore one checkpointed plan pause; return a fixed reason.
+
+        Reads and fully validates the checkpoint the record published, mints the trusted
+        source against the workspace's current schema, and re-occupies the approval slot with the
+        carried deadline. Runs no planning, model, SQL, or retrieval call.
+        """
+        if not self._durable_checkpoints or record.checkpoint_sequence is None:
+            return INTERRUPTED_BY_RESTART
+        assert record.checkpoint_digest is not None and record.plan_digest is not None
+        try:
+            workspace = self._repository.get_workspace(record.workspace_id, record.tenant_id)
+        except Exception:
+            return "restore_workspace_unavailable"
+        try:
+            data = self._checkpoint_store(record).load(record.id, record.checkpoint_sequence)
+            content = decode_published(
+                data,
+                expected_digest=record.checkpoint_digest,
+                tenant_id=record.tenant_id,
+                workspace_id=record.workspace_id,
+                investigation_id=record.id,
+                conversation_id=record.conversation_id,
+                plan_digest_value=record.plan_digest,
+                authority_epoch=AUTHORITY_EPOCH,
+                sequence=record.checkpoint_sequence,
+            )
+        except CheckpointError as error:
+            code = error.code
+            return code if code.startswith("checkpoint_") else "checkpoint_" + code
+        scope = content.state.scope
+        assert scope is not None
+        try:
+            current = self._current_schema(scope)
+        except Exception:
+            return "restore_schema_unavailable"
+        review = content.review
+        try:
+            source = restored_proposal_source(
+                state=content.state,
+                pending=review.pending_approval,
+                consent_recipients=review.planning_consent_recipients,
+                schema_fields=review.schema_pairs,
+                current_schema_fields=current,
+            )
+            pending = self.approvals.restore_proposal(
+                source, workspace_expires_at=workspace.expires_at
+            )
+        except ProposalSourceError as error:
+            return "restore_" + error.code
+        except ApprovalRefused as refused:
+            return (
+                APPROVAL_EXPIRED
+                if refused.code == "approval_expired"
+                else ("restore_" + refused.code)
+            )
+        live = _Live(
+            scope=scope,
+            conversation_id=record.conversation_id,
+            capabilities=frozenset(),  # execution runs with the approver's capabilities
+            proposal=source,
+            proposal_review=review.proposal,
+            pending_plan=pending,
+            registered=True,
+            recipients=source.consent_recipients,
+        )
+        with self._lock:
+            self._live[record.id] = live
+        return RESTORED
 
     def _execute(self, ctx: JobContext, investigation_id: str, claim: int) -> None:
         live = self._live[investigation_id]
@@ -666,6 +850,8 @@ class InvestigationRuntime:
             provider = live.execution
             if provider is None:  # resolution failed at approval: never resolve a second one
                 raise ExecutionRunError("execution_provider_unavailable")
+            if not self._schema_current(live):  # D6: rechecked at dispatch, after approval
+                raise ExecutionRunError("schema_changed")
             workspace = self._repository.get_workspace(live.scope.workspace_id, tenant)
             authority = InvestigationAuthority(
                 scope=grant.scope,
@@ -816,6 +1002,10 @@ class InvestigationRuntime:
         if record.status is not S.AWAITING_PLAN_APPROVAL or live is None or not live.registered:
             raise InvestigationRequestError("investigation_not_pending", 409)
         workspace = self._repository.get_workspace(record.workspace_id, tenant_id)
+        if not self._schema_current(live):  # D6: a restored plan's reviewed schema changed
+            self.approvals.revoke(live.scope)
+            self._end(record.id, tenant_id, S.FAILED, explanation="schema_changed")
+            raise InvestigationRequestError("schema_changed", 409)
         request = PlanDecisionRequest(
             decision=decision,
             tenant_id=tenant_id,
@@ -1033,7 +1223,7 @@ class InvestigationRuntime:
         return self._records.get(record.id, record.tenant_id)
 
     def proposal_review(self, record: InvestigationRecord) -> ProposalReviewSnapshot | None:
-        """The trusted live proposal wrapper, never reconstructed after a restart."""
+        """The trusted live review: the proposal run's, or a restored pause's validated one."""
         if record.status is not S.AWAITING_PLAN_APPROVAL:
             return None
         with self._lock:
