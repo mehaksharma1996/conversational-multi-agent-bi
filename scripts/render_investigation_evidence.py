@@ -39,6 +39,10 @@ def render() -> str:
         raise ValueError("A measured public case is missing from the trajectory baseline")
 
     metrics = baseline["metrics"]
+    source_ids = [case["source_case"] for case in specs.values() if case.get("source_case")]
+    distinct_sources = set(source_ids)
+    sourced_public = distinct_sources & public_cases.keys()
+    uncovered_public = public_cases.keys() - results.keys()
     lines = [
         "# Scripted investigation evaluation evidence",
         "",
@@ -71,6 +75,15 @@ def render() -> str:
         "(governance/evaluation.md#scripted-investigation-trajectory-suite).",
         "",
         "## Recorded outcome",
+        "",
+        f"The baseline stores one record for each of {len(results)} distinct trajectory case IDs.",
+        f"{len(source_ids)} trajectory specifications name {len(distinct_sources)} underlying",
+        f"source-case IDs, including {len(sourced_public)} from the public churn fixture.",
+        f"The other {len(specs) - len(source_ids)} specifications have no source-case ID and cover",
+        "scripted scenarios such as approval refusal, cancellation, and fault recovery.",
+        f"The public manifest lists {len(uncovered_public)} additional prompts outside scripted",
+        "trajectory coverage. The artifact gives no repeat-run count or variance estimate.",
+        "Distinct scenario IDs do not establish statistical independence.",
         "",
         "| Trajectory cases | Attempted | Passed | Failed | Not measured |",
         "| ---: | ---: | ---: | ---: | ---: |",

@@ -64,6 +64,12 @@ approval state are process-local.
 These are merged code and regression coverage. This walkthrough makes no measured live-model,
 deployed availability, or parallel throughput claims. See [ADR 0024](../adr/0024-multi-agent-investigation.md).
 
+For an interview, the [scripted evidence report](../evaluation-scripted-results.md) shows what
+the regression fixtures exercise, including expected refusals and interruptions. The
+[Azure reference](../azure-deployment-reference.md) describes how I would host this workflow
+and which decisions still require a real production review. The local Compose verification and
+the Azure design answer different questions.
+
 ## Trade-offs and known limitations
 
 Sequential dispatch simplifies budgets and ordering at the cost of latency. Readback and locking

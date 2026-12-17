@@ -28,15 +28,17 @@ are platform features. The repository has no Azure validation for those configur
 
 ## Monthly USD model
 
-East US, Linux pay-as-you-go, 730 hours per full month, before tax. The **estimate inputs** marked
-Retail were captured in the DEP-1 packet on **2026-12-13**. The official API reference and pricing
-pages below were checked for sourcing on 2026-12-16. The proposed subscription, region and meter
-prices require a fresh quote. The B2s meter in the packet is marked through 2027-01-31.
+East US (`eastus`), Linux pay-as-you-go, 730 hours per full month, before tax. The DEP-1
+packet captured its inputs on **2026-12-13**. On **2026-12-16**, the public Azure Retail
+Prices API returned the same East US rates for Linux B2s, E4 LRS and E6 LRS disk capacity,
+and Standard Key Vault operations. Those are public list meters, not subscription quotes.
+The B2s meter ends on **2027-01-31**. Small-team inputs and other meters remain historical
+estimates or planning assumptions. [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices)
 
 | Line | Demo estimate | Small-team confidential target estimate | Public price source |
 | --- | ---: | ---: | --- |
 | Compute | 40 h × $0.0416 = $1.66; 730 h idle comparison $30.37 | 730 h × $0.0752 = $54.90 | [Retail](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) |
-| Persistent disks | E4 $2.40 + E6 $4.80 = $7.20 | E4 $2.40 + P6 $10.21 = $12.61 | [Managed Disks](https://azure.microsoft.com/en-us/pricing/details/managed-disks/) |
+| Persistent disks | Standard SSD LRS E4, 32 GiB, $2.40 + E6, 64 GiB, $4.80 = $7.20 in capacity meters | E4 $2.40 + P6 $10.21 = $12.61 | [Managed Disks](https://azure.microsoft.com/en-us/pricing/details/managed-disks/) |
 | Key Vault | 1,000 operations × $0.03 / 10,000 = $0.003, if used | Same indicative volume; add any key/certificate meters once chosen | [Key Vault](https://azure.microsoft.com/en-us/pricing/details/key-vault/) |
 | Monitoring | $0 assumed within the packet's 5 GB allowance | 10 GB ingestion assumption; max(0, 10 − confirmed free GB) × current ingestion rate + excess retention. Packet illustration with its 5 GB and $2.30/GB inputs gives $11.50 before retention | [Azure Monitor](https://azure.microsoft.com/en-us/pricing/details/monitor/) |
 | Backup and audit | $0 if the demo is disposable | Stored GB-month × chosen tier rate + storage operations, restore retrieval, replication and any snapshot charges | [Blob Storage](https://azure.microsoft.com/en-us/pricing/details/storage/blobs/) |
@@ -44,8 +46,21 @@ prices require a fresh quote. The B2s meter in the packet is marked through 2027
 | Access and registry | Assumes an existing private access path and approved image source. Add any incremental service cost | VPN and public IP for the VPN endpoint if selected, private endpoints and processed data, private DNS, registry tier, image storage and transfer | [VPN Gateway](https://azure.microsoft.com/en-us/pricing/details/vpn-gateway/) · [Private Link](https://azure.microsoft.com/en-us/pricing/details/private-link/) · [Container Registry](https://azure.microsoft.com/en-us/pricing/details/container-registry/) |
 | Model provider | $0 with external model calls disabled | Pending a reviewed price entry for the exact admitted provider and model | [PROD-1 #198](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/198) |
 
-The scheduled demo's priced infrastructure subtotal is **$8.87** before egress or incremental
-access services. The always-on demo comparison is **$37.57** on the same assumptions. The
+The scheduled demo uses a 2 vCPU, 4 GiB B2s for 40 billable hours a month, for example
+2 hours on each of 20 days. Its priced capacity and operations subtotal is
+**$8.867 ≈ $8.87** (compute $1.664, disks $7.20, optional Key Vault operations $0.003).
+Both disks stay provisioned for the whole month. Storage transactions, snapshots and any
+applicable mounting charges are outside the subtotal. On the verification date, the E4
+and E6 LRS transaction meters were $0.002 per 10,000 operations.
+[Managed Disk pricing](https://azure.microsoft.com/en-us/pricing/details/managed-disks/)
+
+Assume a single operator, an existing approved private access path, no paid identity tier
+or additional VPN, IP, registry or private endpoint, no incremental monitoring ingestion,
+no retained demo backups, and external model calls disabled. The optional Key Vault
+line is for secret operations only. Any live IdP rehearsal still has its own acceptance
+gates and licensing question. Egress and its allowance are outside the price subtotal.
+
+The always-on demo comparison is **$37.57** on the same assumptions. The
 small-team compute, disks and Key Vault subtotal is **$67.51**, or **$79.01** including the
 illustrative log line. Add the unquoted lines for a full monthly estimate. A request to stop the
 guest alone is insufficient to establish that compute billing stopped. Verify the VM reached the

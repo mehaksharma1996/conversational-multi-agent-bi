@@ -27,6 +27,15 @@ in the scripted baseline. The regression checks and baseline policy are describe
 
 ## Recorded outcome
 
+The baseline stores one record for each of 43 distinct trajectory case IDs.
+8 trajectory specifications name 8 underlying
+source-case IDs, including 5 from the public churn fixture.
+The other 35 specifications have no source-case ID and cover
+scripted scenarios such as approval refusal, cancellation, and fault recovery.
+The public manifest lists 3 additional prompts outside scripted
+trajectory coverage. The artifact gives no repeat-run count or variance estimate.
+Distinct scenario IDs do not establish statistical independence.
+
 | Trajectory cases | Attempted | Passed | Failed | Not measured |
 | ---: | ---: | ---: | ---: | ---: |
 | 43 | 43 | 43 | 0 | 0 |
