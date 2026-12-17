@@ -300,8 +300,10 @@ class InvestigationApprovalService:
         approver: ApproverIdentity,
         *,
         consent: ConsentSnapshot,
+        current_deadline: datetime | None = None,
+        check_approver: Callable[[], bool] | None = None,
     ) -> PlanApprovalGrant | None:
-        """Approve (returns the grant) or reject (returns ``None``) a pending plan, or refuse."""
+        """Decide a pending plan with any stricter deadline and live approver check."""
         if type(request) is not PlanDecisionRequest or type(consent) is not ConsentSnapshot:
             raise ApprovalRefused("request_invalid")
         if type(approver) is not ApproverIdentity:
@@ -332,16 +334,22 @@ class InvestigationApprovalService:
                 or plan_digest(view.plan) != record.pending.plan_digest
             ):
                 raise ApprovalRefused("proposal_invalid")
-            if ANALYSIS_RUN_CAPABILITY not in approver.capabilities:
+            if ANALYSIS_RUN_CAPABILITY not in approver.capabilities or (
+                check_approver is not None and not check_approver()
+            ):
                 raise ApprovalRefused("capability_missing")
             if not consent.satisfies(record.consent_recipients):
                 raise ApprovalRefused("consent_missing")
+            if current_deadline is not None and approval_expired(current_deadline, now):
+                self._finish(record, S.EXPIRED, reason="workspace_expired")
+                raise ApprovalRefused("approval_expired")
             self._require_live(scope, record.pending.authority_epoch)
             if request.decision == "reject":
                 self._finish(record, S.PLAN_REJECTED, reason="rejected")
                 return None
-            # The earlier of 24 hours after approval and the workspace's expiry.
             deadline = approval_deadline(now, workspace_expires_at=record.workspace_expires_at)
+            if current_deadline is not None:
+                deadline = min(deadline, current_deadline)
             if approval_expired(deadline, now):  # the workspace expired after registration
                 self._finish(record, S.EXPIRED, reason="workspace_expired")
                 raise ApprovalRefused("approval_expired")

@@ -41,6 +41,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Literal, Protocol
 
 from apps.api.consent_notices import effective_recipients
@@ -247,11 +248,14 @@ class _WorkspaceAuthority:
         clock: _SystemClock,
         recipients: Callable[[InvestigationScope], frozenset[str] | None],
         documents: _DocumentResolver | None = None,
+        *,
+        scope_workspace: Callable[[InvestigationScope], WorkspaceRecord] | None = None,
     ) -> None:
         self._repository = repository
         self._clock = clock
         self._recipients = recipients
         self._documents = documents
+        self._scope_workspace = scope_workspace
 
     def current(self, scope: InvestigationScope, epoch: int) -> AuthorityStatus:
         if epoch != AUTHORITY_EPOCH:
@@ -259,8 +263,12 @@ class _WorkspaceAuthority:
         if self._documents is not None and not self._documents.is_current():
             return AuthorityStatus.REVOKED
         try:
-            workspace = self._repository.workspace_for_dispatch(
-                scope.workspace_id, scope.tenant_id, scope.document_collection_id
+            workspace = (
+                self._scope_workspace(scope)
+                if self._scope_workspace is not None
+                else self._repository.workspace_for_dispatch(
+                    scope.workspace_id, scope.tenant_id, scope.document_collection_id
+                )
             )
         except (LookupError, ResourceNotFoundError):
             return AuthorityStatus.REVOKED
@@ -356,6 +364,7 @@ class _Live:
     proposal_review: InvestigationProposal | None = None
     pending_plan: PendingPlanApproval | None = None
     grant: PlanApprovalGrant | None = None
+    approver_is_current: Callable[[], bool] | None = None
     run: InvestigationExecutionRun | None = None
     job_id: str | None = None
     registered: bool = False
@@ -440,7 +449,12 @@ class InvestigationRuntime:
         self._lock = threading.RLock()
         self._live: dict[str, _Live] = {}
         self._claims = itertools.count(1)
-        self._live_check = _WorkspaceAuthority(repository, self._clock, self._required_recipients)
+        self._live_check = _WorkspaceAuthority(
+            repository,
+            self._clock,
+            self._required_recipients,
+            scope_workspace=self._authority_workspace,
+        )
         self.approvals = InvestigationApprovalService(
             clock=self._clock, live=self._live_check, audit=recorder
         )
@@ -453,13 +467,43 @@ class InvestigationRuntime:
         ``frozenset`` read are atomic, and recipients only ever grow.
         """
         live = self._live.get(scope.investigation_id)
-        if (
-            live is None
-            or live.scope.tenant_id != scope.tenant_id
-            or live.scope.workspace_id != scope.workspace_id
-        ):
+        if live is None or live.scope != scope:
             return None
         return live.recipients
+
+    def _authority_workspace(self, scope: InvestigationScope) -> WorkspaceRecord:
+        live = self._live.get(scope.investigation_id)
+        if live is None or live.scope != scope:
+            raise ResourceNotFoundError("Investigation")
+        if isinstance(live.proposal, ProposalSource):
+            if live.grant is not None and not self._approver_is_current(live.approver_is_current):
+                raise ResourceNotFoundError("Approver")
+            record = self._records.get(scope.investigation_id, scope.tenant_id)
+            return self._restored_workspace(record, scope, live.conversation_id)
+        return self._repository.workspace_for_dispatch(
+            scope.workspace_id, scope.tenant_id, scope.document_collection_id
+        )
+
+    def _restored_workspace(
+        self, record: InvestigationRecord, scope: InvestigationScope, conversation_id: str
+    ) -> WorkspaceRecord:
+        if (record.id, record.tenant_id, record.workspace_id, record.conversation_id) != (
+            scope.investigation_id,
+            scope.tenant_id,
+            scope.workspace_id,
+            conversation_id,
+        ):
+            raise ResourceNotFoundError("Investigation")
+        return self._repository.workspace_for_investigation(
+            scope, conversation_id=conversation_id, message_id=record.message_id
+        )
+
+    @staticmethod
+    def _approver_is_current(check: Callable[[], bool] | None) -> bool:
+        try:
+            return check is not None and check() is True
+        except Exception:
+            return False
 
     @property
     def records(self) -> InvestigationRecordStore:
@@ -658,11 +702,17 @@ class InvestigationRuntime:
         with self._lock:
             live.proposal = run
             live.proposal_review = result.proposal
+        workspace_expires_at = workspace.expires_at
+        if self._durable_checkpoints and self._records.durable:
+            workspace_expires_at = min(
+                workspace_expires_at,
+                self._repository.persist_workspace_expiry(live.scope.workspace_id, tenant),
+            )
         try:
             pending = self.approvals.register_proposal(
                 run,
                 conversation_id=live.conversation_id,
-                workspace_expires_at=workspace.expires_at,
+                workspace_expires_at=workspace_expires_at,
             )
         except ApprovalRefused as refused:
             self._end(investigation_id, tenant, S.FAILED, explanation=refused.code)
@@ -747,7 +797,9 @@ class InvestigationRuntime:
     def _current_schema(self, scope: InvestigationScope) -> tuple[tuple[str, str], ...]:
         if scope.dataset_id is None:
             return ()
-        dataset = self._repository.get_dataset(scope.dataset_id, scope.tenant_id)
+        dataset = self._repository.get_dataset(
+            scope.dataset_id, scope.tenant_id, touch_workspace=False
+        )
         return tuple(
             (column.name, _logical_type(column.dtype)) for column in dataset.profile.columns
         )
@@ -774,7 +826,7 @@ class InvestigationRuntime:
             return INTERRUPTED_BY_RESTART
         assert record.checkpoint_digest is not None and record.plan_digest is not None
         try:
-            workspace = self._repository.get_workspace(record.workspace_id, record.tenant_id)
+            self._repository.workspace_for_dispatch(record.workspace_id, record.tenant_id, None)
         except Exception:
             return "restore_workspace_unavailable"
         try:
@@ -795,6 +847,10 @@ class InvestigationRuntime:
             return code if code.startswith("checkpoint_") else "checkpoint_" + code
         scope = content.state.scope
         assert scope is not None
+        try:
+            workspace = self._restored_workspace(record, scope, record.conversation_id)
+        except (LookupError, ResourceNotFoundError):
+            return "restore_scope_unavailable"
         try:
             current = self._current_schema(scope)
         except Exception:
@@ -850,9 +906,21 @@ class InvestigationRuntime:
             provider = live.execution
             if provider is None:  # resolution failed at approval: never resolve a second one
                 raise ExecutionRunError("execution_provider_unavailable")
+            if isinstance(proposal, ProposalSource):
+                if grant.deadline <= self._clock.now():
+                    raise ExecutionRunError("approval_expired")
+                if (
+                    self._live_check.current(grant.scope, grant.authority_epoch)
+                    is not AuthorityStatus.VALID
+                ):
+                    raise ExecutionRunError("authority_revoked")
             if not self._schema_current(live):  # D6: rechecked at dispatch, after approval
                 raise ExecutionRunError("schema_changed")
-            workspace = self._repository.get_workspace(live.scope.workspace_id, tenant)
+            workspace = (
+                self._authority_workspace(grant.scope)
+                if isinstance(proposal, ProposalSource)
+                else self._repository.get_workspace(live.scope.workspace_id, tenant)
+            )
             authority = InvestigationAuthority(
                 scope=grant.scope,
                 capabilities=live.capabilities,
@@ -872,7 +940,11 @@ class InvestigationRuntime:
                 approvals=self.approvals,
                 grant=grant,
                 live=_WorkspaceAuthority(
-                    self._repository, self._clock, self._required_recipients, documents
+                    self._repository,
+                    self._clock,
+                    self._required_recipients,
+                    documents,
+                    scope_workspace=self._authority_workspace,
                 ),
                 clock=self._clock,
                 cancellation=ctx,
@@ -888,9 +960,13 @@ class InvestigationRuntime:
                 live.run = run
             result = run.run()
         except ExecutionRunError as error:
+            if isinstance(proposal, ProposalSource):
+                self.approvals.revoke(grant.scope)
             self._end(investigation_id, tenant, S.FAILED, explanation=error.code)
             return
         except Exception:
+            if isinstance(proposal, ProposalSource):
+                self.approvals.revoke(grant.scope)
             self._end(investigation_id, tenant, S.FAILED, explanation="execution_failed")
             return
         self._finish_run_job(investigation_id, live, claim, result)
@@ -996,12 +1072,28 @@ class InvestigationRuntime:
         plan_digest_value: str,
         authority_epoch: int,
         follow_up_rounds: int,
+        approver_is_current: Callable[[], bool] | None = None,
     ) -> InvestigationRecord:
         record = self._records.get(investigation_id, tenant_id)
         live = self._live.get(investigation_id)
         if record.status is not S.AWAITING_PLAN_APPROVAL or live is None or not live.registered:
             raise InvestigationRequestError("investigation_not_pending", 409)
-        workspace = self._repository.get_workspace(record.workspace_id, tenant_id)
+        restored = isinstance(live.proposal, ProposalSource)
+        deadline: datetime | None = None
+        check_approver = (
+            partial(self._approver_is_current, approver_is_current) if restored else None
+        )
+        if restored:
+            try:
+                workspace = self._restored_workspace(record, live.scope, live.conversation_id)
+            except (LookupError, ResourceNotFoundError):
+                self.approvals.revoke(live.scope)
+                self._end(record.id, tenant_id, S.FAILED, explanation="authority_revoked")
+                raise InvestigationRequestError("authority_revoked", 409) from None
+            assert live.pending_plan is not None
+            deadline = min(workspace.expires_at, live.pending_plan.expires_at)
+        else:
+            workspace = self._repository.get_workspace(record.workspace_id, tenant_id)
         if not self._schema_current(live):  # D6: a restored plan's reviewed schema changed
             self.approvals.revoke(live.scope)
             self._end(record.id, tenant_id, S.FAILED, explanation="schema_changed")
@@ -1021,7 +1113,13 @@ class InvestigationRuntime:
         if decision == "approve":
             self._resolve_execution(live)  # its recipients join the live check before approval
         try:
-            grant = self.approvals.decide_plan(request, approver, consent=_consent(workspace))
+            grant = self.approvals.decide_plan(
+                request,
+                approver,
+                consent=_consent(workspace),
+                current_deadline=deadline,
+                check_approver=check_approver,
+            )
         except ApprovalRefused as refused:
             if refused.code == "authority_revoked":
                 # PROD-1 S5b: consent no longer covers a recipient this investigation would use
@@ -1036,6 +1134,7 @@ class InvestigationRuntime:
             return self._end(record.id, tenant_id, S.PLAN_REJECTED, explanation=None) or record
         with self._lock:
             live.grant = grant
+            live.approver_is_current = approver_is_current if restored else None
             live.capabilities = capabilities  # execution runs with the approver's capabilities
         record = self._records.update(record.id, tenant_id, status=S.QUEUED)
         claim = self._claim_run_job(live)
@@ -1352,6 +1451,8 @@ class InvestigationRuntime:
             terminal_category=category,
         )
         live = self._live.get(investigation_id)
+        if live is not None:
+            live.approver_is_current = None
         if live is None or not live.registered:
             action = (
                 "agent.investigation_cancelled"

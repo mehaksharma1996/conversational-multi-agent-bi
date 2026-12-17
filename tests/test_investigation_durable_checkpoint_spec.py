@@ -438,16 +438,19 @@ def test_a_restored_backup_never_revives_a_retired_pause(
     assert deployment.adapters.execution_calls == 1  # only the terminal report's original run
 
 
-@_skeleton("D6")
 @pytest.mark.parametrize("boundary", ["before_approval", "before_dispatch"])
 @pytest.mark.parametrize("changed", ["consent", "capability", "ownership", "scope", "expiry"])
-def test_live_authority_is_rechecked_after_restore(boundary: str, changed: str) -> None:
+def test_live_authority_is_rechecked_after_restore(
+    boundary: str, changed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Change one live admission fact after rehydration at the selected authority boundary.
 
     The stored approval window never grows. Refusal admits zero unauthorized provider calls and
     SQL statements, even if approval previously succeeded and the frozen source still validates.
     """
-    _pending("D6")
+    from tests import test_api_investigation_durable_restore as api
+
+    api.assert_restored_authority_refused(boundary, changed, monkeypatch)
 
 
 def test_restores_are_reported_with_fixed_codes_apart_from_interruptions() -> None:

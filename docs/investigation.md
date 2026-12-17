@@ -386,9 +386,12 @@ Method and limits: [evaluation methodology](governance/evaluation.md#scripted-in
   `APP_ENCRYPTION_KEY`. With it on, a plan waiting for approval survives a restart: it keeps its
   original review and deadline and runs only after a fresh decision. Running investigations,
   SQL-wave pauses, and any pause whose checkpoint is missing, damaged, or past its deadline still
-  end `interrupted` (or `expired`). Restoring a workspace backup does not yet invalidate a pause
-  decided after the backup was taken (INV-12 D5 is open), so keep the setting off where backups are
-  restored.
+  end `interrupted` (or `expired`). Managed backup restore interrupts archived pending approvals
+  before readiness. Approval and dispatch recheck the source's workspace, tenant, ownership,
+  consent, and the approver's current API authority. Revalidation uses the active browser session
+  or the verified bearer credential and its expiry. Upstream role changes take effect through
+  session revocation, credential expiry, or refreshed credentials under the existing OIDC policy.
+  Keep durable checkpoint restoration off in deployments until INV-12 acceptance is complete.
 - **Sequential only.** Parallel specialists are not implemented
   ([#150](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/150)).
 - **A budget consequence remains open.** Independent checks spend SQL executions and no limit was raised,

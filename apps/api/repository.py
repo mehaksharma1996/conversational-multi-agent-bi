@@ -38,6 +38,7 @@ from apps.api.metadata_store import (
     key_hash,
     write_payload_atomically,
 )
+from packages.investigation.state import InvestigationScope
 from src.agents.report_agent import BusinessReport
 from src.analytics.pipeline import AnalysisBundle
 from src.charts.chart_builder import ChartSpec
@@ -1060,6 +1061,55 @@ class LocalResourceRepository:
                     raise ResourceNotFoundError("Document collection")
             return workspace
 
+    def workspace_for_investigation(
+        self, scope: InvestigationScope, *, conversation_id: str, message_id: str
+    ) -> WorkspaceRecord:
+        """Resolve a restored investigation's current ownership without extending retention."""
+        with self._lock:
+            owner = scope.tenant_id, scope.workspace_id
+            self.workspace_for_dispatch(scope.workspace_id, scope.tenant_id, None)
+            self._hydrate_workspace_unlocked(scope.workspace_id)
+            workspace = self.workspace_for_dispatch(
+                scope.workspace_id, scope.tenant_id, scope.document_collection_id
+            )
+            conversation = self._conversations.get(conversation_id)
+            message = self._messages.get(message_id)
+            if (
+                conversation is None
+                or (conversation.tenant_id, conversation.workspace_id) != owner
+                or (conversation.dataset_id, conversation.document_collection_id)
+                != (scope.dataset_id, scope.document_collection_id)
+                or message is None
+                or (message.tenant_id, message.workspace_id) != owner
+                or message.conversation_id != conversation_id
+                or message_id not in conversation.message_ids
+                or message.route != "investigation"
+            ):
+                raise ResourceNotFoundError("Investigation source")
+            if scope.dataset_id is not None:
+                dataset = self._datasets.get(scope.dataset_id)
+                if (
+                    dataset is None
+                    or (dataset.tenant_id, dataset.workspace_id) != owner
+                    or not dataset.mapping_confirmed
+                ):
+                    raise ResourceNotFoundError("Dataset")
+            if scope.document_collection_id is not None:
+                collection = self._document_collections[scope.document_collection_id]
+                if collection.status != "ready" or collection.retriever is None:
+                    raise ResourceNotFoundError("Document collection")
+            return workspace
+
+    def persist_workspace_expiry(self, workspace_id: str, tenant_id: str) -> datetime:
+        """Record the effective retention before publishing a durable approval deadline."""
+        with self._lock:
+            workspace = self.workspace_for_dispatch(workspace_id, tenant_id, None)
+            expires_at = workspace.expires_at
+            if self._store is not None and self._persisted_expiry.get(workspace_id) != expires_at:
+                self._store.update_expiry(workspace_id, expires_at)
+                self._persisted_expiry[workspace_id] = expires_at
+            return expires_at
+
     @contextmanager
     def document_change(self, workspace_id: str) -> Iterator[None]:
         """Mark a replacement of the workspace's document index, from before its first write
@@ -1286,9 +1336,13 @@ class LocalResourceRepository:
             self._datasets[dataset.id] = dataset
             return dataset
 
-    def get_dataset(self, dataset_id: str, tenant_id: str) -> DatasetRecord:
+    def get_dataset(
+        self, dataset_id: str, tenant_id: str, *, touch_workspace: bool = True
+    ) -> DatasetRecord:
         with self._lock:
-            return self._owned(self._datasets, dataset_id, tenant_id, "Dataset")
+            return self._owned(
+                self._datasets, dataset_id, tenant_id, "Dataset", touch_workspace=touch_workspace
+            )
 
     def confirm_dataset_mapping(
         self,
@@ -2034,6 +2088,8 @@ class LocalResourceRepository:
         resource_id: str,
         tenant_id: str,
         resource_name: str,
+        *,
+        touch_workspace: bool = True,
     ) -> RecordT:
         pending_workspace = self._pending_index.get(resource_id)
         if pending_workspace is not None:
@@ -2055,8 +2111,11 @@ class LocalResourceRepository:
                 raise ResourceNotFoundError(resource_name)
             workspace = resource_workspace
         if workspace.expires_at <= _now():
-            self._delete_workspace_unlocked(workspace, "retention_expired")
+            if touch_workspace:
+                self._delete_workspace_unlocked(workspace, "retention_expired")
             raise ResourceNotFoundError(resource_name)
+        if not touch_workspace:
+            return record
         touched = self._touch_workspace_unlocked(workspace)
         if isinstance(record, WorkspaceRecord):
             return cast(RecordT, touched)

@@ -16,14 +16,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from apps.api.auth import RequestIdentityProvider
 from apps.api.investigation_checkpoints import CheckpointError, InvestigationCheckpointStore
 from apps.api.investigation_store import InvestigationRecordStore
 from apps.api.investigations import InvestigationRuntime, PlanningProvider
 from apps.api.main import create_app
+from packages.connectors import IdentityContext
+from packages.jobs import JobContext
+from src.agents import sql_agent
 from tests.investigation_planning_fakes import ENVELOPE, ScriptedDeadlineAdapter, evidence, pricing
 from tests.test_api_auth import TEST_ENCRYPTION_KEY
 from tests.test_api_features import FakeEmbedder, FakeLLM, _settings
 from tests.test_api_investigations import (
+    OTHER_TENANT,
     ScriptedAdapters,
     _approve,
     _approve_wave,
@@ -32,6 +37,7 @@ from tests.test_api_investigations import (
     _status,
     _until,
 )
+from tests.test_prod1_s5a_authority_resume import Gate
 from tests.test_utils import isolated_directory_path
 
 pytestmark = pytest.mark.filterwarnings("ignore::ResourceWarning")
@@ -73,7 +79,12 @@ class Deployment:
         self.durable = durable
         self.telemetry: Any = None
 
-    def app(self, *, durable: bool | None = None) -> FastAPI:
+    def app(
+        self,
+        *,
+        durable: bool | None = None,
+        identity_provider: RequestIdentityProvider | None = None,
+    ) -> FastAPI:
         from packages.observability import InMemoryTelemetrySink
 
         self.telemetry = InMemoryTelemetrySink()
@@ -91,6 +102,7 @@ class Deployment:
             telemetry_sink=self.telemetry,
             audit_sink=self.audit,
             investigation_adapters=self.adapters,
+            identity_provider=identity_provider,
         )
 
     def started(self) -> dict[str, Any]:
@@ -132,6 +144,120 @@ def _store(client: TestClient, investigation_id: str) -> tuple[InvestigationChec
     record = next(r for r in _records(client).records() if r.id == investigation_id)
     path = _records(client).content_path(record)
     return InvestigationCheckpointStore(path, encryption_key=TEST_ENCRYPTION_KEY), record
+
+
+class _ChangingIdentity:
+    """The trusted provider can report different capabilities at the next authority check."""
+
+    def __init__(self, tenant_id: str) -> None:
+        self.current = IdentityContext(
+            tenant_id=tenant_id,
+            subject="reviewer",
+            authentication_mode="oidc",
+            roles=frozenset({"analyst"}),
+        )
+        self.next_request: IdentityContext | None = None
+
+    def authenticate(self, _credential: str | None) -> IdentityContext:
+        if self.next_request is not None:
+            identity, self.next_request = self.next_request, None
+            return identity
+        return self.current
+
+
+def assert_restored_authority_refused(
+    boundary: str, changed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment = Deployment("inv12_live_authority")
+    with TestClient(deployment.app()) as client:
+        workspace_id, investigation_id, before = _paused(client)
+        _, record = _store(client, investigation_id)
+    identity = _ChangingIdentity(record.tenant_id)
+    deadline = datetime.fromisoformat(before["proposal"]["plan_expires_at"])
+    with TestClient(deployment.app(identity_provider=identity)) as client:
+        _consent_exact_provider(client, workspace_id)
+        assert deployment.started()["investigations_restored"] == 1
+        runtime = _runtime(client)
+        repository = client.app.state.repository
+        gate = Gate(1)
+        execute = runtime._execute_claimed
+
+        def gated(ctx: JobContext, identifier: str, live: Any, claim: int) -> None:
+            gate.hit()
+            execute(ctx, identifier, live, claim)
+
+        sql_calls: list[str] = []
+        counts: list[str] = []
+        read_query = sql_agent.execute_read_query
+        count_input = deployment.adapters.llm.count_input_tokens
+
+        def counted_sql(database: Any, sql: str, **kwargs: Any) -> Any:
+            sql_calls.append(sql)
+            return read_query(database, sql, **kwargs)
+
+        def counted_input(prompt: str) -> int:
+            counts.append(prompt)
+            return count_input(prompt)
+
+        monkeypatch.setattr(sql_agent, "execute_read_query", counted_sql)
+        monkeypatch.setattr(deployment.adapters.llm, "count_input_tokens", counted_input)
+        if boundary == "before_dispatch":
+            monkeypatch.setattr(runtime, "_execute_claimed", gated)
+        try:
+            if boundary == "before_dispatch":
+                approved = _approve(client, before)
+                assert approved.is_success, approved.text
+                assert gate.entered.wait(10), "execution job did not reach dispatch"
+                grant = runtime._live[investigation_id].grant
+                assert grant is not None and grant.deadline == deadline
+            if changed == "consent":
+                # Change the current snapshot without notifying the runtime. This exercises
+                # its mandatory boundary read independently of the normal withdrawal listener.
+                workspace = repository._workspaces[workspace_id]
+                repository._workspaces[workspace_id] = replace(
+                    workspace, consent_withdrawn_at=datetime.now(UTC)
+                )
+            elif changed == "capability":
+                if boundary == "before_approval":
+                    # The HTTP capability check still sees the original signed-in analyst.
+                    identity.next_request = identity.current
+                identity.current = replace(identity.current, roles=frozenset({"viewer"}))
+            elif changed == "ownership":
+                message = repository._messages[record.message_id]
+                repository._messages[record.message_id] = replace(message, tenant_id=OTHER_TENANT)
+            elif changed == "scope":
+                conversation = repository._conversations[record.conversation_id]
+                repository._conversations[record.conversation_id] = replace(
+                    conversation, workspace_id="ws_" + "d" * 32
+                )
+            else:
+                assert changed == "expiry"
+                monkeypatch.setattr(runtime._clock, "now", lambda: deadline)
+            if boundary == "before_approval":
+                refused = _approve(client, before)
+                assert refused.status_code == 409
+                expected = {
+                    "consent": "authority_revoked",
+                    "capability": "capability_missing",
+                    "ownership": "authority_revoked",
+                    "scope": "authority_revoked",
+                    "expiry": "approval_expired",
+                }
+                assert refused.json()["error"]["code"] == expected[changed]
+                assert runtime._live[investigation_id].grant is None
+        finally:
+            gate.release.set()
+        if boundary == "before_dispatch":
+            after = _until(
+                client, investigation_id, _status("failed", "awaiting_sql_approval", "completed")
+            )
+            assert after["status"] == "failed", after
+            _, record = _store(client, investigation_id)
+            assert record.explanation_code == (
+                "approval_expired" if changed == "expiry" else "authority_revoked"
+            )
+        assert deployment.adapters.planning_calls == 1
+        assert not counts and not deployment.adapters.llm.prompts and not sql_calls
 
 
 def test_an_eligible_plan_pause_survives_two_restarts_unchanged() -> None:
@@ -191,6 +317,45 @@ def test_a_restored_pause_runs_only_after_a_fresh_decision_and_only_once() -> No
             "completed"
         )
         assert deployment.started()["investigations_restored"] == 0
+
+
+def test_a_shortened_retention_bounds_dispatch_even_if_retention_later_extends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deployment = Deployment("inv12_shortened_retention")
+    with TestClient(deployment.app()) as client:
+        workspace_id, investigation_id, before = _paused(client)
+    original_deadline = datetime.fromisoformat(before["proposal"]["plan_expires_at"])
+    shortened = original_deadline - timedelta(hours=1)
+    with TestClient(deployment.app()) as client:
+        _consent_exact_provider(client, workspace_id)
+        runtime = _runtime(client)
+        repository = client.app.state.repository
+        workspace = repository._workspaces[workspace_id]
+        repository._workspaces[workspace_id] = replace(workspace, expires_at=shortened)
+        gate = Gate(1)
+        execute = runtime._execute_claimed
+
+        def gated(ctx: JobContext, identifier: str, live: Any, claim: int) -> None:
+            gate.hit()
+            execute(ctx, identifier, live, claim)
+
+        monkeypatch.setattr(runtime, "_execute_claimed", gated)
+        try:
+            approved = _approve(client, before)
+            assert approved.is_success, approved.text
+            assert gate.entered.wait(10)
+            grant = runtime._live[investigation_id].grant
+            assert grant is not None and grant.deadline == shortened
+            assert repository._workspaces[workspace_id].expires_at == shortened
+            repository._workspaces[workspace_id] = workspace
+            monkeypatch.setattr(runtime._clock, "now", lambda: shortened)
+        finally:
+            gate.release.set()
+        _until(client, investigation_id, _status("failed"))
+        _, record = _store(client, investigation_id)
+        assert record.explanation_code == "approval_expired"
+        assert not deployment.adapters.llm.prompts
 
 
 def test_cancelling_a_restored_pause_retires_its_checkpoint() -> None:
