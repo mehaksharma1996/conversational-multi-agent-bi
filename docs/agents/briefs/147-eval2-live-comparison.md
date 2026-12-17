@@ -119,6 +119,20 @@ comparisons in S4 need S2b.
 - the judge input envelope below;
 - content-free events.
 
+**S3 hardening (2026-12-17, offline).** Two fail-closed gaps in the spend guard are fixed, with
+negative controls:
+1. A reservation now settles at most once, and only as the exact object the guard issued. Before
+   this fix, a second settlement or an altered copy subtracted the reservation again, lowering the
+   committed spend under the ceiling. Now it aborts with `settlement_invalid` and keeps the
+   committed amount.
+2. An operator cancellation during a judge call (`KeyboardInterrupt`) now ends the run with
+   `cancelled`, keeps the reservation committed, and re-raises the signal. Before this fix, only
+   `Exception` was caught, so a caller that swallowed the signal could keep spending.
+
+The caps stay unchanged (USD 10, 250 calls). Workload splitting is not detectable inside one
+process: each run needs its own approved budget, and separate runs are an owner control.
+Authorized spend remains $0.
+
 `tests/e2e/workflow_comparison_live.py` prints the plan and runs preflight. Even when every guard
 passes it stops with `live_executor_unavailable`. S2's refusal of a live judge is unchanged, and the
 rubric fingerprint is unchanged.

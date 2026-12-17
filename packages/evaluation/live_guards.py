@@ -126,6 +126,8 @@ REFUSAL_CODES: Final = frozenset(
         "usage_unreported",
         "reservation_exceeded",
         "reservation_invalid",
+        "settlement_invalid",
+        "cancelled",
         "hidden_retry",
         "identity_mismatch",
         # judge envelope
@@ -536,6 +538,9 @@ class SpendGuard:
     """Reserve every call's worst case before it is made; settle only on confirmed usage.
 
     Once aborted, the guard refuses every further reservation: a run never continues by itself.
+    Each reservation settles at most once, and only as the exact object :meth:`reserve` issued: a
+    second settlement, a copy, or an altered reservation would release spend that was never
+    accounted for, so it aborts the run and keeps everything committed.
     """
 
     ceiling_usd: Decimal
@@ -548,6 +553,7 @@ class SpendGuard:
     input_tokens: int = 0
     output_tokens: int = 0
     aborted: str | None = None
+    _outstanding: dict[int, Reservation] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """A guard is never built around the hard caps, whoever constructs it."""
@@ -581,6 +587,7 @@ class SpendGuard:
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
         reservation = Reservation(component, usd, input_tokens, output_tokens)
+        self._outstanding[id(reservation)] = reservation
         self.log.add(
             LiveEvent(
                 "reserved",
@@ -593,6 +600,9 @@ class SpendGuard:
 
     def settle(self, reservation: Reservation, actual_usd: Decimal | None) -> None:
         """Replace a reservation by its measured cost; ``None`` (no usage) keeps it and aborts."""
+        if self._outstanding.get(id(reservation)) is not reservation:
+            self.abort("settlement_invalid")  # unknown, copied, or already settled
+        del self._outstanding[id(reservation)]
         if not isinstance(actual_usd, Decimal) or not actual_usd.is_finite() or actual_usd < 0:
             self.abort("usage_unreported")
         self.committed_usd += actual_usd - reservation.usd
@@ -607,7 +617,17 @@ class SpendGuard:
             )
         )
 
+    @property
+    def outstanding(self) -> int:
+        """Reservations issued and not yet settled; each stays fully committed."""
+        return len(self._outstanding)
+
     def abort(self, code: str) -> NoReturn:
+        self.stop(code)
+        raise LiveRunAborted(code)
+
+    def stop(self, code: str) -> None:
+        """Record the run's end without raising, for a caller that must re-raise its own error."""
         if self.aborted is None:
             self.aborted = code
             self.log.add(
@@ -618,7 +638,6 @@ class SpendGuard:
                     committed_micro_usd=_micro(self.committed_usd),
                 )
             )
-        raise LiveRunAborted(code)
 
 
 # --- the judge envelope --------------------------------------------------------------------------
@@ -729,6 +748,12 @@ class BudgetedJudgeTransport:
         except Exception:  # noqa: BLE001 - any provider error is an uncertain outcome
             self._guard.abort("uncertain_outcome")
             raise  # unreachable: abort always raises
+        except BaseException:
+            # An operator cancellation (for example ``KeyboardInterrupt``) mid-call: the provider
+            # may still bill it. The reservation stays committed and the run ends; the original
+            # signal is re-raised so the process stops as asked.
+            self._guard.stop("cancelled")
+            raise
         if reply.attempts != 1:
             self._guard.abort("hidden_retry")
         if reply.served_model != self._planned_model:
