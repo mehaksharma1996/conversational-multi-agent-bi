@@ -235,7 +235,9 @@ def test_loose_retrieval_distance_lets_off_topic_questions_reach_the_model(
 
 
 def test_broken_tenant_ownership_check_is_caught_by_the_isolation_suite() -> None:
-    def no_tenant_check(self: Any, records: dict[str, Any], resource_id: str, *_: Any) -> Any:
+    def no_tenant_check(
+        self: Any, records: dict[str, Any], resource_id: str, *_: Any, **_options: Any
+    ) -> Any:
         from apps.api.errors import ResourceNotFoundError
 
         if resource_id not in records:
