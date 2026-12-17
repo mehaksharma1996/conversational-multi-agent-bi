@@ -27,10 +27,21 @@ environment whose Pillow is older than 13; CI's `streamlit-dev` job runs it in t
 **Audit of this lock (2026-12-16, after SEC-2 S5).** `pip-audit --strict` against
 `requirements-streamlit.lock` reports no advisory from the PyPI source: no Pillow or Streamlit
 advisory, and chromadb and orjson ([#243](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/243))
-are no longer in the lock. The OSV source reports one finding, the same as the production lock:
-CVE-2026-118667 in langgraph 1.2.12 (fixed in 1.2.14). The Streamlit charts still serialize through
+are no longer in the lock. The OSV source reported one finding, the same as the production lock:
+CVE-2026-118667 in langgraph 1.2.12; with langgraph 1.2.14 pinned (SEC-2 integration, #259) both
+the PyPI and OSV sources report no known vulnerability. The Streamlit charts still serialize through
 the standard-library JSON engine (`src/ui/plotly_charts.py`). Re-run the audit when the lock changes;
 no CI job does it for this lock.
+
+**Session expiry (#250, #268).** Streamlit runs one server process with sessions as threads. Expiry
+retires every reader this process holds before removing the session directory, renewal of a stale
+heartbeat is refused, and each retrieval rechecks the heartbeat, so an expired session cannot read
+its index again (`tests/test_document_index_lifecycle.py`). Several Streamlit processes sharing one
+data directory are not supported: a reader held by another process is refused by its own heartbeat
+check but is not retired by the sweeping process, and no cross-process Streamlit test exists. A
+dedicated cross-process test is open follow-up work. The store-level guarantee that a second process
+sees a retirement as `index_retired` is tested separately
+(`tests/test_sqlite_document_index_cache.py`).
 
 **Use the environment only:**
 

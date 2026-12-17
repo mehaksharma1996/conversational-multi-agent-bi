@@ -48,6 +48,12 @@ query whose edit no longer applies the policy's values falls back to the documen
   from axe. Nothing here claims WCAG conformance.
 - Browser verification ran in Chromium on Windows. Firefox, WebKit, and real devices are untested.
 - The scripted-model journeys do not measure real-model accuracy.
+- Windows only (SEC-2 follow-up usability defect): if another process (MCP, a backup or
+  antivirus tool) holds a workspace's document index open when its documents are deleted, the
+  retired index file cannot be removed. Uploading PDFs to that workspace then fails closed with
+  "The workspace's document index cannot be written" until the file is removed. Nothing is
+  exposed: the retired index answers no retrieval. On Linux, including the supported production
+  containers, the file is removed at deletion and the behaviour does not occur.
 
 ## Troubleshooting
 
@@ -57,6 +63,7 @@ query whose edit no longer applies the policy's values falls back to the documen
 | "Your earlier workspace is no longer available." | It expired (default 24 h of inactivity), was deleted, or the API runs without `DURABLE_METADATA=true` and restarted. A new workspace was created; re-upload. |
 | Error with *Retry workspace* on load | The API was unreachable or unhealthy. Check `/health/ready`, then retry. No new workspace is created while this error shows. |
 | "These documents were indexed by a retired search backend. Upload the PDFs again to search them." | The workspace's documents were indexed before the SQLite document index became the default (SEC-2 S4). The workspace, its data and its history are kept; document questions are refused until the PDFs are uploaded again on the Documents stage. |
+| "The workspace's document index cannot be written" on a document upload (Windows, after a document deletion) | Another process held the retired index open during the deletion, so its file was kept (see Known limitations). Close the process holding the file, then delete the workspace (export anything you need first) and upload again in a new workspace; workspace deletion removes the directory once nothing holds it open. Retention expiry also removes it. Waiting or retrying the upload alone does not help. |
 | "The search index for these documents cannot be used." | The workspace's document index is missing, damaged, or encrypted with a different `APP_ENCRYPTION_KEY`. Remove the indexed documents and upload the PDFs again; the file is never rebuilt or overwritten in place. |
 | Sample questions are greyed out | The demo table must be confirmed (schema step) and, for model-backed questions, the data-sharing notice accepted. Policy and hybrid questions also need the policy PDF. |
 | "Could not reach the server" / "took too long" | Network failure or the 120 s client timeout. Your question is put back in the box; send it again. |

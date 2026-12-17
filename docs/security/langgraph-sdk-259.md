@@ -51,3 +51,19 @@ Treat a runtime upgrade as a separate owner decision outside SEC-2. Before integ
 verify wheel provenance, repeat the checks on Python 3.12 and Linux, and explicitly check
 answered interrupts in `get_state` snapshots and approval resume behavior. The earlier
 Windows result covers only the cases exercised there.
+
+## Resolution in the SEC-2 integration (2026-12-16)
+
+The owner approved the runtime upgrade as a narrow change: `langgraph==1.2.12` became `1.2.14` in
+`requirements.txt`, `requirements.lock` and `requirements-streamlit.lock`, and nothing else changed.
+Every 1.2.14 requirement (`langchain-core>=1.4.7`, `langgraph-checkpoint>=4.1.0`,
+`langgraph-prebuilt>=1.1.0,<1.2.0`, `langgraph-sdk>=0.4.6`) is met by the existing pins; the PyPI
+wheel's sha256 is `e3f5f8ff4259f9281b73ff50fc9ef5cc3b025b8936b8283ecdca7cc0c4128690`, licence MIT.
+`pip-audit` against both locks then reports no known vulnerability from either the PyPI or the OSV
+source, and neither lock contains chromadb or orjson.
+
+Regression evidence on Windows: the full suite on Python 3.14 (5,855 passed; the 2 failures were a
+UTC-midnight fixture skew, fixed by #261 and reproduced deterministically before and after), 85/85
+offline evaluations with no difference from the frozen baseline, and 2,888 graph, checkpoint,
+approval, resume and routing tests on Python 3.12. Linux runs in CI. The exposure assessment above
+is unchanged: the application does not use RemoteGraph or the SDK client.
