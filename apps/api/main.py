@@ -512,8 +512,12 @@ def _start(app: FastAPI) -> None:
     not_writable = "Workspace or audit storage is not writable; refusing to start."
     root = repository.storage_root
     # First, before reading markers or opening any store: a restore holds this lock from before it
-    # inspects the root until it publishes the pending marker, so the two never overlap.
-    app.state.storage_lock = StorageLock(root)
+    # inspects the root until it publishes the pending marker, so the two never overlap. A held lock
+    # refuses as "in use"; storage where the lock cannot even be created refuses as not writable.
+    try:
+        app.state.storage_lock = StorageLock(root)
+    except OSError as exc:
+        raise RuntimeError(not_writable) from exc
     try:
         if marker_exists(installing_marker(root)):
             raise RuntimeError("Workspace restore installation is incomplete; refusing to start.")
