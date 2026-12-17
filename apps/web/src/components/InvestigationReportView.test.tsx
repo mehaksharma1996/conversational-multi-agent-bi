@@ -217,7 +217,9 @@ describe("the evidence inspector", () => {
   it("covers SQL, preview rows, the hypothesis board, derived values, citations, and findings", async () => {
     await show();
     expect(screen.getByRole("heading", { name: "Evidence inspector" })).toBeInTheDocument();
-    expect(screen.getByText(/^SELECT quarter_start/)).toBeInTheDocument();
+    const sql = screen.getByRole("region", { name: "Executed SQL for task h1_rate, attempt 1" });
+    expect(sql).toHaveTextContent(/^SELECT quarter_start/);
+    expect(sql).toHaveAttribute("tabindex", "0");
     const rows = screen.getByRole("group", { name: /Rows returned by task h1_rate: showing 2 of 2/ });
     expect(within(rows).getByRole("columnheader", { name: "numerator" })).toBeInTheDocument();
     expect(within(rows).getByRole("cell", { name: "null" })).toBeInTheDocument();
@@ -238,6 +240,7 @@ describe("the evidence inspector", () => {
     const first = await show({ ...base, evidence: [{ ...query, sql: null, sql_state: "restricted" }] });
     expect(screen.getByText(/SQL text needs permission to run analyses/)).toBeInTheDocument();
     expect(screen.queryByText(/^SELECT/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /Executed SQL for task/ })).not.toBeInTheDocument();
     first.unmount();
     await show({ ...base, evidence: [{ ...query, sql: null, sql_state: "not_recorded" }] });
     expect(screen.getByText(/executed SQL was not recorded/)).toBeInTheDocument();

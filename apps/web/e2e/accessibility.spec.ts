@@ -307,6 +307,69 @@ test("axe baseline: error banner", async ({ page }) => {
   await expectNoAxeViolations(page);
 });
 
+test("a section whose code cannot load is stated in place; the workbench keeps working (UI-7)", async ({ page }) => {
+  await routeWorkspace(page);
+  let finishRequest!: () => void;
+  const pendingRequest = new Promise<void>((resolve) => { finishRequest = resolve; });
+  await page.route("**/assets/DocumentUpload-*.js", async (route) => {
+    await pendingRequest;
+    await route.abort("failed");
+  }, { times: 1 });
+  try {
+    await page.goto("/#documents", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("status").filter({ hasText: "Loading the document stage" })).toBeVisible();
+  } finally {
+    finishRequest();
+  }
+
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The document stage could not be loaded.");
+  await expect(alert.getByRole("button", { name: "Reload page" })).toBeEnabled();
+  await expectNoAxeViolations(page);
+
+  // The shell and the other sections are unaffected.
+  await page.getByRole("link", { name: /Data/ }).click();
+  await expect(page.getByLabel("CSV or Excel file")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await page.getByRole("link", { name: /Documents/ }).click();
+  const reload = alert.getByRole("button", { name: "Reload page" });
+  await reload.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("PDF documents")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expectNoAxeViolations(page);
+});
+
+test("a chart drawing that cannot load leaves its summary and data table (UI-7)", async ({ page }) => {
+  await routeTabularJourney(page, true);
+  await page.route("**/assets/PlotlyChart-*.js", (route) => route.abort("failed"));
+  await reachSchemaReview(page);
+  await page.getByRole("button", { name: "Confirm schema" }).click();
+  await page.getByRole("button", { name: "Open analysis" }).click();
+  await page.getByRole("button", { name: "Run deterministic analysis" }).click();
+
+  const figure = page.getByRole("figure", { name: "Amount trend" });
+  await expect(figure.getByRole("status")).toHaveText(
+    "The chart drawing could not be loaded. The summary and table give its values.",
+  );
+  await expect(figure).toHaveAccessibleDescription(/the total amount is 1,025/);
+  await figure.getByText("Show the data as a table").focus();
+  await page.keyboard.press("Enter");
+  const table = figure.getByRole("table", { name: "Amount trend" });
+  await expect(table.getByRole("cell", { name: "1,025" })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(figure.getByRole("region", { name: "Amount trend data" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Analysis dashboard" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 812 });
+  await expect(table).toBeVisible();
+  await expect
+    .poll(() => page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"))
+    .toBeLessThanOrEqual(0);
+  await expectNoAxeViolations(page);
+});
+
 test("keyboard-only journey reaches content in order with visible focus and no trap", async ({ page }) => {
   await routeWorkspace(page);
   await page.goto("/");
