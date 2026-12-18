@@ -22,7 +22,7 @@ from pathlib import Path
 import httpx
 
 from tests.e2e.investigation_app import MODEL_CALL_LOG
-from tests.test_api_investigations import (
+from tests.investigation_api_client import (
     _approve,
     _approve_wave,
     _create,

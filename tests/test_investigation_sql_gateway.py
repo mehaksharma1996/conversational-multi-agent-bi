@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -25,7 +25,6 @@ from packages.investigation.gateway import AuthorityStatus
 from packages.investigation.state import InvestigationScope, restore_state
 from src.agents.sql_agent import execute_sql
 from src.documents.retriever import Retriever
-from src.llm.base import LLMResponse
 from src.llm.gemini_client import GeminiClient
 from src.orchestration import tool_gateway
 from src.orchestration.tool_gateway import (
@@ -40,7 +39,7 @@ from src.orchestration.tool_gateway import (
     SQLEvidencePayload,
     SQLHandle,
 )
-from src.storage.sqlite_store import SQLiteStore, StoredTable
+from src.storage.sqlite_store import StoredTable
 from tests.investigation_fixtures import (
     SCOPE,
     LiveAuthority,
@@ -51,19 +50,16 @@ from tests.investigation_fixtures import (
     running_state,
     sql_task,
 )
+from tests.investigation_sql_fakes import CANARY, GOOD_SQL, ScriptedSQL, TableResolverSpy, _table
 from tests.test_investigation_tool_gateway import (
     CAP,
     MAX_INPUT,
     NOW,
     Cancellation,
     Clock,
-    ExactAdapter,
     exact_authority,
 )
-from tests.test_utils import isolated_database_path
 
-CANARY = "CANARY-row-value-4417"
-GOOD_SQL = 'SELECT "quarter", AVG("churned") AS churn_rate FROM "uploaded_data" GROUP BY "quarter"'
 BROKEN_SQL = 'SELECT "quarter" FROM "uploaded_data" GROUP BY 5'  # valid, but fails in SQLite
 POLICY_SQL = (
     'SELECT "quarter", COUNT(*) AS n FROM "uploaded_data" WHERE "churned" = 1 GROUP BY "quarter"'
@@ -73,40 +69,7 @@ CHURNED_ONLY = {
 }
 
 
-def _table(**extra: list[object]) -> StoredTable:
-    data: dict[str, list[object]] = {
-        "quarter": ["Q1", "Q1", "Q2", "Q2"],
-        "segment": ["smb", "ent", "smb", CANARY],
-        "churned": [1, 0, 1, 1],
-    }
-    return SQLiteStore(isolated_database_path("inv_sql")).save_dataframe(pd.DataFrame(data | extra))
-
-
 # --- spies --------------------------------------------------------------------------------------
-
-
-@dataclass(eq=False)
-class ScriptedSQL(ExactAdapter):
-    """The honest exact adapter, answering each call with the next scripted SQL text."""
-
-    script: list[str] = field(default_factory=lambda: [GOOD_SQL])
-
-    def generate_once(self, prompt: str, *, max_output_tokens: int) -> LLMResponse:
-        self.text = self.script[min(len(self.prompts), len(self.script) - 1)]
-        return super().generate_once(prompt, max_output_tokens=max_output_tokens)
-
-
-class TableResolverSpy:
-    def __init__(self, table: StoredTable | None, error: Exception | None = None) -> None:
-        self.table = table
-        self.error = error
-        self.calls: list[tuple[InvestigationScope, int]] = []
-
-    def resolve(self, scope: InvestigationScope, epoch: int) -> StoredTable | None:
-        self.calls.append((scope, epoch))
-        if self.error is not None:
-            raise self.error
-        return self.table
 
 
 class NoDocuments:

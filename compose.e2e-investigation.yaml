@@ -26,3 +26,4 @@ services:
       E2E_DATA_DIR: /data/e2e-investigation
     volumes:
       - ./tests:/app/tests:ro
+      - ./sample_data:/app/sample_data:ro # synthetic fixtures that the scripted adapters import

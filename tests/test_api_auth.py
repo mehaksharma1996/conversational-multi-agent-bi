@@ -17,7 +17,7 @@ from apps.api.errors import AuthenticationError, AuthenticationUnavailableError
 from apps.api.main import create_app
 from config.settings import Settings
 from src.utils.identity import derive_tenant_id
-from tests.test_utils import isolated_directory_path
+from tests.test_utils import TEST_ENCRYPTION_KEY, isolated_directory_path
 
 ISSUER = "https://identity.example.test"
 AUDIENCE = "conversational-bi-api"
@@ -27,9 +27,6 @@ JWKS_URL = f"{ISSUER}/.well-known/jwks.json"
 @pytest.fixture
 def signing_key() -> RSAKey:
     return RSAKey.generate_key(auto_kid=True)
-
-
-TEST_ENCRYPTION_KEY = bytes.fromhex("3c" * 32)  # synthetic, test-only
 
 
 def _settings(root: Path, *, auth_mode: str = "oidc") -> Settings:

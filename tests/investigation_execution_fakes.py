@@ -32,6 +32,13 @@ from src.orchestration.tool_gateway import SCRIPTED_EXECUTION_ADMISSION
 from src.storage.query_executor import QueryTimeoutError
 from src.storage.sqlite_store import StoredTable
 from tests.investigation_fixtures import APPROVED_AT, SCOPE, LiveAuthority, churn_plan
+from tests.investigation_gateway_fakes import (
+    MAX_INPUT,
+    Clock,
+    SpyResolver,
+    SpyRetriever,
+    exact_authority,
+)
 from tests.investigation_planning_fakes import Cancellation as PlanningCancellation
 from tests.investigation_planning_fakes import FakeClock as PlanningClock
 from tests.investigation_planning_fakes import LiveAuthority as PlanningLive
@@ -42,14 +49,7 @@ from tests.investigation_planning_fakes import (
     evidence,
     pricing,
 )
-from tests.test_investigation_sql_gateway import GOOD_SQL, ScriptedSQL, TableResolverSpy, _table
-from tests.test_investigation_tool_gateway import (
-    MAX_INPUT,
-    Clock,
-    SpyResolver,
-    SpyRetriever,
-    exact_authority,
-)
+from tests.investigation_sql_fakes import GOOD_SQL, ScriptedSQL, TableResolverSpy, _table
 
 DOCUMENT_ANSWER = "Prices rose by 5% last quarter. Source 1"
 SQL_PROMPT_MARKER = "careful SQLite analyst"
