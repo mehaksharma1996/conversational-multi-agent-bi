@@ -1,0 +1,29 @@
+# Test-only overlay for the DEP-1 (#159) container investigation smoke. NOT a production setting.
+#
+# It runs the real API image with the scripted, bounded investigation adapters from
+# tests/e2e/investigation_app.py: every investigation boundary (routing, planning admission, plan
+# approval, the SQL wave approval, the guarded SQL gateway, jobs, persistence, reporting) is the
+# production code, and no model provider is called. The tests directory is mounted read-only from
+# the checkout; the image itself never contains it, and an HTTP request cannot select this app.
+#
+#   docker compose -f compose.yaml -f compose.e2e-investigation.yaml up -d --wait api web
+#   docker compose -f compose.yaml -f compose.e2e-investigation.yaml exec -T api \
+#     python -m tests.e2e.compose_investigation_smoke --base-url http://web:8080
+services:
+  api:
+    command:
+      - uvicorn
+      - --factory
+      - tests.e2e.investigation_app:build_scripted_app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --no-server-header
+      - --timeout-graceful-shutdown
+      - "20"
+    environment:
+      E2E_DATA_DIR: /data/e2e-investigation
+    volumes:
+      - ./tests:/app/tests:ro
+      - ./sample_data:/app/sample_data:ro # synthetic fixtures that the scripted adapters import

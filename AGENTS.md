@@ -89,7 +89,7 @@ document retrieval, anomaly detection, visualization, and report generation.
 - `Dockerfile.api`, `Dockerfile.web`, `compose.yaml`, and `docker/nginx/` define the local container topology;
   `ops/` holds audit backup/restore scripts.
 - `tests/` contains the pytest suite.
-- `compose.e2e.yaml` is test-only and mounts deterministic providers that must never be referenced
+- `compose.e2e.yaml` and `compose.e2e-investigation.yaml` are test-only and mount deterministic providers that must never be referenced
   by production images, default Compose configuration, or request-selectable code.
 
 ## Technology

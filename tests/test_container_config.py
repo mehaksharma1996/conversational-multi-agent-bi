@@ -7,7 +7,11 @@ release depends on. The Compose smoke test in CI exercises the real images.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -108,6 +112,52 @@ def test_deterministic_browser_providers_are_absent_from_production_configuratio
     assert "e2e_fake_app" not in production
     assert "deterministic-browser-test" not in production
     assert "compose.e2e.yaml" not in production
+    assert "compose.e2e-investigation.yaml" not in production
+    assert "investigation_app" not in production
+
+
+def test_the_api_image_copies_no_test_code() -> None:
+    copied = [line.split()[1] for line in DOCKERFILE_API.splitlines() if line.startswith("COPY ")]
+    assert not [path for path in copied if path.startswith("tests")]
+
+
+def test_the_investigation_overlay_mounts_tests_read_only_and_selects_scripted_adapters() -> None:
+    overlay = yaml.safe_load((ROOT / "compose.e2e-investigation.yaml").read_text(encoding="utf-8"))
+    api = overlay["services"]["api"]
+    assert api["volumes"] == ["./tests:/app/tests:ro", "./sample_data:/app/sample_data:ro"]
+    assert "tests.e2e.investigation_app:build_scripted_app" in api["command"]
+    assert set(overlay["services"]) == {"api"}
+
+
+@pytest.mark.parametrize(
+    "module", ["tests.e2e.investigation_app", "tests.e2e.compose_investigation_smoke"]
+)
+def test_the_overlay_modules_import_with_only_what_the_container_has(
+    module: str, tmp_path: Path
+) -> None:
+    """The API image has no pytest, and the overlay mounts only ``tests`` and ``sample_data``."""
+    assert not re.search(r"^pytest", (ROOT / "requirements.txt").read_text("utf-8"), re.MULTILINE)
+    overlay = yaml.safe_load((ROOT / "compose.e2e-investigation.yaml").read_text(encoding="utf-8"))
+    mounted = [v.split(":")[0].removeprefix("./") for v in overlay["services"]["api"]["volumes"]]
+    ignored = shutil.ignore_patterns("__pycache__", "node_modules", "web")
+    for name in ("apps", "config", "packages", "scripts", "src", *mounted):
+        shutil.copytree(ROOT / name, tmp_path / name, ignore=ignored)
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1])\n"
+        "sys.modules['pytest'] = sys.modules['_pytest'] = None\n"
+        f"import {module}\n"
+        f"assert sys.modules[{module!r}].__file__.startswith(sys.argv[1])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-P", "-c", code, str(tmp_path)],
+        cwd=tmp_path,
+        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
 
 
 def test_api_state_lives_in_named_volumes_and_orphans_are_swept() -> None:

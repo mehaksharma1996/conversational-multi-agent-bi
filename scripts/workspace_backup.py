@@ -9,8 +9,10 @@ every workspace the database knows, and a manifest of SHA-256 digests. ``verify`
 check the manifest, reject unsafe archive members, run SQLite integrity checks on the metadata and
 on every plaintext index or content database, and confirm ownership: each file sits under the
 tenant that its metadata row names, each upload matches its recorded digest, and nothing is present
-that metadata does not own. ``restore`` refuses to touch a storage root while the API holds its
-database, and never deletes the previous state: it is moved aside.
+that metadata does not own. ``restore`` takes the storage lock that the API holds for its whole
+lifetime (``.<root>.lock`` beside the root), so it refuses while the API runs and the API cannot
+start until the restore has published its pending marker. It never deletes the previous state: it
+is moved aside.
 
 Document indexes (SEC-2 S4). The SQLite index ``docindex/index.sqlite3`` is copied byte for byte:
 an encrypted index stays encrypted in the archive and after restore, and is covered by its manifest
@@ -46,6 +48,8 @@ from typing import Any
 
 from apps.api.metadata_store import SCHEMA_VERSION
 from apps.api.workspace_restore import (
+    StorageLock,
+    StorageLockHeld,
     installing_marker,
     marker_exists,
     pending_marker,
@@ -444,6 +448,17 @@ def restore_backup(
     if not report.ok:
         raise BackupError("Refusing to restore: " + " ".join(sorted(set(report.problems))))
     storage_root = storage_root.resolve()
+    try:
+        lock = StorageLock(storage_root)
+    except StorageLockHeld as exc:
+        raise BackupError("The storage root is in use; stop the API first.") from exc
+    with lock:
+        _install_verified(archive_path, storage_root, replace=replace)
+    return report
+
+
+def _install_verified(archive_path: Path, storage_root: Path, *, replace: bool) -> None:
+    """Install a verified archive; the caller holds the storage lock for the whole call."""
     installing = installing_marker(storage_root)
     pending = pending_marker(storage_root)
     if marker_exists(installing) or marker_exists(pending):
@@ -509,7 +524,6 @@ def restore_backup(
         if not publication_started:
             shutil.rmtree(staging, ignore_errors=True)
         raise
-    return report
 
 
 # --- command line --------------------------------------------------------------------------------

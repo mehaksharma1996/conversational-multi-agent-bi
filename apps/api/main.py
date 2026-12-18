@@ -34,6 +34,7 @@ from apps.api.repository import LocalResourceRepository, WorkspaceRecord
 from apps.api.routes import router
 from apps.api.sessions import InMemorySessionStore
 from apps.api.workspace_restore import (
+    StorageLock,
     clear_pending_restore,
     installing_marker,
     marker_exists,
@@ -101,6 +102,7 @@ def create_app(
             _start(app)
         except BaseException:
             app.state.repository.close()
+            _release_storage_lock(app)
             raise
         try:
             yield
@@ -509,6 +511,13 @@ def _start(app: FastAPI) -> None:
     audit_ready = getattr(observability.audit_sink, "ready", None)
     not_writable = "Workspace or audit storage is not writable; refusing to start."
     root = repository.storage_root
+    # First, before reading markers or opening any store: a restore holds this lock from before it
+    # inspects the root until it publishes the pending marker, so the two never overlap. A held lock
+    # refuses as "in use"; storage where the lock cannot even be created refuses as not writable.
+    try:
+        app.state.storage_lock = StorageLock(root)
+    except OSError as exc:
+        raise RuntimeError(not_writable) from exc
     try:
         if marker_exists(installing_marker(root)):
             raise RuntimeError("Workspace restore installation is incomplete; refusing to start.")
@@ -642,10 +651,18 @@ def _reconcile_investigations(
 def _stop(app: FastAPI) -> None:
     app.state.job_executor.shutdown()
     app.state.repository.close()
+    _release_storage_lock(app)
     app.state.observability.telemetry.emit("service.stopped")
     trace_manager: TraceManager | None = app.state.trace_manager
     if trace_manager is not None:
         trace_manager.shutdown()
+
+
+def _release_storage_lock(app: FastAPI) -> None:
+    lock: StorageLock | None = getattr(app.state, "storage_lock", None)
+    if lock is not None:
+        app.state.storage_lock = None
+        lock.release()
 
 
 def _workspace_lifecycle_listener(

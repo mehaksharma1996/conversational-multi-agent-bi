@@ -3,9 +3,9 @@
   Back up the audit-log volume to <Destination>\audit-<UTC timestamp>.tar.gz (default .\backups).
 
 .DESCRIPTION
-  Only the audit log is backed up. Workspace data (bi-data) is deliberately excluded:
-  API metadata is process-local, so workspace files cannot be restored to a usable state
-  and they are short-lived by retention policy. See docs/operations/local-containers.md.
+  Only the audit log is backed up here. Workspace state (bi-data) holds user content and has
+  its own verified backup and restore, scripts/workspace_backup.py (ADR 0022); see
+  "Backup and restore (workspace state)" in docs/operations/local-containers.md.
 #>
 param([string]$Destination = "backups")
 
