@@ -266,6 +266,26 @@ jobs:
           archive="$(ls backups/audit-*.tar.gz | head -n 1)"
           sh ops/restore.sh "${archive}"
           python3 scripts/compose_smoke.py --expect-local-only
+      - name: Workspace restore refuses beside a running API container, then restores once it stops
+        run: |
+          workspace_backup() {
+            docker compose run --rm --no-deps -T --entrypoint python api -m scripts.workspace_backup "$@"
+          }
+          docker compose stop api
+          workspace_backup backup --storage-root /data/api --output /data/ci-workspaces.tar.gz
+          workspace_backup verify /data/ci-workspaces.tar.gz
+          docker compose up -d --wait --wait-timeout 300 api
+          # The API is idle but running: its lock on the shared volume must stop the restore container.
+          if output="$(workspace_backup restore /data/ci-workspaces.tar.gz --storage-root /data/api --replace 2>&1)"; then
+            echo "a restore ran beside a live API container"; exit 1
+          fi
+          echo "${output}"
+          echo "${output}" | grep -q "storage root is in use"
+          docker compose stop api
+          workspace_backup restore /data/ci-workspaces.tar.gz --storage-root /data/api --replace
+          docker compose up -d --wait --wait-timeout 300 api
+          docker compose exec -T api python -c "import pathlib, sys; sys.exit(pathlib.Path('/data/.api.restore-pending').exists())"
+          python3 scripts/compose_smoke.py --expect-local-only
       - name: Streamlit compatibility profile
         run: docker compose --profile streamlit up -d --wait streamlit
       - name: Real browser PDF, citation, hybrid, and export journey with test-only providers

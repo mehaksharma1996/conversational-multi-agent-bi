@@ -94,8 +94,8 @@ deployment authorization. Owner review, exact-build evidence and protected green
 
 ### Backup restore and pending approvals
 
-When durable INV-12 recovery is implemented, treat the approved restore-marker behavior as part
-of the exact-build restore rehearsal. Rehearse an archive containing both a pending approval
+INV-12 durable recovery is implemented (#278) and off by default. Treat its restore-marker behavior
+as part of the exact-build restore rehearsal. Rehearse an archive containing both a pending approval
 since cancelled on the source system and a valid terminal report. Interrupt reconciliation
 before the marker clears and restart. The service must not serve until invalidation is durable.
 The restored pending approval must remain unusable and the terminal report must remain intact.
