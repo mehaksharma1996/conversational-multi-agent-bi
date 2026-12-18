@@ -1,5 +1,35 @@
 # Repository hygiene inventory
 
+## December 16, 2026 update
+
+The snapshot contains 83 worktrees, 108 local branches, 111 cached origin refs (including
+`origin/HEAD`), and 43 open GitHub pull requests. GitHub `main` was
+`3a442694617b91bba0a056479164a2d1adcc95da`. The tables further down retain the November snapshot
+for provenance. Use the decisions below for the reviewed items and recheck each current tip and
+worktree status before acting on any older row.
+
+| Item | Classification and evidence | Proposed action |
+| --- | --- | --- |
+| #231 docs index and hygiene | The exact branch tip `6775b0e` is an ancestor of main. The ongoing walkthroughs are on the separate `sprint/e-hire` branch. | Retire the merged branch and clean worktree only with item-specific approvals. Keep `sprint/e-hire`. |
+| #223 EVAL-3 and #230 INV-12 ADR | Main contains tips `281f988` and `b1bd4c3`. ADR 0025 still has Proposed status. EVAL-3 acceptance and INV-12 implementation are separate from retention of these branch tips. | Treat the original branches as obsolete candidates. Keep INV-12/13 design and implementation worktrees. |
+| #225 UI-4 and #226 UI-5 | Main contains tips `7ed8abd` and `2c25614`. The data-ready focus correction reached main with UI-7 (#277). | Review the original clean branches and worktrees for retirement. |
+| #224 schema focus and #228 lazy-panel wait | Main contains tips `3897a74` and `b9d5664`. The later delayed-commit focus fix reached main with UI-7 (#277). | Review the original clean branches and worktrees for retirement. |
+| #244 chart JSON and #246 orjson parent changes | Rechecked 2026-12-17: SEC-2 (#276) merged as `ab22d90`, and GitHub records #244 and #246 as merged with it. The explicit Plotly serializer is on main. | No further integration needed. Branch and worktree retirement still needs item-specific approval. |
+| #248 Chroma and tracing | Rechecked 2026-12-17: merged with #276 as `ab22d90`. Main refuses `DOCUMENT_INDEX_BACKEND=chroma` at startup and keeps the separate tracing guard. | No further integration needed. Retirement needs item-specific approval. |
+| #258, #260 and #267–#270 | Rechecked 2026-12-17: #267–#270 show as merged. #258 (`050921a`) and #260 (`e4d49bd`) are still open drafts, but both tips are ancestors of main through `ab22d90`. | Close #258 and #260 as superseded only with the owner's approval. Keep refs until retirement is approved. |
+| #253 | Rechecked 2026-12-17: still an open draft. Its tip `c5675ac` is not an ancestor of main, but `git cherry` finds all three commits on main as equivalent patches, merged with #277. | Close as superseded only with the owner's approval. |
+| #264 | Rechecked 2026-12-17: merged with #277 as `541b901`. | No further integration needed. Retirement needs item-specific approval. |
+| #265 | Rechecked 2026-12-17: still an open draft. Its tip `7ecdaa4` has six documentation commits that are not on main, including changes to ADR 0025 and a restart and dispatch test plan. | Keep. Reconcile its content with INV-12 (#278) as part of the ADR 0025 review. |
+| #266 | Rechecked 2026-12-17: merged as `723d1a0`. | No further integration needed. Retirement needs item-specific approval. |
+| #273 (`sprint/e-hire`) | The walkthroughs, evaluation report and Azure reference are the remaining Iteration 2 integration. | Keep until merged. |
+| `integration/iteration2-sprint-local`, detached rehearsals, and active SEC-2 worktrees | An integration or detached HEAD may preserve evidence even when its commits appear reachable elsewhere. The main security integration merged as `ab22d90` (#276). | Keep with their current owners until retirement is approved. |
+| Primary checkout and dirty linked worktrees | The primary checkout has Architecture HTML, its visual check, a stack dump and a repository audit draft. UI-7, INV-12, DEP-1, consent, expiry and journal worktrees have local changes. | Preserve the primary checkout and all local changes; confirm ownership before acting on artifacts. |
+| Open Dependabot PRs | Remediation and dependency replacements can share affected packages. Branch ancestry alone does not establish version or advisory coverage. | Keep under the existing dependency review. |
+
+Ancestry was checked with `git merge-base --is-ancestor <tip> <base>`. Candidates with unresolved
+ownership, newer local commits, divergent remote tips, or ignored evidence stay under review.
+Approval log for this update: no cleanup actions taken or approved.
+
 HIRE-4 ([#207](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/207)).
 A snapshot taken on **2026-11-17** of the maintainer's local clone and the GitHub remote: worktrees,
 branches, and untracked local files, each with a **proposed** action. Nothing listed here has been

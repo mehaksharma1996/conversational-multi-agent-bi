@@ -15,7 +15,7 @@ waiver are in [ADR 0010](../adr/0010-local-container-release.md).
                                  │  /health/*    ─┤
                                  ▼               │
                                 api (uvicorn, uid 10001, :8000, not published)
-                                 │  ├── /data    bi-data    workspace SQLite/Chroma (short-lived)
+                                 │  ├── /data    bi-data    workspace SQLite and document index (short-lived)
                                  │  ├── /audit   bi-audit   append-only audit log
                                  │  ├── /models  bi-models  Hugging Face model cache
                                  │  └── /tmp     tmpfs

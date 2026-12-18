@@ -13,6 +13,22 @@ checked by `tests/test_docs_index.py`, which also fails when a page in `architec
 - [Portfolio walkthrough](portfolio-walkthrough.md) and [screenshots](portfolio-screenshots.md).
 - [Browser demo walkthrough](operations/demo-walkthrough.md) (about 8 minutes).
 
+## Interview walkthroughs
+
+Short engineering walkthroughs (under 10 minutes each). Each links to code, tests, and ADRs, and
+ends with trade-offs, known limitations, and next steps. `tests/test_walkthrough_links.py` checks
+that every link and code reference resolves.
+
+- [Investigation orchestration and human approval](walkthroughs/approval-and-orchestration.md)
+- [Guarded SQL at every execution boundary](walkthroughs/guarded-sql.md)
+- [Append-only, hash-chained audit and content-free telemetry](walkthroughs/audit-and-telemetry.md)
+- [A bounded model adapter and fail-closed metering (PROD-1)](walkthroughs/bounded-model-adapter.md)
+- [How we evaluate an investigation](walkthroughs/evaluation-evidence.md), with the
+  [scripted evaluation results](evaluation-scripted-results.md)
+
+The [Azure deployment reference](azure-deployment-reference.md) is a design and cost estimate. Nothing is
+deployed.
+
 ## Decisions (ADRs)
 
 - [ADR index](adr/README.md): every architecture decision record with its status. No ADR is currently

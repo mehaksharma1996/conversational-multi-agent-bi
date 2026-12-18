@@ -1,6 +1,6 @@
 # Investigation deployment evidence (DEP-1)
 
-**Release status: blocked.** The [Compose stack](../../compose.yaml) at `3a44269` is a
+**Release status: blocked.** The [Compose stack](../../compose.yaml) at `723d1a0` is a
 single-operator, loopback-only development environment. The checks below exercise a proposed
 review record with synthetic data. They neither configure a server nor verify a deployed system.
 
@@ -56,7 +56,7 @@ such a record exists. The deployment options and the tier requirements are in th
   investigation through nginx and the API image with the test-only `compose.e2e-investigation.yaml`
   overlay (plan approval, a stale digest and a duplicate decision refused, the SQL wave approval, one
   report, a rejected plan with no SQL wave, and no model call), after checking that the image itself
-  carries no test code. That is scripted evidence, not a model result: review SEC-1, UI-6c, UI-7,
+  carries no test code. Main run [50217758357](https://github.com/mehaksharma1996/conversational-multi-agent-bi/actions/runs/50217758357) passed it. That is scripted evidence, not a model result: review SEC-1, UI-6c, UI-7,
   EVAL-2 and PROD-1 evidence before a real-model readiness claim.
 - **HIRE-2 (#205).** Retain EVAL-1 scripted results separately from EVAL-2 measured comparisons
   and indicative benchmarks. Regenerate all tables from committed inputs including failures,
