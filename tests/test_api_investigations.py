@@ -8,8 +8,6 @@ reviewed bounded adapter would be; production (no injection) fails closed.
 from __future__ import annotations
 
 import json
-import time
-from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -17,7 +15,6 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import Client
 
 from apps.api.dependencies import get_identity
 from apps.api.investigations import ExecutionProvider, PlanningProvider
@@ -27,23 +24,24 @@ from packages.governance import InMemoryAuditSink
 from packages.investigation import InvestigationStatus
 from packages.observability import InMemoryTelemetrySink
 from src.orchestration.tool_gateway import SCRIPTED_EXECUTION_ADMISSION
+from tests.investigation_api_client import (
+    QUESTION,
+    _approve,
+    _approve_wave,
+    _create,
+    _proposal_over_http,
+    _status,
+    _until,
+)
 from tests.investigation_execution_fakes import RoutedAdapter
 from tests.investigation_fixtures import plan_of, sql_task
 from tests.investigation_planning_fakes import ENVELOPE, ScriptedDeadlineAdapter, evidence, pricing
 from tests.test_api_features import FakeEmbedder, FakeLLM, _settings
 from tests.test_investigation_sql_gateway import GOOD_SQL
 from tests.test_investigation_tool_gateway import EXACT_ENVELOPE, MAX_INPUT
-from tests.test_utils import isolated_directory_path, thread_stacks
+from tests.test_utils import isolated_directory_path
 
-QUESTION = "Why did customer churn increase last quarter?"
 OTHER_TENANT = "b" * 32
-CSV = (
-    b"transaction_date,amount,merchant,customer_id,quarter,segment,churned\n"
-    b"2026-01-01,10,Shop A,C-1,Q1,smb,1\n"
-    b"2026-01-02,75,Shop B,C-2,Q1,ent,0\n"
-    b"2026-04-01,20,Shop A,C-3,Q2,smb,1\n"
-    b"2026-04-02,30,Shop C,C-4,Q2,ent,1\n"
-)
 
 
 class ScriptedAdapters:
@@ -110,105 +108,10 @@ def _proposal(client: TestClient, *, workspace_id: str | None = None) -> tuple[s
     return workspace_id, conversation_id, message_id
 
 
-def _proposal_over_http(client: Client, *, workspace_id: str | None = None) -> tuple[str, str, str]:
-    """A workspace, conversation, and INV-9 proposal message over a confirmed churn table."""
-    if workspace_id is None:
-        workspace_id = client.post("/api/v1/workspaces").json()["id"]
-    upload = client.post(
-        f"/api/v1/workspaces/{workspace_id}/tabular-uploads",
-        files={"file": ("churn.csv", CSV, "text/csv")},
-    )
-    dataset_id = client.post(
-        f"/api/v1/tabular-uploads/{upload.json()['id']}/dataset", json={}
-    ).json()["id"]
-    mapping = {
-        "amount": "amount",
-        "date": "transaction_date",
-        "customer_id": "customer_id",
-        "merchant": "merchant",
-        "location": None,
-        "label": None,
-    }
-    assert client.put(f"/api/v1/datasets/{dataset_id}/schema-mapping", json=mapping).is_success
-    consent_path = f"/api/v1/workspaces/{workspace_id}/consent"
-    notice = client.get(consent_path).json()["notice"]
-    consent = client.put(
-        consent_path,
-        json={
-            "accepted": True,
-            "notice_version": notice["version"],
-            "notice_digest": notice["digest"],
-        },
-    )
-    assert consent.is_success, consent.text
-    conversation_id = client.post(
-        f"/api/v1/workspaces/{workspace_id}/conversations", json={"dataset_id": dataset_id}
-    ).json()["id"]
-    message = client.post(
-        f"/api/v1/conversations/{conversation_id}/messages", json={"question": QUESTION}
-    )
-    assert message.status_code == 201 and message.json()["route"] == "investigation", message.text
-    return workspace_id, conversation_id, message.json()["id"]
-
-
-def _create(client: Client, conversation_id: str, message_id: str, key: str = "k1") -> Any:
-    return client.post(
-        f"/api/v1/conversations/{conversation_id}/investigations",
-        json={"message_id": message_id},
-        headers={"Idempotency-Key": key},
-    )
-
-
-def _until(client: Client, investigation_id: str, done: Callable[[dict[str, Any]], bool]) -> Any:
-    deadline = time.monotonic() + 60  # generous: a cold first job imports models
-    while True:
-        body = client.get(f"/api/v1/investigations/{investigation_id}").json()
-        if done(body):
-            return body
-        if time.monotonic() > deadline:
-            raise AssertionError(_stalled(client, body))
-        time.sleep(0.05)
-
-
-def _stalled(client: Client, body: dict[str, Any]) -> str:
-    """Why a wait timed out: the record, its linked job, and every thread's stack."""
-    job = None
-    if body.get("job_id"):
-        job = client.get(f"/api/v1/jobs/{body['job_id']}").json()
-    return f"investigation {body.get('status')!r} timed out; job={job}\n{thread_stacks()}"
-
-
-def _status(*statuses: str) -> Callable[[dict[str, Any]], bool]:
-    return lambda body: body.get("status") in statuses
-
-
 def _as(app: FastAPI, tenant: str, roles: frozenset[str] | None = None) -> None:
     mode = "local" if roles is None else "oidc"
     app.dependency_overrides[get_identity] = lambda: IdentityContext(
         tenant_id=tenant, subject="other", authentication_mode=mode, roles=roles or frozenset()
-    )
-
-
-def _approve(client: Client, body: dict[str, Any], **overrides: Any) -> Any:
-    decision = {
-        "decision": "approve",
-        "plan_digest": body["plan_digest"],
-        "authority_epoch": body["authority_epoch"],
-    }
-    return client.post(
-        f"/api/v1/investigations/{body['id']}/plan-decision", json=decision | overrides
-    )
-
-
-def _approve_wave(client: Client, investigation_id: str, choice: str = "approve") -> Any:
-    wave = client.get(f"/api/v1/investigations/{investigation_id}/sql-wave").json()
-    items = [
-        {"task_id": item["task_id"], "sql_fingerprint": item["sql_fingerprint"], "decision": choice}
-        for item in wave["items"]
-    ]
-    return client.post(
-        f"/api/v1/investigations/{investigation_id}/sql-wave",
-        json={"wave_id": wave["wave_id"], "wave_digest": wave["wave_digest"], "items": items},
     )
 
 

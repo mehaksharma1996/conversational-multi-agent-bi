@@ -244,7 +244,10 @@ investigations and their reports remain available under normal workspace retenti
 stops during reconciliation, restart with the pending marker still in place.
 
 The backup, verification, tamper, ownership, and restore logic is covered by `tests/test_workspace_backup.py`.
-The `docker compose run` invocations above are **not** exercised by CI. The containers run as uid 10001, so on
+The containers CI job
+runs the same `docker compose run` commands with the archive on the `/data` volume: a restore must refuse
+beside a running API container and succeed once it stops. The host `backups/` bind mount shown above is
+**not** exercised by CI. The containers run as uid 10001, so on
 Linux the host `backups/` directory must be writable by that user (for example `chmod 777 backups`, then remove
 the archive's world access afterwards); Docker Desktop on Windows and macOS needs no change.
 

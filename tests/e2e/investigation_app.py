@@ -33,12 +33,12 @@ from tests.e2e.retail_app import ScriptedRetailEmbedder
 from tests.investigation_critique_fakes import churn_v7_response
 from tests.investigation_execution_fakes import RoutedAdapter
 from tests.investigation_fixtures import plan_of, sql_task
+from tests.investigation_gateway_fakes import EXACT_BOUND, EXACT_ENVELOPE, MAX_INPUT
 from tests.investigation_planning_fakes import ENVELOPE, ScriptedDeadlineAdapter, evidence, pricing
 from tests.investigation_report_fakes import NARRATIVE_MAX_INPUT, churn_adapter
-from tests.test_api_auth import TEST_ENCRYPTION_KEY
-from tests.test_investigation_sql_gateway import GOOD_SQL
-from tests.test_investigation_tool_gateway import EXACT_BOUND, EXACT_ENVELOPE, MAX_INPUT
+from tests.investigation_sql_fakes import GOOD_SQL
 from tests.test_subscription_churn_cases import _TermEmbedder
+from tests.test_utils import TEST_ENCRYPTION_KEY
 
 MODEL_CALL_LOG = "model-calls.log"
 CHECKPOINT_ADAPTER_LOG = "checkpoint-adapters.log"

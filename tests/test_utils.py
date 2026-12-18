@@ -12,6 +12,7 @@ from uuid import uuid4
 from src.utils.hashing import sha256_bytes
 
 _TEST_WORKSPACE = TemporaryDirectory(prefix="conversational-bi-tests-", ignore_cleanup_errors=True)
+TEST_ENCRYPTION_KEY = bytes.fromhex("3c" * 32)  # synthetic, test-only
 
 
 def isolated_database_path(test_name: str) -> Path:

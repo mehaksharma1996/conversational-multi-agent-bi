@@ -32,7 +32,7 @@ from tests.investigation_critique_fakes import (
 )
 from tests.investigation_execution_fakes import RoutedAdapter, reset_replay_registry
 from tests.investigation_hypothesis_fakes import CITED_ANSWER, HYPOTHESIS_SQL, churn_index
-from tests.test_investigation_sql_gateway import ScriptedSQL
+from tests.investigation_sql_fakes import ScriptedSQL
 
 ROOT = Path(__file__).resolve().parents[1]
 _ORACLE_PATH = ROOT / "evals" / "investigation" / "v1" / "oracle.json"
