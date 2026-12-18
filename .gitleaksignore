@@ -7,3 +7,7 @@ a598b3632be23504697ba5a3002451f0c794ac0f:docs/adr/0020-in-process-execution-and-
 3e5546df0d6619926e0f043115f93b47fee4e4e8:.gitleaksignore:generic-api-key:3
 # Reviewed non-secret scope prose from issue #17b; exact historical finding only.
 2854b26b77845b1dbd1cc2ad3a1baad89bc17295:docs/agents/briefs/17b-complete-api-semantics.md:generic-api-key:43
+# Reviewed synthetic test canary in the EVAL-2 S3 live-guard tests (#245): a made-up string
+# shaped like a provider credential so the tests can prove it is never logged. It is not a
+# secret. The source now assembles it at runtime; this exact historical finding remains.
+baaaf5922982bd83af2f717a513628c6d9577add:tests/test_eval2_live_guards.py:generic-api-key:26

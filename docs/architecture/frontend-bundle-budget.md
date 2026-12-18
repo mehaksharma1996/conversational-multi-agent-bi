@@ -98,3 +98,17 @@ Playwright journey would be a reasonable follow-up, but shared CI runners are to
 - A new server-side chart type outside the cartesian bundle must be accompanied by switching the web
   bundle; the guard test makes that an explicit decision rather than a blank chart.
 - Plotly's own `plotly.js` is still installed as a peer dependency of `react-plotly.js`; it is not bundled.
+
+## UI-7 (#158) performance budgets: owner interpretation (2026-12-17)
+
+#158 requires "bundle and performance budgets met". The owner has interpreted that criterion as
+follows. This is an interpretation of an existing requirement, not measured runtime evidence.
+
+- The four bundle budgets above are the currently defined quantitative performance budgets, and all
+  four must pass in the CI `frontend` job.
+- No separate numerical runtime performance threshold was ever defined for this project, and none is
+  introduced in Iteration 2.
+- Passing the bundle budgets is not proof of runtime latency or rendering performance; see
+  [What was not measured](#what-was-not-measured).
+- The functional, accessibility, lazy-loading and responsive-layout requirements are unchanged, and
+  manual screen-reader verification remains mandatory for UI-7 acceptance.

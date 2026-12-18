@@ -41,6 +41,7 @@ import { ConfirmDialog, type ConfirmationRequest } from "./components/ConfirmDia
 import { ConsentPanel } from "./components/ConsentPanel";
 import { ConversationPanel } from "./components/ConversationPanel";
 import { DemoGuide } from "./components/DemoGuide";
+import { LoadBoundary, LoadFailure } from "./components/LoadBoundary";
 import { OperationAnnouncer, type Announcement } from "./components/OperationAnnouncer";
 import { ProductOverview } from "./components/ProductOverview";
 import { StatusBanner } from "./components/StatusBanner";
@@ -75,6 +76,7 @@ import { INVESTIGATION_STATUS_LABEL } from "./investigations/model";
 import { useInvestigation } from "./investigations/useInvestigation";
 import { useWorkflowDrafts } from "./workspace/drafts";
 import { captureFocusIntent, focusOnNextFrame, type FocusIntent } from "./workspace/focus";
+import { usePendingFocus } from "./workspace/usePendingFocus";
 import {
   assessMarker,
   describeAssessment,
@@ -267,11 +269,14 @@ export default function App() {
     workspaceId.current = workspace?.id ?? null;
   }, [workspace]);
 
+  // App-scheduled focus transitions stop if the workbench unmounts before they run.
+  const trackFocus = usePendingFocus();
+
   useEffect(() => {
     if (error) {
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-error-focus='true']"));
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-error-focus='true']")));
     }
-  }, [error]);
+  }, [error, trackFocus]);
 
   // An intentional section change moves focus to the section heading, including a reselection of
   // the current section (for example from the phone drawer, whose links are about to go inert).
@@ -280,8 +285,8 @@ export default function App() {
       window.history.pushState(null, "", `#${section}`);
     }
     setActiveSection(section);
-    focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-section-heading]"));
-  }, []);
+    trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-section-heading]")));
+  }, [trackFocus]);
 
   // Back, Forward, and typed fragments restore the section; a non-route fragment keeps the current one.
   useEffect(() => {
@@ -668,7 +673,7 @@ export default function App() {
       clearConversation();
       operation.progress({ stage: "Schema confirmed", completed: 1, total: 1 });
       operation.finish("succeeded");
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("#data-ready-heading"));
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("#data-ready-heading")));
     } catch (caught) {
       operation.finish("failed");
       showDataError(caught);
@@ -767,7 +772,7 @@ export default function App() {
       clearConversation();
       operation.finish("succeeded");
       setNotice("The indexed documents were removed. Answers now use the data only.");
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("#documents-heading"));
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("#documents-heading")));
       return true;
     } catch (caught) {
       operation.finish("failed");
@@ -852,7 +857,7 @@ export default function App() {
       if (discardStale(operation, from, epoch.current)) return;
       operation.finish("succeeded");
       announce(success(result));
-      focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-consent-heading]"), focusIntent);
+      trackFocus(focusOnNextFrame(() => document.querySelector<HTMLElement>("[data-consent-heading]"), focusIntent));
     } catch (caught) {
       if (discardStale(operation, from, epoch.current)) return;
       operation.finish("failed");
@@ -1396,36 +1401,40 @@ export default function App() {
 
       {activeSection === "data" ? (
         <div className="section-stack" id="data-workspace" aria-busy={mutationBusy || undefined}>
-          <Suspense fallback={<div className="panel" role="status">Loading upload controls…</div>}>
-            <UploadStep
-              disabled={!workspace || busy}
-              capabilities={tabularCapabilities}
-              capabilitiesUnavailable={capabilitiesUnavailable}
-              operation={dataOperationView}
-              sheets={sheets}
-              file={drafts.datasetFile}
-              sheet={drafts.sheet}
-              onFileChange={(file) => updateDraft("datasetFile", file)}
-              onSheetChange={(sheet) => updateDraft("sheet", sheet)}
-              onUpload={handleUpload}
-              onSelectSheet={handleSheet}
-              onCancel={stopWaitingForData}
-              onRetryCapabilities={() => void loadTabularCapabilities()}
-            />
-          </Suspense>
-
-          {dataset?.status === "review_required" ? (
-            <Suspense fallback={<div className="panel" role="status">Loading schema review…</div>}>
-              <SchemaReview
-                dataset={dataset}
-                busy={busy}
-                draft={drafts.schema?.datasetId === dataset.id ? drafts.schema.mapping : null}
-                onDraftChange={(mapping) => updateDraft("schema", { datasetId: dataset.id, mapping })}
-                onConfirm={handleSchema}
-                focusOnMount={schemaFocusId === dataset.id}
-                onFocused={() => setSchemaFocusId(null)}
+          <LoadBoundary fallback={<LoadFailure what="The upload controls" />}>
+            <Suspense fallback={<div className="panel" role="status">Loading upload controls…</div>}>
+              <UploadStep
+                disabled={!workspace || busy}
+                capabilities={tabularCapabilities}
+                capabilitiesUnavailable={capabilitiesUnavailable}
+                operation={dataOperationView}
+                sheets={sheets}
+                file={drafts.datasetFile}
+                sheet={drafts.sheet}
+                onFileChange={(file) => updateDraft("datasetFile", file)}
+                onSheetChange={(sheet) => updateDraft("sheet", sheet)}
+                onUpload={handleUpload}
+                onSelectSheet={handleSheet}
+                onCancel={stopWaitingForData}
+                onRetryCapabilities={() => void loadTabularCapabilities()}
               />
             </Suspense>
+          </LoadBoundary>
+
+          {dataset?.status === "review_required" ? (
+            <LoadBoundary fallback={<LoadFailure what="Schema review" />}>
+              <Suspense fallback={<div className="panel" role="status">Loading schema review…</div>}>
+                <SchemaReview
+                  dataset={dataset}
+                  busy={busy}
+                  draft={drafts.schema?.datasetId === dataset.id ? drafts.schema.mapping : null}
+                  onDraftChange={(mapping) => updateDraft("schema", { datasetId: dataset.id, mapping })}
+                  onConfirm={handleSchema}
+                  focusOnMount={schemaFocusId === dataset.id}
+                  onFocused={() => setSchemaFocusId(null)}
+                />
+              </Suspense>
+            </LoadBoundary>
           ) : null}
           {dataset?.status === "ready" ? (
             <section className="panel compact-completion" aria-labelledby="data-ready-heading">
@@ -1504,15 +1513,17 @@ export default function App() {
           ) : null}
 
           {analysis ? (
-            <Suspense fallback={<div className="panel" role="status">Loading analysis results…</div>}>
-              <AnalysisDashboard
-                analysis={analysis}
-                downloadBusy={busy}
-                onDownloadReport={handleReportDownload}
-                focusRequest={analysisFocus}
-                onFocusRequestHandled={clearAnalysisFocus}
-              />
-            </Suspense>
+            <LoadBoundary fallback={<LoadFailure what="The analysis dashboard" />}>
+              <Suspense fallback={<div className="panel" role="status">Loading analysis results…</div>}>
+                <AnalysisDashboard
+                  analysis={analysis}
+                  downloadBusy={busy}
+                  onDownloadReport={handleReportDownload}
+                  focusRequest={analysisFocus}
+                  onFocusRequestHandled={clearAnalysisFocus}
+                />
+              </Suspense>
+            </LoadBoundary>
           ) : null}
           {dataset?.status !== "ready" ? (
             <section className="empty-workspace-state" aria-labelledby="analysis-empty-heading">
@@ -1527,17 +1538,19 @@ export default function App() {
 
       {activeSection === "documents" ? (
         <div className="section-stack" id="documents-workspace" aria-busy={mutationBusy || undefined}>
-          <Suspense fallback={<div className="panel" role="status">Loading the document stage…</div>}>
-            <DocumentUpload
-              disabled={!workspace || busy}
-              busy={isActive("documents")}
-              collection={documents}
-              files={drafts.documentFiles}
-              onFilesChange={(files) => updateDraft("documentFiles", files)}
-              onUpload={handleDocuments}
-              onRemove={handleRemoveDocuments}
-            />
-          </Suspense>
+          <LoadBoundary fallback={<LoadFailure what="The document stage" />}>
+            <Suspense fallback={<div className="panel" role="status">Loading the document stage…</div>}>
+              <DocumentUpload
+                disabled={!workspace || busy}
+                busy={isActive("documents")}
+                collection={documents}
+                files={drafts.documentFiles}
+                onFilesChange={(files) => updateDraft("documentFiles", files)}
+                onUpload={handleDocuments}
+                onRemove={handleRemoveDocuments}
+              />
+            </Suspense>
+          </LoadBoundary>
         </div>
       ) : null}
 
@@ -1585,30 +1598,32 @@ export default function App() {
               investigationMessageId={investigationProposal?.id ?? null}
               investigationPanel={
                 investigationProposal?.proposal ? (
-                  <Suspense fallback={<p className="field-hint">Loading investigation controls...</p>}>
-                  <InvestigationPanel
-                    proposal={investigationProposal.proposal}
-                    availability={investigation.availability}
-                    investigation={investigation.investigation}
-                    sqlWave={investigation.sqlWave}
-                    command={investigation.command}
-                    unconfirmed={investigation.unconfirmed}
-                    cancellation={investigation.cancellation}
-                    error={investigation.error}
-                    job={investigation.job}
-                    busy={busy}
-                    startBlockedReason={consentGateReason(investigationGate(consent.view, workspace))}
-                    onStart={() => void investigation.start()}
-                    onApprove={() => void handleInvestigationPlanDecision("approve")}
-                    onReject={() => void handleInvestigationPlanDecision("reject")}
-                    onCancel={() => void handleInvestigationCancel()}
-                    onCheckServerState={() => void investigation.checkServerState()}
-                    onRefreshJob={investigation.refreshJob}
-                    onSubmitSqlWave={(decision) => void investigation.submitSqlWave(decision)}
-                    onAnnounce={announce}
-                    beginDownload={() => begin("download")}
-                  />
-                  </Suspense>
+                  <LoadBoundary fallback={<LoadFailure what="The investigation controls" />}>
+                    <Suspense fallback={<p className="field-hint" role="status">Loading investigation controls...</p>}>
+                      <InvestigationPanel
+                        proposal={investigationProposal.proposal}
+                        availability={investigation.availability}
+                        investigation={investigation.investigation}
+                        sqlWave={investigation.sqlWave}
+                        command={investigation.command}
+                        unconfirmed={investigation.unconfirmed}
+                        cancellation={investigation.cancellation}
+                        error={investigation.error}
+                        job={investigation.job}
+                        busy={busy}
+                        startBlockedReason={consentGateReason(investigationGate(consent.view, workspace))}
+                        onStart={() => void investigation.start()}
+                        onApprove={() => void handleInvestigationPlanDecision("approve")}
+                        onReject={() => void handleInvestigationPlanDecision("reject")}
+                        onCancel={() => void handleInvestigationCancel()}
+                        onCheckServerState={() => void investigation.checkServerState()}
+                        onRefreshJob={investigation.refreshJob}
+                        onSubmitSqlWave={(decision) => void investigation.submitSqlWave(decision)}
+                        onAnnounce={announce}
+                        beginDownload={() => begin("download")}
+                      />
+                    </Suspense>
+                  </LoadBoundary>
                 ) : null
               }
             />

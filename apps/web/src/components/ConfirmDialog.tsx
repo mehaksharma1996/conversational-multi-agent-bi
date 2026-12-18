@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
 import { focusOnNextFrame } from "../workspace/focus";
+import { usePendingFocus } from "../workspace/usePendingFocus";
 
 export interface ConfirmationRequest {
   title: string;
@@ -28,6 +29,7 @@ export function ConfirmDialog({ request, onResolve }: ConfirmDialogProps) {
   const titleId = useId();
   const bodyId = useId();
   const open = request !== null;
+  const trackFocus = usePendingFocus();
 
   useEffect(() => {
     const element = dialog.current;
@@ -45,10 +47,12 @@ export function ConfirmDialog({ request, onResolve }: ConfirmDialogProps) {
     onResolve(confirmed);
     const target = opener.current;
     opener.current = null;
-    focusOnNextFrame(() =>
-      target?.isConnected && !target.matches(":disabled")
-        ? target
-        : document.querySelector<HTMLElement>("[data-section-heading]"),
+    trackFocus(
+      focusOnNextFrame(() =>
+        target?.isConnected && !target.matches(":disabled")
+          ? target
+          : document.querySelector<HTMLElement>("[data-section-heading]"),
+      ),
     );
   };
 

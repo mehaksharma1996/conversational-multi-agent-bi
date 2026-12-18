@@ -21,7 +21,7 @@ from apps.api.feature_routes import router as feature_router
 from apps.api.investigation_evidence_routes import router as investigation_evidence_router
 from apps.api.investigation_providers import select_investigation_adapters
 from apps.api.investigation_routes import router as investigation_router
-from apps.api.investigation_store import InvestigationRecord, InvestigationRecordStore
+from apps.api.investigation_store import RESTORED, InvestigationRecord, InvestigationRecordStore
 from apps.api.investigations import InvestigationAdapters, InvestigationRuntime
 from apps.api.job_routes import router as job_router
 from apps.api.metadata_store import MetadataError, MetadataStore
@@ -33,6 +33,13 @@ from apps.api.rehydration import ApiRehydrator
 from apps.api.repository import LocalResourceRepository, WorkspaceRecord
 from apps.api.routes import router
 from apps.api.sessions import InMemorySessionStore
+from apps.api.workspace_restore import (
+    StorageLock,
+    clear_pending_restore,
+    installing_marker,
+    marker_exists,
+    pending_marker,
+)
 from config.settings import Settings, get_settings
 from config.tracing_guard import enforce_local_only_tracing
 from packages.analytics import TabularApplicationService
@@ -82,6 +89,7 @@ def create_app(
     active_settings = settings or get_settings()
     active_settings.validate_identity_configuration()
     active_settings.validate_encryption_configuration()
+    active_settings.validate_investigation_checkpoint_configuration()
     active_settings.validate_document_index_configuration()
     active_settings.validate_investigation_model_configuration()
     if active_settings.document_index_backend == "sqlite":
@@ -90,7 +98,12 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        _start(app)
+        try:
+            _start(app)
+        except BaseException:
+            app.state.repository.close()
+            _release_storage_lock(app)
+            raise
         try:
             yield
         finally:
@@ -185,6 +198,9 @@ def create_app(
         metadata=application.state.repository.metadata_store,
         encryption_key=application.state.repository.encryption_key,
         on_terminal=_investigation_ended(observability),
+        on_checkpoint_retired=lambda record: application.state.investigations.retire_checkpoint(
+            record
+        ),
     )
     # Trusted provider configuration comes from this factory's caller (tests inject scripted
     # adapters) or else from server settings through the PROD-1 admission sequence, which admits
@@ -201,6 +217,8 @@ def create_app(
         recorder=observability.recorder,
         adapters=investigation_adapters,
         telemetry=observability.telemetry,
+        durable_checkpoints=active_settings.investigation_durable_checkpoints,
+        encryption_key=application.state.repository.encryption_key,
     )
     application.state.repository.lifecycle_listener = _workspace_lifecycle_listener(
         observability,
@@ -492,8 +510,25 @@ def _start(app: FastAPI) -> None:
     observability: ApiObservability = app.state.observability
     audit_ready = getattr(observability.audit_sink, "ready", None)
     not_writable = "Workspace or audit storage is not writable; refusing to start."
+    root = repository.storage_root
+    # First, before reading markers or opening any store: a restore holds this lock from before it
+    # inspects the root until it publishes the pending marker, so the two never overlap. A held lock
+    # refuses as "in use"; storage where the lock cannot even be created refuses as not writable.
     try:
-        recovery = repository.recover()
+        app.state.storage_lock = StorageLock(root)
+    except OSError as exc:
+        raise RuntimeError(not_writable) from exc
+    try:
+        if marker_exists(installing_marker(root)):
+            raise RuntimeError("Workspace restore installation is incomplete; refusing to start.")
+        restore_pending = marker_exists(pending_marker(root))
+        if restore_pending:
+            metadata = repository.metadata_store
+            if metadata is None or not metadata.path.is_file():
+                raise RuntimeError("Restored workspace metadata is unavailable; refusing to start.")
+            recovery = repository.recover(quarantine_corrupt_metadata=False)
+        else:
+            recovery = repository.recover()
     except MetadataError as exc:
         # A newer or altered schema, or a database that cannot be opened even after quarantine.
         raise RuntimeError(f"Workspace metadata cannot be used; refusing to start. {exc}") from exc
@@ -501,7 +536,20 @@ def _start(app: FastAPI) -> None:
         raise RuntimeError(not_writable) from exc
     if not repository.ready() or (audit_ready is not None and not audit_ready()):
         raise RuntimeError(not_writable)
-    reconciled = _reconcile_investigations(app.state.investigation_records, observability)
+    # After workspace recovery and expiry (above), so a restore sees each workspace's final state.
+    reconciled, restored = _reconcile_investigations(
+        app.state.investigation_records,
+        observability,
+        app.state.investigations,
+        restore_pending=restore_pending,
+    )
+    if restore_pending:
+        try:
+            clear_pending_restore(root)
+        except OSError as exc:
+            raise RuntimeError(
+                "Workspace restore marker cannot be cleared; refusing to start."
+            ) from exc
     swept_count = 0
     failures = 0
     # If the metadata database was quarantined, every workspace directory looks orphaned. Keep them
@@ -541,6 +589,7 @@ def _start(app: FastAPI) -> None:
         document_collections_pending=recovery.collections_pending,
         conversations_pending=recovery.conversations_pending,
         investigations_interrupted=reconciled,
+        investigations_restored=restored,
     )
 
 
@@ -560,39 +609,60 @@ def _investigation_ended(observability: ApiObservability) -> Callable[[Investiga
 
 
 def _reconcile_investigations(
-    records: InvestigationRecordStore, observability: ApiObservability
-) -> int:
-    """INV-11 E8: every investigation that was live before this start is ``interrupted``.
+    records: InvestigationRecordStore,
+    observability: ApiObservability,
+    runtime: InvestigationRuntime,
+    *,
+    restore_pending: bool,
+) -> tuple[int, int]:
+    """INV-11 E8 and INV-12: settle every investigation that was live before this start.
 
-    Runs, grants, waves, and jobs were process-local, so nothing can resume. Each change is audited
-    from the stored record's own tenant (``agent.investigation_reconciled``).
+    Runs, grants, waves, and jobs were process-local, so nothing resumes running. With durable
+    checkpoints on, a plan pause whose checkpoint validates is restored and waits for a fresh
+    decision (ADR 0025); every other one is ``interrupted`` (or ``expired``). Each is audited from
+    the stored record's own tenant with a fixed reason (``agent.investigation_reconciled``).
+    Returns the interrupted or expired count and the restored count.
     """
     try:
         records.load()
-        changed = records.reconcile()
+        if restore_pending:
+            # An archived metadata/content pair carries no live approval authority.
+            settled = records.reconcile(restore=lambda _record: "backup_restored")
+        else:
+            settled = records.reconcile(restore=runtime.restore_pause)
     except MetadataError as exc:
         raise RuntimeError(
             f"Investigation records cannot be used; refusing to start. {exc}"
         ) from exc
-    for record in changed:
+    runtime.prune_checkpoint_orphans()
+    for record, reason in settled:
         observability.recorder.record(
             "agent.investigation_reconciled",
             tenant_id=record.tenant_id,
             resource_id=record.id,
             outcome="success",
             investigation_status=record.status.value,
-            reason=record.explanation_code,
+            reason=reason,
         )
-    return len(changed)
+    restored = sum(1 for _, reason in settled if reason == RESTORED)
+    return len(settled) - restored, restored
 
 
 def _stop(app: FastAPI) -> None:
     app.state.job_executor.shutdown()
     app.state.repository.close()
+    _release_storage_lock(app)
     app.state.observability.telemetry.emit("service.stopped")
     trace_manager: TraceManager | None = app.state.trace_manager
     if trace_manager is not None:
         trace_manager.shutdown()
+
+
+def _release_storage_lock(app: FastAPI) -> None:
+    lock: StorageLock | None = getattr(app.state, "storage_lock", None)
+    if lock is not None:
+        app.state.storage_lock = None
+        lock.release()
 
 
 def _workspace_lifecycle_listener(

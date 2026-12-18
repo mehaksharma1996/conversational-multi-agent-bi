@@ -109,6 +109,7 @@ ALLOWED_ATTRIBUTES: dict[str, str] = {
     "sweep_enabled": "bool",
     "orphans_swept": "int",
     "investigations_interrupted": "int",
+    "investigations_restored": "int",
     "orphan_sweep_failures": "int",
     "durable_metadata": "bool",
     "metadata_schema_version": "int",

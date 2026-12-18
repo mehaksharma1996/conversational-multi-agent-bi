@@ -124,6 +124,9 @@ class Settings:
     investigation_routing_enabled: bool = False
     investigation_model_provider: str = "none"
     investigation_model_activation: bool = False
+    # INV-12 (#275, ADR 0025 decision 5): durable plan-approval checkpoints. Off by default; on
+    # requires APP_ENCRYPTION_KEY because checkpoints are never stored unkeyed.
+    investigation_durable_checkpoints: bool = False
     investigation_model_snapshot: str | None = None
     investigation_model_review: str | None = None
     openai_api_key: str | None = field(default=None, repr=False)
@@ -327,6 +330,18 @@ class Settings:
             raise ValueError(
                 "API_AUTH_MODE=oidc is treated as confidential production and requires "
                 "APP_ENCRYPTION_KEY (64 hexadecimal characters); refusing to start unencrypted."
+            )
+
+    def validate_investigation_checkpoint_configuration(self) -> None:
+        """Durable checkpoints need the key: there is no plaintext mode (ADR 0025 decision 5).
+
+        Runs before any store is opened, so a refused start creates no checkpoint file or table.
+        The message names the variables only, never a value.
+        """
+        if self.investigation_durable_checkpoints and self.sqlite_encryption_key is None:
+            raise ValueError(
+                "INVESTIGATION_DURABLE_CHECKPOINTS requires APP_ENCRYPTION_KEY; checkpoints are "
+                "never stored unencrypted, refusing to start."
             )
 
     def validate_document_index_configuration(self) -> None:
@@ -595,12 +610,14 @@ def get_settings() -> Settings:
         .lower()
         or "none",
         investigation_model_activation=_flag("INVESTIGATION_MODEL_ACTIVATION"),
+        investigation_durable_checkpoints=_flag("INVESTIGATION_DURABLE_CHECKPOINTS"),
         investigation_model_snapshot=_optional_text("INVESTIGATION_MODEL_SNAPSHOT"),
         investigation_model_review=_optional_text("INVESTIGATION_MODEL_REVIEW"),
         openai_api_key=os.getenv("OPENAI_API_KEY") or None,
     )
     settings.validate_identity_configuration()
     settings.validate_encryption_configuration()
+    settings.validate_investigation_checkpoint_configuration()
     settings.validate_llm_pricing()
     settings.validate_llm_configuration()
     settings.validate_document_index_configuration()

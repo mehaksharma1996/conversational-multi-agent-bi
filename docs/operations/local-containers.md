@@ -206,9 +206,42 @@ docker compose run --rm --no-deps -v "${PWD}/backups:/backup" --entrypoint pytho
 docker compose up -d --wait api
 ```
 
-Restore refuses while the database is in use, verifies before changing anything, and never deletes the
-previous state: with `--replace` it is moved to `/data/api.pre-restore-<UTC stamp>` for you to remove once
+Restore quiescence is enforced, not only documented. The API takes an exclusive operating-system
+lock on `/data/.api.lock` before it reads a restore marker or opens any store, and holds it until it
+stops. `restore` takes the same lock before it inspects the storage root and holds it until it has
+published the pending marker. A restore therefore refuses ("the storage root is in use") while any
+API process runs, even an idle one, and an API that starts during a restore refuses to start. The
+lock lives in the shared `bi-data` volume, so it works between the `api` container and a
+`docker compose run` container on the same Docker host. The operating system releases it when its
+holder exits, including a crash, so no stale lock remains; an interrupted restore is still caught
+by its installation marker. Limits: the lock is advisory, so every writer must take it (the API and
+`restore` do; nothing else writes `/data/api`), and it needs a local filesystem under one kernel. Do
+not place `/data` on a network share. Never delete, move or replace `/data/.api.lock`: on Linux a
+new file at that path is a different lock, so a process could take it while the API still holds
+the old one. No supported procedure touches it, and it is outside the root that `restore` swaps.
+The API takes the lock in its startup lifespan; the image command keeps uvicorn's lifespan on, and
+running the API with `--lifespan off` is unsupported. `backup` does not take the lock, so stopping the API before a
+backup remains an operator requirement. Do not modify the archive while a restore runs: `restore`
+verifies the file and then reads it again to install it.
+
+**Restoration safety is not backup recoverability.** The lock, the markers and verification make a
+restore fail closed: a torn or tampered archive is refused or comes up `unavailable`, and a restored
+pending approval never authorizes execution. They cannot make a backup taken while the API was
+writing complete. For dependable disaster recovery, the supported procedure is a quiesced backup
+(`docker compose stop api` first, as shown above), verified with `verify` before you rely on it.
+
+Restore verifies before changing anything, and never deletes the previous state: with `--replace` it is moved to `/data/api.pre-restore-<UTC stamp>` for you to remove once
 satisfied. Backups contain uploaded user data; protect them like the data itself.
+
+The restore command publishes an installation marker beside the storage root before replacing it.
+If installation is interrupted and `/data/.api.restore-installing` remains, keep the API stopped.
+Preserve the previous root and the staging directory for inspection, verify the archive, and move
+the marker aside only while preparing to rerun the restore with the API still stopped.
+
+A successful installation leaves `/data/.api.restore-pending` for startup. Keep this marker in place.
+The API clears it after it durably interrupts restored pending investigations. Archived terminal
+investigations and their reports remain available under normal workspace retention. If startup
+stops during reconciliation, restart with the pending marker still in place.
 
 The backup, verification, tamper, ownership, and restore logic is covered by `tests/test_workspace_backup.py`.
 The `docker compose run` invocations above are **not** exercised by CI. The containers run as uid 10001, so on

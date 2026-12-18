@@ -2,9 +2,15 @@ export interface FocusIntent {
   readonly revision: number;
 }
 
+/** Cancels one scheduled focus transition; a no-op once it has run, been overtaken or cancelled. */
+export type CancelFocus = () => void;
+
 let intentRevision = 0;
 let transitionRevision = 0;
 let applicationFocusDepth = 0;
+// About half a second at 60 Hz: long enough for a deferred React commit, short enough that a
+// transition whose target never renders cannot move focus much later.
+const MAX_TARGET_FRAMES = 30;
 
 // Focus itself is an intent signal, including focus moved through a screen reader. Pointer, keyboard,
 // and editing events also invalidate a pending transition before their eventual focus/input effects.
@@ -53,14 +59,32 @@ export function focusAsApplication(target: HTMLElement | null | undefined): void
  * Script-only landmarks/headings and known application-managed focus may change while rendering
  * without cancelling the destination.
  * A newer scheduled transition overtakes an older one, so stale callbacks cannot reclaim focus.
+ * The returned function cancels this transition only (for example when its owner unmounts); a newer
+ * transition scheduled by anyone else is unaffected.
  */
 export function focusOnNextFrame(
   target: () => HTMLElement | null | undefined,
   intent: FocusIntent = captureFocusIntent(),
-): void {
+): CancelFocus {
   const transition = ++transitionRevision;
-  window.requestAnimationFrame(() => {
-    if (transition !== transitionRevision || intent.revision !== intentRevision) return;
-    focusAsApplication(target());
-  });
+  let frames = 0;
+  let cancelled = false;
+  let frame = 0;
+  const attempt = () => {
+    if (cancelled || transition !== transitionRevision || intent.revision !== intentRevision) return;
+    const element = target();
+    if (element) {
+      focusAsApplication(element);
+      return;
+    }
+    // A frame can run before React commits the target (the scheduler renders in its own task), so
+    // keep looking for a bounded number of frames while the same transition and intent own focus.
+    frames += 1;
+    if (frames < MAX_TARGET_FRAMES) frame = window.requestAnimationFrame(attempt);
+  };
+  frame = window.requestAnimationFrame(attempt);
+  return () => {
+    cancelled = true;
+    window.cancelAnimationFrame(frame);
+  };
 }

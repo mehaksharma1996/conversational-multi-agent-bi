@@ -6,6 +6,13 @@ Tier: medium. Check mode: fast (no API route or web change; one provider-client 
 **Status (2026-11-16):** S1 (offline harness, documentation, one retry-classification fix)
 implemented locally. The live rate-limit probe (S2) is not built or run: it needs separate approval.
 
+**Status (2026-12-17):** S1 merged (#223). S1b (offline) adds the bounded parallel dispatch reference model
+`packages/evaluation/dispatch_admission.py` and `tests/test_eval3_dispatch_admission.py` (46 tests,
+7 negative controls), which are the ADR 0025 INV-13.1–13.3 prerequisite evidence. The acceptance matrix is in
+`docs/operations/concurrency-and-rate-limits.md`. The evidence is scripted only. S2 (live probe) is still
+not built or run and still needs approval of the provider, quota and request cap. Ownership: EVAL-3 belongs to
+Claude alone (owner, 2026-12-17).
+
 ## Outcome
 Documented, test-backed limits and backoff behaviour for every path that can meet a provider rate
 limit, and evidence that usage and budget accounting stay correct when work runs on several threads.

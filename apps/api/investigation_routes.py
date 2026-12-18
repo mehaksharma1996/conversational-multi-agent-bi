@@ -11,6 +11,7 @@ evidence has its own read-only routes (``apps/api/investigation_evidence_routes.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -416,6 +417,7 @@ def get_investigation(
     responses=STANDARD_ERROR_RESPONSES,
 )
 def decide_investigation_plan(
+    request: Request,
     investigation_id: str,
     command: PlanDecisionBody,
     identity: IdentityDependency,
@@ -425,6 +427,19 @@ def decide_investigation_plan(
 ) -> InvestigationResponse:
     """Approve or reject the exact plan (digest and epoch) shown to this approver."""
     _limit_decisions(limiter, settings, _owned(runtime, investigation_id, identity.tenant_id))
+    recheck: Callable[[], IdentityContext] | None = getattr(request.state, "recheck_identity", None)
+
+    def approver_is_current() -> bool:
+        if recheck is None:
+            return False
+        current = recheck()
+        return (
+            current.authentication_mode == identity.authentication_mode
+            and current.tenant_id == identity.tenant_id
+            and current.subject == identity.subject
+            and Capability.ANALYSIS_RUN in capabilities_for(current)
+        )
+
     try:
         record = runtime.decide_plan(
             tenant_id=identity.tenant_id,
@@ -435,6 +450,7 @@ def decide_investigation_plan(
             plan_digest_value=command.plan_digest,
             authority_epoch=command.authority_epoch,
             follow_up_rounds=command.follow_up_rounds,
+            approver_is_current=approver_is_current,
         )
     except InvestigationRequestError as error:
         raise _refused(error) from None

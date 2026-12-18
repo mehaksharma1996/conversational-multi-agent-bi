@@ -134,7 +134,9 @@ def test_reconciliation_interrupts_only_live_records(tmp_path: Path) -> None:
     done, _ = _create(store, key="done", investigation_id="inv_done")
     store.update(done.id, TENANT, status=S.FAILED, terminal_category="internal")
     changed = store.reconcile()
-    assert [record.id for record in changed] == [live.id]
+    assert [(record.id, reason) for record, reason in changed] == [
+        (live.id, INTERRUPTED_BY_RESTART)
+    ]
     reloaded = _store(tmp_path, metadata)
     reloaded.load()
     assert reloaded.get(live.id, TENANT).status is S.INTERRUPTED

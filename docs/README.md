@@ -35,6 +35,7 @@ that every link and code reference resolves.
 |---|---|
 | [System overview](architecture/system-overview.md) | Components, query lifecycle, trust boundaries |
 | [Investigation workflow](architecture/investigation-workflow.md) | The multi-agent investigation API, jobs, and states |
+| [Investigation checkpoint acceptance](architecture/investigation-checkpoint-acceptance.md) | INV-12 durable plan-approval checkpoints: ADR 0025 D1–D7 implementation and acceptance evidence (off by default) |
 | [Routing contract](architecture/routing-contract.md) | How questions are routed |
 | [LangGraph SQL approval](architecture/langgraph-sql-approval.md) | The SQL approval interrupt |
 | [Evidence grounding](architecture/evidence-grounding.md) | Evidence grounding and policy-to-SQL verification |
@@ -65,6 +66,8 @@ an earlier state of the code: [modernization baseline](architecture/modernizatio
 |---|---|
 | [Local containers](operations/local-containers.md) | Running the stack with Docker Compose |
 | [Release readiness](operations/release-readiness.md) | What is verified, and how, before a release |
+| [Deployment decision packet](operations/deployment-decision-packet.md) | Deployment tiers, missing controls, hosting options and dated cost estimates (DEP-1; nothing deployed) |
+| [Investigation deployment evidence](operations/investigation-deployment-evidence.md) | The offline DEP-1 persistence and encryption review of a synthetic evidence record |
 | [Frontend usage and troubleshooting](operations/frontend-usage-and-troubleshooting.md) | Limits and common problems |
 | [Incident and debugging guide](operations/incident-debugging.md) | Diagnosing failures |
 | [Investigation tracing](operations/investigation-tracing.md) | Inspecting an investigation trace locally |
