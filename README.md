@@ -10,7 +10,8 @@
 Upload CSV or Excel data and PDF policies, ask questions in plain language, and inspect the sources,
 SQL, result rows, and safeguards behind each answer. The primary product is a React workbench over a
 versioned FastAPI API. LangGraph coordinates deterministic analytics, guarded SQL, document
-retrieval, conversational memory, and hybrid policy-to-data workflows.
+retrieval, conversational memory, and hybrid policy-to-data workflows. Streamlit remains an isolated
+[legacy developer interface](docs/operations/streamlit-developer-environment.md).
 
 Models interpret language; deterministic code owns access control, query safety, evidence checks,
 approval boundaries, and calculations.
@@ -123,17 +124,22 @@ computation compiled from the approved specification, so a read-only statement t
 relabels numbers leaves that test `untestable`. That check shows agreement with the authorized source
 table. It does not show that the source data is accurate.
 
-**The workflow has run with scripted models only.** Routing is off by default, and no real provider is
-admitted, so a real-model run fails closed with `metering_unbounded`. The results below are scripted
-evidence, not real-model performance.
+**Investigation verification uses scripted models.** Investigation routing and durable checkpoints
+are off by default. No real provider is currently admitted for live investigation execution, and
+unbounded metering fails closed with `metering_unbounded`. The results below are scripted evidence,
+not real-model performance. Live investigation model acceptance remains open.
 
-Reproduce the churn investigation with no API key, Docker, network, or spend:
+After the [native dependency setup](#run-it-locally), reproduce the scripted churn investigation
+from the repository root without Docker, a model key, or paid inference:
 
 ```powershell
 python -m tests.e2e.investigation_demo
 ```
 
-It runs through the production API with scripted model outputs, approves over HTTP, shows a forged
+This assumes the virtual environment is active. On Windows without activating it, run
+`.\.venv\Scripts\python.exe -m tests.e2e.investigation_demo` instead.
+
+It runs through the FastAPI application with scripted model outputs, approves over HTTP, shows a forged
 count being rejected, and compares the result with a committed expected file. The
 [investigation guide](docs/investigation.md) explains the architecture, the expected output, the
 [evaluation evidence](docs/investigation.md#evaluation-what-the-numbers-mean), and
@@ -169,27 +175,57 @@ the [portfolio walkthrough](docs/portfolio-walkthrough.md) for the deterministic
 
 ## Run it locally
 
-The shortest path is local-only Compose; it needs no model key and sends no content to a hosted
-provider:
+**Docker Compose.** Start the React workbench and FastAPI on loopback for deterministic analysis.
+Local-only mode disables hosted model calls. Regular PDF indexing may download the embedding model
+on first use.
 
 ```powershell
+$env:API_AUTH_MODE = "local"
 $env:LOCAL_ONLY_MODE = "true"
 docker compose up -d --build --wait
-# open http://127.0.0.1:8080
+# Open http://127.0.0.1:8080
 ```
 
-Choose **Load demo data and policy**, confirm the proposed schema, and run the deterministic
-analysis. Stop while retaining data with `docker compose down`. See
+Upload `sample_data/retail_operations.csv`, confirm the schema, and run deterministic analysis.
+Stop while retaining data with `docker compose down`. See
 [local container operations](docs/operations/local-containers.md) for backup, restore, upgrades, and
 the intentional `docker compose down -v` reset.
 
-For local development, create a Python 3.12-3.14 virtual environment, install
-`requirements.lock` (Streamlit, the developer-only compatibility UI, has its own environment:
-[docs/operations/streamlit-developer-environment.md](docs/operations/streamlit-developer-environment.md)), run
-`python -m uvicorn --factory apps.api.runtime:create_runtime_app --port 8000`, then use `npm ci` and
-`npm run dev` from `apps/web/`. The sample files and ground truth are versioned in
-[`sample_data/`](sample_data/README.md). A hosted provider is contacted only when configured,
-local-only mode is disabled, and the disclosure is accepted.
+**Native Windows.** Use CPython 3.12 and Node.js 24.14.1 (`.nvmrc`). Run setup from the repository
+root in PowerShell, then start the API and frontend in separate terminals from the same directory.
+
+```powershell
+# One-time setup
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+npm.cmd --prefix apps/web ci
+
+# API terminal
+$env:PYTHON_DOTENV_DISABLED = "1"
+$env:API_AUTH_MODE = "local"
+$env:LOCAL_ONLY_MODE = "true"
+.\.venv\Scripts\python.exe -m uvicorn --factory apps.api.runtime:create_runtime_app --host 127.0.0.1 --port 8000
+
+# Frontend terminal, once http://127.0.0.1:8000/health/ready returns HTTP 200
+npm.cmd --prefix apps/web run dev -- --host 127.0.0.1
+# Open http://127.0.0.1:5173
+```
+
+Stop the frontend and API with Ctrl+C in their respective terminals.
+
+**Scripted retail demo.** Use these commands in the API terminal in place of the regular API
+startup, and use the same frontend command. The demo uses synthetic data, scripted responses and
+local test embeddings. After setup it needs no Docker, cloud credentials or paid model calls.
+
+```powershell
+$env:PYTHON_DOTENV_DISABLED = "1"
+$env:HF_HUB_OFFLINE = "1"
+$env:E2E_DATA_DIR = Join-Path (Get-Location) ("work\retail-demo-" + [guid]::NewGuid())
+.\.venv\Scripts\python.exe -m uvicorn --factory tests.e2e.retail_app:build_app --host 127.0.0.1 --port 8000
+```
+
+Choose **Load demo data and policy**, confirm the schema, and follow the scripted walkthrough.
+[Browser walkthrough](docs/operations/demo-walkthrough.md#script) · [Sample data and expected results](sample_data/README.md)
 
 ## Boundaries, stated plainly
 
@@ -200,10 +236,14 @@ local-only mode is disabled, and the disclosure is accepted.
   a person can review the evidence before acting.
 - Prompt injection is mitigated by untrusted-context labelling and deterministic output checks, not
   eliminated. A valid citation proves a mapping to retrieved text, not that the source is true.
-- SQLite recovery is designed for one API process, not horizontal scale. The document index is
-  encrypted only when `APP_ENCRYPTION_KEY` is set; a Chroma index left by a release before SEC-2 S5
-  stays unencrypted under a documented waiver until its PDFs are uploaded again. Pending approvals
-  fail safely after restart.
+- The default document index stores vectors in SQLite and searches them with NumPy. With
+  `APP_ENCRYPTION_KEY` set, the SQLite index is encrypted with SQLCipher. The app refuses legacy
+  Chroma indexes and asks users to re-upload their PDFs. Legacy files may remain on disk under the
+  [documented waiver](docs/adr/0021-vector-store-encryption-waiver.md).
+- SQLite recovery is designed for one API process. Only eligible investigation plans awaiting
+  approval can be restored with opt-in checkpoints, durable metadata and an encryption key.
+  Restored plans require fresh approval. Running work and pending SQL approvals do not resume.
+  [Checkpoint evidence](docs/architecture/investigation-checkpoint-acceptance.md)
 - Anomaly and classifier outputs are review candidates; they do not prove fraud, misconduct,
   causality, or eligibility. Calibrated multi-run live-model evaluation remains open.
 
