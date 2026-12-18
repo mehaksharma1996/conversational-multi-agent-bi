@@ -1,6 +1,6 @@
 # Walkthrough: investigation orchestration and human approval
 
-*About 7 minutes. Runtime references were checked against GitHub main at 3a44269.*
+*About 7 minutes. Runtime references were rechecked against `main` at `723d1a0`.*
 
 ## Follow one question through the system
 
@@ -60,6 +60,9 @@ and its approval state are process-local.
   exercises the scripted feedback loop. The scripted API workflow test also covers cited reports.
 - `tests/test_api_investigation_reconciliation.py::test_a_restart_interrupts_live_investigations_and_keeps_completed_reports`
   documents the restart behavior on main.
+- `tests/e2e/compose_investigation_smoke.py` runs in the containers CI job. It takes one approved and
+  one rejected scripted investigation through nginx and the API image, and checks that no model
+  provider was called (main run [50217758357](https://github.com/mehaksharma1996/conversational-multi-agent-bi/actions/runs/50217758357)).
 
 These are merged code and regression coverage. This walkthrough makes no measured live-model,
 deployed availability, or parallel throughput claims. See [ADR 0024](../adr/0024-multi-agent-investigation.md).

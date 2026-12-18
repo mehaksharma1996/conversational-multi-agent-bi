@@ -1,7 +1,7 @@
 # Walkthrough: a bounded model adapter and fail-closed metering (PROD-1)
 
 *About 7 minutes. Code references are checked against the repository by
-`tests/test_walkthrough_links.py`. Written against `main` at `3a44269`.*
+`tests/test_walkthrough_links.py`. Rechecked against `main` at `723d1a0`.*
 
 ## The problem
 

@@ -1,7 +1,7 @@
 # Azure deployment reference and monthly cost model
 
 HIRE-3 ([#206](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/206)).
-Design based on main at `3a44269` and the December 13 DEP-1 decision packet. The two profiles
+Design based on the December 13 DEP-1 decision packet, and reconciled with main at `723d1a0`. The two profiles
 below are proposals. The exercised deployment boundary is local Compose. No cloud environment
 or provider traffic was used for this document.
 
@@ -12,7 +12,7 @@ or provider traffic was used for this document.
 | Browser and API | Keep local Compose for routine demonstrations. If Azure hosting is approved, use one scheduled Linux VM, 2 vCPU and 4 GiB as the sizing assumption, with the existing nginx frontend and API images on a private bridge. Use synthetic data and private access by named operators. | A single-writer Linux VM in a private subnet, starting at 2 vCPU and 8 GiB pending load and recovery trials. Keep nginx and FastAPI on the same VM. Terminate TLS with nginx and allow access only from an approved private client network or point-to-site VPN. No public API listener. |
 | Identity and network | Local auth belongs to the loopback profile. A hosted private test uses an Entra ID OIDC registration if more than the single operator needs access, subject to DEP-1's OIDC and encryption gates. Keep investigation routing off and provider access disabled. | Entra ID OIDC through the existing browser session flow, validated tenant and role claims, TLS, CSRF protections and admin/operator separation. Use private DNS, network security groups and private endpoints for supported storage and vault paths. Review outbound rules for Entra and separately approved provider recipients. |
 | Secrets | Keep demonstration credentials out of images and persistent project files. Use a VM managed identity with scoped Key Vault reads if the Azure profile needs secrets. | VM managed identity reads the app encryption key, OIDC secret and approved provider credentials from Key Vault. Inject at startup into volatile host storage with tightly scoped permissions. Treat application key replacement as a data migration and drill rollback. |
-| Workspace and document data | Local mounted block storage for disposable uploads, SQLite and the current retrieval backend. Retain synthetic data only on any hosted rehearsal. | Encrypted managed data disks for uploads, metadata, audit and volumes. Require application-level SQLCipher for confidential stores and the SEC-2 local exact document index, with wrong/missing-key refusal and evidence tied to the build. Resolve legacy plaintext before cutover. |
+| Workspace and document data | Local mounted block storage for disposable uploads, SQLite and the local exact document index. Retain synthetic data only on any hosted rehearsal. | Encrypted managed data disks for uploads, metadata, audit and volumes. Require application-level SQLCipher for confidential stores and the SEC-2 local exact document index, with wrong/missing-key refusal and evidence tied to the build. Resolve legacy plaintext before cutover. |
 | Backup and audit | Keep verified examples and regenerate disposable workspace contents. For rehearsal backups, use synthetic data and the local verification commands. | Use a quiesced workspace backup or a proven consistent snapshot, then write encrypted off-host backup copies to Azure Blob Storage. Verify restoration with the matching key and image digest. Archive hash-chain-verified audit segments to a separate immutable Blob container using a reviewed retention policy. Keep deletion and retention rules distinct for workspace and audit data. |
 | Observability | Local allowlisted logs and existing health routes. Use Log Analytics only if needed, with capped ingestion and short retention. | Azure Monitor and Log Analytics receive allowlisted operational data only. Track readiness, disk capacity, container restarts, backup age, authentication refusals and consumption. Give alert delivery and restore evidence a named operational owner. |
 | Deployment | Use the existing digest-pinned images and local Compose smoke flow. If hosted, deploy an approved image digest and schedule deallocation between sessions. | Build and scan in protected CI. Publish approved digests to Azure Container Registry through a federated deployment identity. Deploy only reviewed digests to the private VM with readiness and rollback evidence. Restore from a verified pre-upgrade backup when metadata migration prevents image-only rollback. |
@@ -88,12 +88,13 @@ the application, provider account and deployment policy as applicable.
 - **Verified against repository evidence:** local container health and smoke configuration,
   non-root images, scoped OIDC with test keys, baseline backup and audit verification routines,
   content-free telemetry, and fail-closed interruption of unfinished investigations on restart.
+  Main run [50217758357](https://github.com/mehaksharma1996/conversational-multi-agent-bi/actions/runs/50217758357) includes SEC-2 and passes DEP-1's two container checks: a scripted investigation,
+  and a workspace restore that refuses beside a running API and recovers a deleted workspace.
   See [local containers](operations/local-containers.md), [data classification](governance/data-classification.md)
   and [request budgets](operations/request-budgets.md).
-- **Open production gates:** protected green main including SEC-2, explicit production
-  classification, exact-build encryption and compatibility evidence, legacy plaintext disposition,
+- **Open production gates:** explicit production classification, exact-build encryption and compatibility evidence, legacy plaintext disposition,
   consistent backup and restore, live IdP acceptance, approved retention and resource limits,
-  applicable MCP journal restrictions, bounded model admission, and DEP-1's scripted smoke.
+  applicable MCP journal restrictions, and bounded model admission.
   Model-readiness claims also need their measured evidence.
 - **Owner decisions:** confirm region and data residency, private ingress and admin access, Entra
   tenant and roles, disk key ownership and app-key migration, backup RPO/RTO and audit retention,

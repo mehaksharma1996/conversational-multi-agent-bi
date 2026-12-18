@@ -1,7 +1,7 @@
 # Walkthrough: guarded SQL at every execution boundary
 
 *About 6 minutes. Code references are checked against the repository by
-`tests/test_walkthrough_links.py`. Written against `main` at `3a44269`.*
+`tests/test_walkthrough_links.py`. Rechecked against `main` at `723d1a0`.*
 
 For the surrounding investigation, see [orchestration and human approval](approval-and-orchestration.md).
 

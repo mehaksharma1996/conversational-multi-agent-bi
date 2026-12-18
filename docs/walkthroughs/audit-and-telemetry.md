@@ -1,7 +1,7 @@
 # Walkthrough: append-only, hash-chained audit and content-free telemetry
 
 *About 6 minutes. Code references are checked against the repository by
-`tests/test_walkthrough_links.py`. Written against `main` at `3a44269`.*
+`tests/test_walkthrough_links.py`. Rechecked against `main` at `723d1a0`.*
 
 See the [evaluation walkthrough](evaluation-evidence.md) for the checks that make recorded
 investigation outcomes reviewable.

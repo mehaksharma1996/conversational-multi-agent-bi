@@ -19,9 +19,15 @@ Short engineering walkthroughs (under 10 minutes each). Each links to code, test
 ends with trade-offs, known limitations, and next steps. `tests/test_walkthrough_links.py` checks
 that every link and code reference resolves.
 
+- [Investigation orchestration and human approval](walkthroughs/approval-and-orchestration.md)
 - [Guarded SQL at every execution boundary](walkthroughs/guarded-sql.md)
 - [Append-only, hash-chained audit and content-free telemetry](walkthroughs/audit-and-telemetry.md)
 - [A bounded model adapter and fail-closed metering (PROD-1)](walkthroughs/bounded-model-adapter.md)
+- [How we evaluate an investigation](walkthroughs/evaluation-evidence.md), with the
+  [scripted evaluation results](evaluation-scripted-results.md)
+
+The [Azure deployment reference](azure-deployment-reference.md) is a design and cost estimate. Nothing is
+deployed.
 
 ## Decisions (ADRs)
 

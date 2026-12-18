@@ -16,6 +16,7 @@ records; no additional provider request was made for this documentation update.
 | Controlled live Gemini hybrid case | Verified for one run | Four successful HTTP attempts; see the preserved report and evidence below |
 | Live Gemini answers to the full demo plan | **NOT RUN** | Only the controlled hybrid case was run; one result is not a rate |
 | Container build, nginx, Compose smoke, Docker-only Playwright | Verified in Linux CI; not run on the assessment host | Merged-main run `38340160017` passed the `containers` job; this is not Docker Desktop evidence |
+| Scripted investigation and workspace restore in containers (DEP-1, #159) | Verified in Linux CI with **scripted** adapters only | Main run [50217758357](https://github.com/mehaksharma1996/conversational-multi-agent-bi/actions/runs/50217758357) at `723d1a0`: one approved and one rejected investigation with no model call; a restore refused beside a running API, then recovered a deleted workspace |
 | Image vulnerability scan and SBOM generation | Verified in Linux CI | The same `containers` job generated SBOMs and passed the configured Trivy gates |
 | OIDC, browser sessions, roles, CSRF, and auth audit | Verified with deterministic tests | No live identity-provider integration or public deployment has been exercised |
 | Durable workspace recovery | Verified for one local API process | Compose enables ADR 0022 metadata/content/index recovery; this is not horizontal scale |
@@ -178,7 +179,9 @@ blockers for an externally reachable demo:
 3. **Hosted durability is unsolved.** Workspaces, audit logs, and vectors are durable on the local
    single-node volumes, with tested recovery and backup/restore. An ephemeral host still loses them,
    and the repository does not implement a coordinated multi-process store.
-4. **Vector store is unencrypted** under a documented waiver that expires 2027-01-31.
+4. **Encryption at rest is optional in local mode.** The document index is encrypted only when
+   `APP_ENCRYPTION_KEY` is set. OIDC mode requires the key, but key custody and rotation have no host
+   evidence. [ADR 0021](../adr/0021-vector-store-encryption-waiver.md) now covers only leftover Chroma files.
 5. **No HSTS header** in the nginx config; TLS termination is the host's job.
 6. **Uploads are user-controlled files** processed by the server; the limits exist but no
    anti-abuse layer (per-IP limits, upload scanning) does.

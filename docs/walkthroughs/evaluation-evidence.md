@@ -1,7 +1,6 @@
 # Walkthrough: how we evaluate an investigation
 
-*About 5 minutes. Runtime and test references are on main at 3a44269. The scripted
-publication report is available on the HIRE branch.*
+*About 5 minutes. Runtime and test references were rechecked against `main` at `723d1a0`.*
 
 ## What a passing investigation has to prove
 
@@ -43,6 +42,9 @@ release gate and keeps live-provider evidence separate.
   or repeated-run behavior.
 - The [benchmark runbook](../operations/benchmarks.md) covers indicative timing measurements.
   Those measurements answer a different question from deterministic correctness evidence.
+- **Historical live evidence is separate.** [Release readiness](../operations/release-readiness.md)
+  records controlled Gemini runs from 2026-10-12 of the ordinary question path. They are dated single
+  runs, not a success rate, and none of them is an investigation.
 
 ## Trade-offs and known limitations
 
