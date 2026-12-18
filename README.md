@@ -126,15 +126,18 @@ table. It does not show that the source data is accurate.
 
 **Investigation verification uses scripted models.** Investigation routing and durable checkpoints
 are off by default. No real provider is currently admitted for live investigation execution, and
-unbounded metering fails closed with `metering_unbounded`. Live investigation model acceptance
-remains open.
+unbounded metering fails closed with `metering_unbounded`. The results below are scripted evidence,
+not real-model performance. Live investigation model acceptance remains open.
 
 After the [native dependency setup](#run-it-locally), reproduce the scripted churn investigation
 from the repository root without Docker, a model key, or paid inference:
 
 ```powershell
-.\.venv\Scripts\python.exe -m tests.e2e.investigation_demo
+python -m tests.e2e.investigation_demo
 ```
+
+This assumes the virtual environment is active. On Windows without activating it, run
+`.\.venv\Scripts\python.exe -m tests.e2e.investigation_demo` instead.
 
 It runs through the FastAPI application with scripted model outputs, approves over HTTP, shows a forged
 count being rejected, and compares the result with a committed expected file. The
