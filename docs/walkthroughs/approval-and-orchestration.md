@@ -45,8 +45,8 @@ before a workspace switch cannot apply its response to a different workspace.
 The client logic is in `apps/web/src/investigations/useInvestigation.ts`, with cases for a read
 after a timeout, the immediate 404, and definite validation refusals in
 `apps/web/src/investigations/useInvestigation.test.tsx`. The API persists durable record and
-report data. Startup marks unfinished investigations interrupted because the live graph and its
-approval state are process-local.
+report data. By default, startup marks unfinished investigations interrupted because the live graph
+and its approval state are process-local.
 
 ## Evidence
 
