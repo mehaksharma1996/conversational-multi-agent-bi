@@ -271,20 +271,36 @@ jobs:
           workspace_backup() {
             docker compose run --rm --no-deps -T --entrypoint python api -m scripts.workspace_backup "$@"
           }
+          expect_status() {  # expect_status <status> <method> <path>, through nginx
+            python3 -c 'import sys; from scripts.compose_smoke import Client, check; client = Client("http://127.0.0.1:8080"); client.wait_ready(180); status = client.request(sys.argv[2], sys.argv[3])[0]; check(status == int(sys.argv[1]), f"{sys.argv[2]} returned {status}, expected {sys.argv[1]}")' "$@"
+          }
+          # The stack smoke left a live workspace with a confirmed dataset behind; reuse it.
+          directory="$(docker compose exec -T api sh -c "find /data/api -mindepth 2 -maxdepth 2 -name 'ws_*' | head -n 1")"
+          test -n "${directory}"
+          workspace="/api/v1/workspaces/$(basename "${directory}")"
+          expect_status 200 GET "${workspace}"
           docker compose stop api
           workspace_backup backup --storage-root /data/api --output /data/ci-workspaces.tar.gz
-          workspace_backup verify /data/ci-workspaces.tar.gz
+          verified="$(workspace_backup verify /data/ci-workspaces.tar.gz)"
+          echo "${verified}"
+          echo "${verified}" | grep -Eq "^OK: [1-9][0-9]* workspace"
           docker compose up -d --wait --wait-timeout 300 api
+          # Delete the workspace, so that only a real restore can bring it back.
+          expect_status 204 DELETE "${workspace}"
+          expect_status 404 GET "${workspace}"
           # The API is idle but running: its lock on the shared volume must stop the restore container.
           if output="$(workspace_backup restore /data/ci-workspaces.tar.gz --storage-root /data/api --replace 2>&1)"; then
             echo "a restore ran beside a live API container"; exit 1
           fi
           echo "${output}"
           echo "${output}" | grep -q "storage root is in use"
+          expect_status 404 GET "${workspace}"
           docker compose stop api
           workspace_backup restore /data/ci-workspaces.tar.gz --storage-root /data/api --replace
           docker compose up -d --wait --wait-timeout 300 api
           docker compose exec -T api python -c "import pathlib, sys; sys.exit(pathlib.Path('/data/.api.restore-pending').exists())"
+          expect_status 200 GET "${workspace}"
+          expect_status 200 GET "${workspace}/export"
           python3 scripts/compose_smoke.py --expect-local-only
       - name: Streamlit compatibility profile
         run: docker compose --profile streamlit up -d --wait streamlit
