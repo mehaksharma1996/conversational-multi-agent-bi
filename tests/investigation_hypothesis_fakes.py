@@ -19,6 +19,7 @@ from src.storage.sqlite_store import SQLiteStore, StoredTable
 from tests.investigation_churn_schema import churn_metadata, churn_v2_plan, churn_v2_response
 from tests.investigation_execution_fakes import RoutedAdapter, execution
 from tests.investigation_fixtures import SCOPE
+from tests.investigation_gateway_fakes import exact_authority
 from tests.investigation_planning_fakes import (
     Cancellation,
     FakeClock,
@@ -28,7 +29,6 @@ from tests.investigation_planning_fakes import (
     evidence,
     pricing,
 )
-from tests.test_investigation_tool_gateway import exact_authority
 from tests.test_subscription_churn_cases import _documents, _TermEmbedder
 from tests.test_utils import isolated_database_path
 
