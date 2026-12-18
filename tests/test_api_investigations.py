@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Client
 
 from apps.api.dependencies import get_identity
 from apps.api.investigations import ExecutionProvider, PlanningProvider
@@ -93,9 +94,26 @@ class Deployment:
         )
 
 
-def _proposal(client: TestClient) -> tuple[str, str, str]:
+def _proposal(client: TestClient, *, workspace_id: str | None = None) -> tuple[str, str, str]:
+    workspace_id, conversation_id, message_id = _proposal_over_http(
+        client, workspace_id=workspace_id
+    )
+    # The scripted execution provider is a hosted recipient; consent must name it.
+    repository = client.app.state.repository
+    record = repository._workspaces[workspace_id]
+    repository._workspaces[workspace_id] = replace(
+        record,
+        consent_accepted_at=datetime.now(UTC),
+        consent_notice_version="2026-09",
+        consent_recipients=(*record.consent_recipients, "Exact Provider"),
+    )
+    return workspace_id, conversation_id, message_id
+
+
+def _proposal_over_http(client: Client, *, workspace_id: str | None = None) -> tuple[str, str, str]:
     """A workspace, conversation, and INV-9 proposal message over a confirmed churn table."""
-    workspace_id = client.post("/api/v1/workspaces").json()["id"]
+    if workspace_id is None:
+        workspace_id = client.post("/api/v1/workspaces").json()["id"]
     upload = client.post(
         f"/api/v1/workspaces/{workspace_id}/tabular-uploads",
         files={"file": ("churn.csv", CSV, "text/csv")},
@@ -112,30 +130,28 @@ def _proposal(client: TestClient) -> tuple[str, str, str]:
         "label": None,
     }
     assert client.put(f"/api/v1/datasets/{dataset_id}/schema-mapping", json=mapping).is_success
-    client.put(
-        f"/api/v1/workspaces/{workspace_id}/consent",
-        json={"accepted": True, "notice_version": "2026-09"},
+    consent_path = f"/api/v1/workspaces/{workspace_id}/consent"
+    notice = client.get(consent_path).json()["notice"]
+    consent = client.put(
+        consent_path,
+        json={
+            "accepted": True,
+            "notice_version": notice["version"],
+            "notice_digest": notice["digest"],
+        },
     )
+    assert consent.is_success, consent.text
     conversation_id = client.post(
         f"/api/v1/workspaces/{workspace_id}/conversations", json={"dataset_id": dataset_id}
     ).json()["id"]
     message = client.post(
         f"/api/v1/conversations/{conversation_id}/messages", json={"question": QUESTION}
     )
-    assert message.status_code == 201 and message.json()["route"] == "investigation"
-    # The scripted execution provider is a hosted recipient; consent must name it.
-    repository = client.app.state.repository
-    record = repository._workspaces[workspace_id]
-    repository._workspaces[workspace_id] = replace(
-        record,
-        consent_accepted_at=datetime.now(UTC),
-        consent_notice_version="2026-09",
-        consent_recipients=(*record.consent_recipients, "Exact Provider"),
-    )
+    assert message.status_code == 201 and message.json()["route"] == "investigation", message.text
     return workspace_id, conversation_id, message.json()["id"]
 
 
-def _create(client: TestClient, conversation_id: str, message_id: str, key: str = "k1") -> Any:
+def _create(client: Client, conversation_id: str, message_id: str, key: str = "k1") -> Any:
     return client.post(
         f"/api/v1/conversations/{conversation_id}/investigations",
         json={"message_id": message_id},
@@ -143,9 +159,7 @@ def _create(client: TestClient, conversation_id: str, message_id: str, key: str 
     )
 
 
-def _until(
-    client: TestClient, investigation_id: str, done: Callable[[dict[str, Any]], bool]
-) -> Any:
+def _until(client: Client, investigation_id: str, done: Callable[[dict[str, Any]], bool]) -> Any:
     deadline = time.monotonic() + 60  # generous: a cold first job imports models
     while True:
         body = client.get(f"/api/v1/investigations/{investigation_id}").json()
@@ -156,7 +170,7 @@ def _until(
         time.sleep(0.05)
 
 
-def _stalled(client: TestClient, body: dict[str, Any]) -> str:
+def _stalled(client: Client, body: dict[str, Any]) -> str:
     """Why a wait timed out: the record, its linked job, and every thread's stack."""
     job = None
     if body.get("job_id"):
@@ -175,7 +189,7 @@ def _as(app: FastAPI, tenant: str, roles: frozenset[str] | None = None) -> None:
     )
 
 
-def _approve(client: TestClient, body: dict[str, Any], **overrides: Any) -> Any:
+def _approve(client: Client, body: dict[str, Any], **overrides: Any) -> Any:
     decision = {
         "decision": "approve",
         "plan_digest": body["plan_digest"],
@@ -186,7 +200,7 @@ def _approve(client: TestClient, body: dict[str, Any], **overrides: Any) -> Any:
     )
 
 
-def _approve_wave(client: TestClient, investigation_id: str, choice: str = "approve") -> Any:
+def _approve_wave(client: Client, investigation_id: str, choice: str = "approve") -> Any:
     wave = client.get(f"/api/v1/investigations/{investigation_id}/sql-wave").json()
     items = [
         {"task_id": item["task_id"], "sql_fingerprint": item["sql_fingerprint"], "decision": choice}

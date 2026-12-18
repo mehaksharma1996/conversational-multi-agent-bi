@@ -210,6 +210,16 @@ Restore refuses while the database is in use, verifies before changing anything,
 previous state: with `--replace` it is moved to `/data/api.pre-restore-<UTC stamp>` for you to remove once
 satisfied. Backups contain uploaded user data; protect them like the data itself.
 
+The restore command publishes an installation marker beside the storage root before replacing it.
+If installation is interrupted and `/data/.api.restore-installing` remains, keep the API stopped.
+Preserve the previous root and the staging directory for inspection, verify the archive, and move
+the marker aside only while preparing to rerun the restore with the API still stopped.
+
+A successful installation leaves `/data/.api.restore-pending` for startup. Keep this marker in place.
+The API clears it after it durably interrupts restored pending investigations. Archived terminal
+investigations and their reports remain available under normal workspace retention. If startup
+stops during reconciliation, restart with the pending marker still in place.
+
 The backup, verification, tamper, ownership, and restore logic is covered by `tests/test_workspace_backup.py`.
 The `docker compose run` invocations above are **not** exercised by CI. The containers run as uid 10001, so on
 Linux the host `backups/` directory must be writable by that user (for example `chmod 777 backups`, then remove

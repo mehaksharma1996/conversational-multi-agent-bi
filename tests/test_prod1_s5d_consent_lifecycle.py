@@ -756,7 +756,7 @@ def test_a_v4_database_upgrades_with_existing_consent_intact(tmp_path: Path) -> 
 
     upgraded = MetadataStore(path)
     result = upgraded.open()
-    assert result.migrations_applied == (5,)
+    assert result.migrations_applied == (5, 6)  # 6 is INV-12's checkpoint publication (#275)
     stored = upgraded.load_workspaces()[0]
     assert stored.consent_notice_version == BASE_NOTICE_VERSION
     assert stored.consent_accepted_at is not None and stored.consent_withdrawn_at is None

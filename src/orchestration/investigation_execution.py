@@ -244,6 +244,7 @@ from src.orchestration.investigation_approval import InvestigationApprovalServic
 from src.orchestration.investigation_checkpoint import load_investigation_state
 from src.orchestration.investigation_graph import InvestigationGraphBuilder
 from src.orchestration.investigation_proposal import InvestigationProposalRun
+from src.orchestration.investigation_proposal_source import ProposalSource, is_minted
 from src.orchestration.investigation_telemetry import InvestigationTrace
 from src.orchestration.tool_gateway import (
     BindSQLApproval,
@@ -324,19 +325,30 @@ def _verify_handoff(
     approvals: object,
     grant: PlanApprovalGrant,
 ) -> ApprovedPlanHandoff:
-    # Exact types: a subclass could change how the proposal is read or what it authorizes.
-    if not isinstance(proposal, InvestigationProposalRun) or (
-        type(proposal) is not InvestigationProposalRun
+    # Exact types: a subclass could change how the proposal is read or what it authorizes. A
+    # restored pause (INV-12 D3) hands over the very source the trusted restorer minted.
+    source: ProposalSource | None = None
+    run: InvestigationProposalRun | None = None
+    if type(proposal) is ProposalSource and is_minted(proposal):
+        source = proposal
+    elif isinstance(proposal, InvestigationProposalRun) and (
+        type(proposal) is InvestigationProposalRun
     ):
+        run = proposal
+    else:
         raise ExecutionRunError("proposal_untrusted")
     if not isinstance(authority, InvestigationAuthority) or (
         type(authority) is not InvestigationAuthority
     ):
         raise ExecutionRunError("authority_untrusted")
-    try:
-        view = load_investigation_state(proposal.graph, proposal.config)
-    except Exception:
-        raise ExecutionRunError("proposal_unreadable") from None
+    if source is not None:
+        view = source.state  # revalidated when minted, and frozen since
+    else:
+        assert run is not None
+        try:
+            view = load_investigation_state(run.graph, run.config)
+        except Exception:
+            raise ExecutionRunError("proposal_unreadable") from None
     record = view.proposal_record
     if (
         view.status is not InvestigationStatus.AWAITING_PLAN_APPROVAL
@@ -487,7 +499,7 @@ class InvestigationExecutionRun:
     def __init__(
         self,
         *,
-        proposal: InvestigationProposalRun,
+        proposal: InvestigationProposalRun | ProposalSource,
         authority: InvestigationAuthority,
         approvals: InvestigationApprovalService,
         grant: PlanApprovalGrant,

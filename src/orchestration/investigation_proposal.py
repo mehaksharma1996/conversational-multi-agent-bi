@@ -84,7 +84,7 @@ class ProposalResult:
     """The in-process outcome: the final status, the stored record, and the proposal if any.
 
     ``proposal`` is ``None`` unless the record is ``proposed``. Its missing-information text is
-    untrusted model output kept in process for the later API milestone and never checkpointed.
+    untrusted display text. Durable approvals keep it inside the encrypted review envelope.
     """
 
     status: InvestigationStatus

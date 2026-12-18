@@ -95,13 +95,17 @@ still be waiting for that person after a restart, rather than lost.
 6. **JSON-only payloads.** The payload is the canonical JSON of the validated investigation state
    (`packages.investigation.state`) plus the closed planning usage. It is not a LangGraph msgpack blob and
    is never pickled. The binding digest is SHA-256 over the canonical payload and the binding fields.
-   SQLCipher's per-page HMAC protects integrity at rest; the digest binds the payload to its record.
+   Restore checks both copies of the digest, in the SQLCipher row and in the metadata record.
+   SQLCipher's per-page HMAC protects the row and its copy of the digest at rest.
    The digest is unkeyed, so it detects a swap or mismatch, not an attacker who holds the key.
 7. **Retention.** A checkpoint is deleted when its investigation leaves the pause (decided, expired,
    cancelled, or interrupted), and with the workspace directory on deletion or expiry (ADR 0022
-   retention). Workspace backups carry it only inside the encrypted database file, together with the
-   metadata record, so restoring a backup restores both (see the threat table). A workspace export
-   must not add checkpoints as plaintext; the implementation verifies what the export includes.
+   retention). Workspace backups carry it inside the encrypted database file, together with the
+   metadata record. Use the workspace restore command to install a backup. Its durable markers
+   block startup during directory replacement and require startup to interrupt archived pending
+   investigations even when the checkpoint and metadata match. The pending marker clears after
+   durable reconciliation. Terminal records retain their ordinary workspace retention. A workspace
+   export never includes plaintext checkpoints.
 8. **Single process.** The design assumes the existing single-process deployment (ADR 0022). Two API
    processes sharing a workspace directory are unsupported; DEP-1 states this.
 9. **SQL-wave pauses are not restored.** At `awaiting_sql_approval` the plan grant has already been
@@ -119,7 +123,7 @@ still be waiting for that person after a restart, rather than lost.
 | Disk or backup theft | SQLCipher with `APP_ENCRYPTION_KEY`; no plaintext mode | Key held in the same environment as the process |
 | Enabling without a key | Startup refusal; writes refused on unkeyed connections | None identified |
 | Tampered or swapped checkpoint | SQLCipher page HMAC; binding digest; full revalidation | An attacker with the key and write access |
-| Replay of an older checkpoint | Monotonic sequence held on the durable record | Restoring a workspace backup restores the record and checkpoint together; before the original expiry, a pause later decided or cancelled can return, and it still needs a new approval |
+| Replay of an older checkpoint | Monotonic sequence on the durable record and pending-approval invalidation during managed backup restore | Replacing raw database files outside the managed restore procedure bypasses its markers |
 | Cross-tenant or cross-workspace restore | Tenant and workspace in the binding; per-workspace database | None identified |
 | Code injection through the payload | JSON-only; strict validation; guarded-node registry | None identified |
 | Consent withdrawn or authority revoked during downtime | Re-checked on the next decision, as today | A person may see a restored pause they can no longer approve, and is told why |

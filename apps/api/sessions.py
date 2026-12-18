@@ -91,7 +91,14 @@ class InMemorySessionStore:
         """Return the live session and refresh its idle clock, or ``None``."""
         if not session_id or len(session_id) > _MAX_IDENTIFIER_CHARS:
             return None
+        return self._get_by_digest(_digest(session_id), refresh=True)
+
+    def live_lookup(self, session_id: str) -> Callable[[], BrowserSession | None]:
+        """Bind dispatch checks to a session digest without refreshing its idle time."""
         key = _digest(session_id)
+        return lambda: self._get_by_digest(key, refresh=False)
+
+    def _get_by_digest(self, key: str, *, refresh: bool) -> BrowserSession | None:
         now = self._clock()
         with self._lock:
             session = self._sessions.get(key)
@@ -103,6 +110,8 @@ class InMemorySessionStore:
             ):
                 del self._sessions[key]
                 return None
+            if not refresh:
+                return session
             refreshed = replace(session, last_seen_at=now)
             self._sessions[key] = refreshed
             self._sessions.move_to_end(key)

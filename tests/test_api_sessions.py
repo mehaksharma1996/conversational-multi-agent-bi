@@ -98,6 +98,25 @@ def test_store_expires_sessions_by_idle_and_absolute_limits(
     assert store.get(absolute_id) is None
 
 
+def test_live_dispatch_lookup_observes_revocation_and_does_not_refresh_idle_time(
+    store: InMemorySessionStore, clock: Clock
+) -> None:
+    idle_id, session = store.create(subject="analyst", tenant_id="t", roles=frozenset({"analyst"}))
+    lookup = store.live_lookup(idle_id)
+    clock.now += 599
+    assert lookup() == session
+    clock.now += 1
+    assert lookup() is None
+
+    active_id, session = store.create(
+        subject="analyst", tenant_id="t", roles=frozenset({"analyst"})
+    )
+    lookup = store.live_lookup(active_id)
+    assert lookup() == session
+    store.revoke(active_id)
+    assert lookup() is None
+
+
 def test_store_caps_lifetime_at_verified_identity_expiry(
     store: InMemorySessionStore, clock: Clock
 ) -> None:

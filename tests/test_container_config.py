@@ -317,7 +317,7 @@ def test_web_image_upgrades_every_busybox_package_to_the_patched_release() -> No
     # so they move together in a single exact-pinned apk transaction.
     install = _instructions(DOCKERFILE_WEB, "RUN apk")
     assert install == [
-        "RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34"
+        "RUN apk add --no-cache busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35"
     ]
     assert "apk upgrade" not in DOCKERFILE_WEB
     pins = dict(re.findall(r"\b(busybox|busybox-binsh|ssl_client)=(\S+)", install[0]))

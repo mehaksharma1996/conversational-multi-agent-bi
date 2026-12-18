@@ -379,8 +379,20 @@ Method and limits: [evaluation methodology](governance/evaluation.md#scripted-in
 - **No deployment.** This is a local, single-process, loopback-only stack. Deployment readiness and a cloud
   cost plan are open ([#159](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/159),
   [#206](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/206)).
-- **No durable checkpoints.** A restart moves live investigations to `interrupted` rather than resuming
-  them ([#149](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/149)).
+- **Durable checkpoints are opt-in and incomplete.** By default a restart moves live investigations to
+  `interrupted` rather than resuming them ([#149](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/149)). The
+  first INV-12 slice ([#275](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/275))
+  adds the default-off `INVESTIGATION_DURABLE_CHECKPOINTS` setting, which refuses to start without
+  `APP_ENCRYPTION_KEY`. With it on, a plan waiting for approval survives a restart: it keeps its
+  original review and deadline and runs only after a fresh decision. Running investigations,
+  SQL-wave pauses, and any pause whose checkpoint is missing, damaged, or past its deadline still
+  end `interrupted` (or `expired`). Managed backup restore interrupts archived pending approvals
+  before readiness. Approval and dispatch recheck the source's workspace, tenant, ownership,
+  consent, and the approver's current API authority. Revalidation uses the active browser session
+  or the verified bearer credential and its expiry. Upstream role changes take effect through
+  session revocation, credential expiry, or refreshed credentials under the existing OIDC policy.
+  Keep durable checkpoint restoration off in deployments until
+  [INV-12 acceptance](architecture/investigation-checkpoint-acceptance.md) is complete.
 - **Sequential only.** Parallel specialists are not implemented
   ([#150](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/150)).
 - **A budget consequence remains open.** Independent checks spend SQL executions and no limit was raised,

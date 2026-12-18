@@ -191,6 +191,14 @@ MIGRATIONS: tuple[Migration, ...] = (
         "when a workspace's consent was withdrawn (PROD-1 S5d); existing rows stay not withdrawn",
         ("ALTER TABLE workspaces ADD COLUMN consent_withdrawn_at TEXT",),
     ),
+    Migration(
+        6,
+        "the sequence and digest of an investigation's encrypted plan-pause checkpoint (INV-12)",
+        (
+            "ALTER TABLE investigations ADD COLUMN checkpoint_sequence INTEGER",
+            "ALTER TABLE investigations ADD COLUMN checkpoint_digest TEXT",
+        ),
+    ),
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 
@@ -293,6 +301,9 @@ class StoredInvestigation:
     request_fingerprint: str
     created_at: datetime
     updated_at: datetime
+    # INV-12 D4: the published checkpoint of a plan pause; both or neither. Content-free.
+    checkpoint_sequence: int | None = None
+    checkpoint_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -364,6 +375,8 @@ class MetadataStore:
             connection = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
             try:
                 connection.execute("PRAGMA journal_mode=WAL")
+                # Startup may remove a restore marker after an investigation retirement commits.
+                connection.execute("PRAGMA synchronous=FULL")
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("PRAGMA busy_timeout=5000")
                 problems = [row[0] for row in connection.execute("PRAGMA quick_check")]
@@ -787,12 +800,15 @@ class MetadataStore:
             connection.execute(
                 "INSERT INTO investigations (id, workspace_id, tenant_id, conversation_id, "
                 "message_id, status, plan_digest, explanation_code, terminal_category, "
-                "report_sha256, key_hash, request_fingerprint, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "report_sha256, key_hash, request_fingerprint, created_at, updated_at, "
+                "checkpoint_sequence, checkpoint_digest) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (id) DO UPDATE SET status = excluded.status, "
                 "plan_digest = excluded.plan_digest, explanation_code = excluded.explanation_code, "
                 "terminal_category = excluded.terminal_category, "
-                "report_sha256 = excluded.report_sha256, updated_at = excluded.updated_at",
+                "report_sha256 = excluded.report_sha256, updated_at = excluded.updated_at, "
+                "checkpoint_sequence = excluded.checkpoint_sequence, "
+                "checkpoint_digest = excluded.checkpoint_digest",
                 (
                     record.id,
                     record.workspace_id,
@@ -808,6 +824,8 @@ class MetadataStore:
                     record.request_fingerprint,
                     _iso(record.created_at),
                     _iso(record.updated_at),
+                    record.checkpoint_sequence,
+                    record.checkpoint_digest,
                 ),
             )
 
@@ -820,8 +838,8 @@ class MetadataStore:
             rows = connection.execute(
                 "SELECT id, workspace_id, tenant_id, conversation_id, message_id, status, "
                 "plan_digest, explanation_code, terminal_category, report_sha256, key_hash, "
-                "request_fingerprint, created_at, updated_at "
-                "FROM investigations ORDER BY created_at, id"
+                "request_fingerprint, created_at, updated_at, checkpoint_sequence, "
+                "checkpoint_digest FROM investigations ORDER BY created_at, id"
             ).fetchall()
         return [
             StoredInvestigation(
@@ -839,6 +857,8 @@ class MetadataStore:
                 request_fingerprint=row[11],
                 created_at=_parse(row[12]),
                 updated_at=_parse(row[13]),
+                checkpoint_sequence=row[14],
+                checkpoint_digest=row[15],
             )
             for row in rows
         ]

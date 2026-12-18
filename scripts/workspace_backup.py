@@ -45,6 +45,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from apps.api.metadata_store import SCHEMA_VERSION
+from apps.api.workspace_restore import (
+    installing_marker,
+    marker_exists,
+    pending_marker,
+    publish_path,
+    sync_directory,
+)
 
 FORMAT_VERSION = 1
 MANIFEST = "manifest.json"
@@ -436,6 +443,11 @@ def restore_backup(
     report = verify_archive(archive_path)
     if not report.ok:
         raise BackupError("Refusing to restore: " + " ".join(sorted(set(report.problems))))
+    storage_root = storage_root.resolve()
+    installing = installing_marker(storage_root)
+    pending = pending_marker(storage_root)
+    if marker_exists(installing) or marker_exists(pending):
+        raise BackupError("A previous workspace restore has not reconciled.")
     live = storage_root / METADATA_RELATIVE
     if live.exists():
         try:
@@ -455,6 +467,7 @@ def restore_backup(
     if staging.exists():
         raise BackupError("A previous restore left a staging directory; remove it first.")
     staging.mkdir()
+    publication_started = False
     try:
         with tarfile.open(archive_path, "r:gz") as archive:
             for member in archive.getmembers():
@@ -470,18 +483,31 @@ def restore_backup(
                     raise BackupError("An archive member could not be read.")
                 with handle, target.open("wb") as sink:
                     shutil.copyfileobj(handle, sink, _CHUNK)
+                    sink.flush()
+                    os.fsync(sink.fileno())
         if _integrity_problems(staging / METADATA_RELATIVE):
             raise BackupError("The restored metadata database failed its integrity check.")
+        for directory, _, _ in os.walk(staging, topdown=False):
+            sync_directory(Path(directory))
+        # Keep the marker outside the directory being swapped so startup also refuses in
+        # the interval when the prior root has been moved aside and the new one is absent.
+        marker = staging / ".restore"
+        with marker.open("xb") as handle:
+            os.fsync(handle.fileno())
+        publish_path(marker, installing, replace=False)
+        publication_started = True
         if occupied:
             aside = storage_root.with_name(
                 f"{storage_root.name}.pre-restore-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
             )
-            os.replace(storage_root, aside)
+            publish_path(storage_root, aside)
         elif storage_root.exists():
             storage_root.rmdir()
-        os.replace(staging, storage_root)
+        publish_path(staging, storage_root)
+        publish_path(installing, pending)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        if not publication_started:
+            shutil.rmtree(staging, ignore_errors=True)
         raise
     return report
 

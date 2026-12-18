@@ -17,6 +17,14 @@ Two stores, split by sensitivity exactly as ADR 0022 splits other resources:
 Status changes go through ``packages.investigation.lifecycle.transition`` only, so a terminal record
 never changes. ``reconcile`` (startup) moves every non-terminal record to ``interrupted`` with a
 fixed, user-visible explanation; nothing resumes. Foreign or unknown IDs are indistinguishable.
+
+**Plan-pause checkpoints (INV-12 D4, ADR 0025).** With durable checkpoints on, a record that enters
+``awaiting_plan_approval`` publishes the sequence and digest of its encrypted checkpoint in the same
+metadata write as the status (the content was written first, by the runtime). Any status change
+out of the pause clears both in that same write, and only then asks ``on_checkpoint_retired`` to
+remove the content, so a retired or orphaned checkpoint is never reachable from a record. At
+startup, ``reconcile`` asks ``restore`` about each such pause; every other non-terminal record, and
+every pause it does not restore, becomes ``interrupted`` as before.
 """
 
 from __future__ import annotations
@@ -48,6 +56,10 @@ CONTENT_FILENAME = "investigations.db"
 CONTENT_VERSION = 1
 # Shown to the user for a record that a restart interrupted (E8).
 INTERRUPTED_BY_RESTART = "interrupted_by_restart"
+# INV-12 reconciliation reasons for a checkpointed plan pause (audit ``reason`` tokens).
+RESTORED = "restored"
+APPROVAL_EXPIRED = "approval_expired"
+RESTORE_FAILED = "restore_failed"
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _TENANT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _WORKSPACE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -111,6 +123,8 @@ class InvestigationRecord:
     request_fingerprint: str
     created_at: datetime
     updated_at: datetime
+    checkpoint_sequence: int | None = None
+    checkpoint_digest: str | None = None
 
     @property
     def terminal(self) -> bool:
@@ -132,6 +146,8 @@ class InvestigationRecord:
             request_fingerprint=self.request_fingerprint,
             created_at=self.created_at,
             updated_at=self.updated_at,
+            checkpoint_sequence=self.checkpoint_sequence,
+            checkpoint_digest=self.checkpoint_digest,
         )
 
     @classmethod
@@ -151,6 +167,8 @@ class InvestigationRecord:
             request_fingerprint=stored.request_fingerprint,
             created_at=stored.created_at,
             updated_at=stored.updated_at,
+            checkpoint_sequence=stored.checkpoint_sequence,
+            checkpoint_digest=stored.checkpoint_digest,
         )
 
 
@@ -182,7 +200,9 @@ class InvestigationRecordStore:
         encryption_key: bytes | None = None,
         clock: Clock = _now,
         on_terminal: Callable[[InvestigationRecord], None] | None = None,
+        on_checkpoint_retired: Callable[[InvestigationRecord], None] | None = None,
     ) -> None:
+        self._on_checkpoint_retired = on_checkpoint_retired
         self._on_terminal = on_terminal  # OBS-1: told once per record; it cannot change the record
         self._root = storage_root.resolve()
         self._metadata = metadata
@@ -215,21 +235,54 @@ class InvestigationRecordStore:
                 self._keys[(record.tenant_id, record.key_hash)] = record.id
         return len(rows)
 
-    def reconcile(self) -> list[InvestigationRecord]:
-        """Mark every non-terminal record ``interrupted`` (startup); returns the changed records."""
+    def reconcile(
+        self, restore: Callable[[InvestigationRecord], str] | None = None
+    ) -> list[tuple[InvestigationRecord, str]]:
+        """Settle every non-terminal record at startup; returns each with a fixed reason code.
+
+        ``restore`` (INV-12) is asked only about a pause that published a checkpoint. It returns
+        ``RESTORED`` (the record stays ``awaiting_plan_approval``), ``APPROVAL_EXPIRED`` (it
+        becomes ``expired``), or a failure code. Everything else becomes ``interrupted``, with the
+        failure code (or ``interrupted_by_restart``) as the reason.
+        Startup sweeps encrypted orphans after these metadata commits complete.
+        """
         with self._lock:
-            changed: list[InvestigationRecord] = []
+            settled: list[tuple[InvestigationRecord, str]] = []
             for record in list(self._records.values()):
                 if record.terminal:
                     continue
-                changed.append(
-                    self._write_unlocked(
-                        record,
-                        status=InvestigationStatus.INTERRUPTED,
-                        explanation_code=INTERRUPTED_BY_RESTART,
-                    )
+                reason = INTERRUPTED_BY_RESTART
+                if (
+                    restore is not None
+                    and record.status is InvestigationStatus.AWAITING_PLAN_APPROVAL
+                    and record.checkpoint_digest is not None
+                ):
+                    try:
+                        reason = restore(record)
+                    except Exception:
+                        reason = RESTORE_FAILED
+                    if reason == RESTORED:
+                        settled.append((record, reason))
+                        continue
+                    if reason == APPROVAL_EXPIRED:
+                        expired = self._write_unlocked(
+                            record,
+                            status=InvestigationStatus.EXPIRED,
+                            explanation_code=APPROVAL_EXPIRED,
+                            retire_content=False,
+                        )
+                        settled.append((expired, reason))
+                        continue
+                    if _CODE.fullmatch(reason) is None:
+                        reason = RESTORE_FAILED
+                interrupted = self._write_unlocked(
+                    record,
+                    status=InvestigationStatus.INTERRUPTED,
+                    explanation_code=INTERRUPTED_BY_RESTART,
+                    retire_content=False,
                 )
-            return changed
+                settled.append((interrupted, reason))
+            return settled
 
     # --- records -------------------------------------------------------------------------------
 
@@ -331,8 +384,13 @@ class InvestigationRecordStore:
         plan_digest: str | None = None,
         explanation_code: str | None = None,
         terminal_category: str | None = None,
+        checkpoint: tuple[int, str] | None = None,
     ) -> InvestigationRecord:
-        """Apply a legal status change and its codes; a terminal record never changes."""
+        """Apply a legal status change and its codes; a terminal record never changes.
+
+        ``checkpoint`` (sequence, digest) publishes a plan pause's checkpoint, only together with
+        the change to ``awaiting_plan_approval``.
+        """
         with self._lock:
             record = self.get(investigation_id, tenant_id)
             return self._write_unlocked(
@@ -341,7 +399,12 @@ class InvestigationRecordStore:
                 plan_digest=plan_digest,
                 explanation_code=explanation_code,
                 terminal_category=terminal_category,
+                checkpoint=checkpoint,
             )
+
+    def content_path(self, record: InvestigationRecord) -> Path:
+        """The workspace's ``investigations.db`` (validated identifiers, inside storage)."""
+        return self._path(record)
 
     def delete_workspace(self, tenant_id: str, workspace_id: str) -> tuple[str, ...]:
         """Forget a deleted workspace's records (the metadata rows cascade with the workspace)."""
@@ -456,6 +519,8 @@ class InvestigationRecordStore:
         plan_digest: str | None = None,
         explanation_code: str | None = None,
         terminal_category: str | None = None,
+        checkpoint: tuple[int, str] | None = None,
+        retire_content: bool = True,
     ) -> InvestigationRecord:
         changes: dict[str, object] = {}
         if status is not None and status is not record.status:
@@ -465,6 +530,26 @@ class InvestigationRecordStore:
                 raise InvestigationConflictError("illegal_transition") from None
         elif record.terminal:
             raise InvestigationConflictError("investigation_terminal")
+        pause = InvestigationStatus.AWAITING_PLAN_APPROVAL
+        if checkpoint is not None:
+            sequence, digest = checkpoint
+            if (
+                changes.get("status") is not pause
+                or type(sequence) is not int
+                or sequence < 1
+                or _DIGEST.fullmatch(digest) is None
+            ):
+                raise InvestigationConflictError("checkpoint_unbound")
+            changes["checkpoint_sequence"] = sequence
+            changes["checkpoint_digest"] = digest
+        retiring = (
+            record.checkpoint_digest is not None
+            and "status" in changes
+            and changes["status"] is not pause
+        )
+        if retiring:  # D4: metadata first, in the very write that leaves the pause
+            changes["checkpoint_sequence"] = None
+            changes["checkpoint_digest"] = None
         if plan_digest is not None:
             if _DIGEST.fullmatch(plan_digest) is None or record.plan_digest not in (
                 None,
@@ -486,12 +571,22 @@ class InvestigationRecordStore:
         if self._metadata is not None:
             self._metadata.save_investigation(updated.stored())
         self._records[updated.id] = updated
+        if retiring and retire_content:
+            self._retire_content(record)  # content second; an orphan is unreachable
         if updated.terminal and not record.terminal and self._on_terminal is not None:
             try:
                 self._on_terminal(updated)
             except Exception:
                 LOGGER.warning("investigation_terminal_observer_failed")
         return updated
+
+    def _retire_content(self, record: InvestigationRecord) -> None:
+        if self._on_checkpoint_retired is None:
+            return
+        try:
+            self._on_checkpoint_retired(record)
+        except Exception:
+            LOGGER.warning("investigation_checkpoint_cleanup_failed")
 
     def _path(self, record: InvestigationRecord) -> Path:
         if (
