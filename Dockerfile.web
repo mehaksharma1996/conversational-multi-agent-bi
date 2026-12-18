@@ -36,9 +36,9 @@ FROM nginx/nginx-unprivileged:1.30.8-alpine-slim@sha256:b0e2380aaf8e6e64528e8e3b
 # Only this layer runs as root; the image drops straight back to the base image's nginx user.
 USER root
 RUN apk add --no-cache \
-        busybox=1.37.0-r34 \
-        busybox-binsh=1.37.0-r34 \
-        ssl_client=1.37.0-r34
+        busybox=1.37.0-r35 \
+        busybox-binsh=1.37.0-r35 \
+        ssl_client=1.37.0-r35
 USER 101
 
 COPY --from=build /web/dist /usr/share/nginx/html
