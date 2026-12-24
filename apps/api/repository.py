@@ -955,6 +955,22 @@ class LocalResourceRepository:
         target = self.storage_root / tenant_id / workspace_id / "uploads" / f"{upload_id}.bin"
         return target if target.resolve().is_relative_to(self.storage_root) else None
 
+    def has_quarantined_metadata(self) -> bool:
+        """Whether a metadata database set aside by this or an earlier start is still on disk.
+
+        Its workspaces look like orphans but may be recoverable. The directory is checked even when
+        durable metadata is now off. If it cannot be listed, assume it holds such a database.
+        """
+        directory = (
+            self._store.path.parent if self._store is not None else self.storage_root / ".metadata"
+        )
+        try:
+            return any(".corrupt-" in entry.name for entry in directory.iterdir())
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
     def sweep_orphaned_storage(self) -> OrphanSweepResult:
         """Delete workspace directories that no in-memory record owns.
 
@@ -962,11 +978,12 @@ class LocalResourceRepository:
         under the storage root is unreachable by any user. Only run this when a
         single API process owns the storage root; it is opt-in for that reason.
         Symlinks and unexpectedly named entries are never followed or removed.
+        Nothing is removed while a quarantined metadata database exists.
         """
         removed: list[tuple[str, str]] = []
         failed = 0
         with self._lock:
-            if not self.storage_root.is_dir():
+            if not self.storage_root.is_dir() or self.has_quarantined_metadata():
                 return OrphanSweepResult((), 0)
             known = {(record.tenant_id, record.id) for record in self._workspaces.values()}
             for tenant_dir in sorted(self.storage_root.iterdir()):

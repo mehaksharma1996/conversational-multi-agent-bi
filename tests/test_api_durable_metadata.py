@@ -232,6 +232,39 @@ def test_a_corrupt_metadata_database_is_quarantined_and_orphans_are_kept() -> No
     assert deployment.started()["orphans_swept"] == 0
 
 
+def test_later_restarts_never_sweep_while_a_quarantined_database_exists() -> None:
+    deployment = Deployment("durable_corrupt_db_restarts")
+    with TestClient(deployment.app()) as client:
+        workspace = _create_workspace(client)
+        _upload(client, workspace["id"])
+    kept = _upload_files(deployment)
+    assert len(kept) == 1
+    deployment.metadata_db.write_bytes(b"not a database " * 100)
+
+    # The first start sets the database aside; later starts find a readable, empty replacement.
+    for start in range(3):
+        with TestClient(deployment.app()):
+            pass
+        assert _upload_files(deployment) == kept, f"start {start + 1} deleted recoverable files"
+        assert deployment.started()["orphans_swept"] == 0
+        assert deployment.started()["metadata_quarantined"] is True
+
+    # Turning durable metadata off must not turn the kept directories into sweepable orphans.
+    deployment.overrides["durable_metadata"] = False
+    with TestClient(deployment.app()):
+        pass
+    assert _upload_files(deployment) == kept
+    deployment.overrides["durable_metadata"] = True
+
+    # Moving the set-aside database out is the operator's decision to stop keeping the directories.
+    for path in deployment.metadata_db.parent.glob("metadata.db*.corrupt-*"):
+        path.unlink()
+    with TestClient(deployment.app()):
+        pass
+    assert _upload_files(deployment) == []
+    assert deployment.started()["metadata_quarantined"] is False
+
+
 def test_a_database_from_a_newer_build_stops_startup() -> None:
     deployment = Deployment("durable_newer_schema")
     with TestClient(deployment.app()) as client:
