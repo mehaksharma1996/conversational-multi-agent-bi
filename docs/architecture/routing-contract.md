@@ -56,8 +56,10 @@ no documents). A cue-free question is never reconsidered.
 ## What route choice cannot bypass
 
 Choosing `hybrid` only selects the workflow. Generated SQL still passes read-only validation, the
-policy-to-SQL predicate-completeness check, optional human approval, the guarded executor, and the documented
-fallback to document-only answers. The route does not affect tenant or workspace authorization,
+policy-to-SQL predicate check, optional human approval, the guarded executor, and the documented
+fallback to document-only answers. The predicate check compares only the `WHERE` clause, blocks nothing when no
+policy predicate survived extraction, and does not run on the `sql` route
+([limits](policy-sql-predicate-verification.md#known-limitations)). The route does not affect tenant or workspace authorization,
 which is enforced before the orchestrator runs.
 
 Answer diagnostics record the initial model route and confidence, whether reconsideration ran, the

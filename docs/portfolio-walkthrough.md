@@ -60,6 +60,9 @@ guards run on the *output*, not on trust in the prompt.
 
 - **Safe is not correct.** A valid read-only query can answer the wrong question. The UI shows the SQL and rows
   so a person can check; the evaluation measures required columns and rows for fixed cases only.
+- **The policy check is partial.** It compares only the `WHERE` clause, and only when a policy condition
+  survives extraction. Otherwise the query runs with a "not evaluated" caveat
+  ([limits](architecture/policy-sql-predicate-verification.md#known-limitations)).
 - **The offline gate does not measure real-model quality.** It proves reactions, not accuracy. Real-model
   evaluation is #14 and needs credentials.
 - **Prompt injection is mitigated, not eliminated.** Document text is labelled untrusted and outputs are

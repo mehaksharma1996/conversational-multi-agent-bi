@@ -30,7 +30,7 @@ the built images.
 | Threat | Controls | Residual risk |
 |---|---|---|
 | Instructions hidden in PDFs steer a model | Excerpts are PII-redacted and framed as untrusted source; the model cannot call tools or mutate state; citations and quotes are validated; adversarial documents are in the evaluation suite | Mitigated, not eliminated; a real model can still be misled into a wrong but cited answer |
-| Crafted questions make the model emit unsafe SQL | Single `SELECT`/CTE, keyword and table/column/function allowlists, SQLite authorizer, read-only connection, row cap and deadline (see responsible-ai.md) | "Safe" SQL can still be semantically wrong |
+| Crafted questions make the model emit unsafe SQL | Single `SELECT`/CTE, keyword and table/column/function allowlists, SQLite authorizer, read-only connection, row cap and deadline (see responsible-ai.md) | "Safe" SQL can still be semantically wrong. The policy-to-SQL check compares only `WHERE` predicates and does not block when none survive extraction ([limits](../architecture/policy-sql-predicate-verification.md#known-limitations)). The row cap and deadline bound ordinary queries but are not reliable against hostile SQL |
 | Data or document content exfiltrated through the model | Result rows are not sent to the model; consent gate and `LOCAL_ONLY_MODE`; redaction of samples and excerpts | Redaction is regex-based and the typed question is sent unredacted |
 
 ## 3. Cross-tenant access

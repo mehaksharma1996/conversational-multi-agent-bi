@@ -36,7 +36,8 @@ finished, failed, or remains uncertain; it does not automatically repeat a possi
 
 `Awaiting approval` (nothing has run) → `Approve SQL` / `Edit SQL` + `Run edited SQL` / `Reject SQL`.
 A rejection, a refused edit, or a restart ends as `Not executed` with no result table. A policy-linked
-query whose edit no longer applies the policy's values falls back to the document answer.
+query whose edit no longer applies the extracted policy conditions falls back to the document answer. If
+no condition was extracted, the policy check reads "not evaluated" and does not stop the query.
 
 ## Known limitations
 

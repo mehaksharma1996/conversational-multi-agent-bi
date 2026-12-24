@@ -107,7 +107,8 @@ durable metadata on, those directories are the only copy of recoverable user dat
 **A hybrid answer says it fell back to the document answer.** The generated SQL was refused or failed.
 Check `policy_sql_status`: `mismatch` includes missing or unjustified predicates,
 `conflicting_evidence` means the extracted sources disagree, and `unverified` means the SQL used an
-unsupported expression shape. `criteria_provenance` says whether criteria were traced or excerpt
+unsupported expression shape. `not_evaluated` is not a refusal: no policy predicate survived extraction,
+the query ran without a policy comparison, and the answer says so. `criteria_provenance` says whether criteria were traced or excerpt
 fallback was used. The status and counts are safe to inspect; review SQL and excerpts only in the
 authenticated product UI.
 

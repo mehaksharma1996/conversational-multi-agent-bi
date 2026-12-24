@@ -137,7 +137,7 @@ Limitations:
 
 ## Hybrid-route provenance limitations
 
-Implemented: a model extracts criteria through a strict schema limited to six keys; malformed
+Implemented: a model extracts criteria through a strict schema limited to eight keys; malformed
 outputs get at most one bounded repair and otherwise fall back to excerpt provenance. String
 values that do not literally appear in the retrieved excerpts are dropped;
 size is bounded; the result reports `traced`, `unreferenced`, `no_structured_criteria`, or
@@ -147,6 +147,10 @@ with an explicit notice.
 Limitations:
 
 - Tracing is literal substring matching for strings; numbers are not traced to evidence.
+- The policy-to-SQL check compares only the `WHERE` clause, and only when at least one structured
+  predicate survives extraction. Otherwise the status is `not_evaluated`: the SQL still runs and the
+  answer carries a caveat. `structurally_verified` does not mean the result applies the policy
+  ([limits](../architecture/policy-sql-predicate-verification.md#known-limitations)).
 - "SQL references the criteria" is literal value overlap. It does not show the SQL
   implements the policy correctly.
 - The final rows are candidates that need human review against the cited excerpts.
