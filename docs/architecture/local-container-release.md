@@ -86,7 +86,9 @@ locally; the static and in-process checks above cover everything that does not n
 
 ## Limitations
 
-- Workspace state is not durable across restarts (ADR 0010 waiver); exactly one API container is supported.
+- Workspace state was not durable across restarts in this phase (ADR 0010 waiver). Compose now sets
+  `DURABLE_METADATA=true`, and it recovers ([ADR 0022](../adr/0022-durable-workspace-metadata.md)). Exactly one API
+  container is supported.
 - No authentication; the web port is loopback-only by default.
 - No worker (ADR 0005 criteria unmet), telemetry profile (no exporter), image scanning, or SBOM.
 - PDF reports omit chart images because the image excludes a headless Chrome.

@@ -46,7 +46,9 @@ migrations, each in its own transaction (a failed one rolls back and startup sto
   `--replace`, then start the older build. Changes made after the backup are lost.
 - A rollback across a release with no schema change needs nothing beyond the steps below.
 - An unreadable database is quarantined as `metadata.db.corrupt-<UTC stamp>` and the API starts empty; the
-  workspace directories are kept (the orphan sweep is skipped on that start). Restore the latest backup to
+  workspace directories are kept (the orphan sweep is skipped on that start only). The next start sweeps
+  them if `SWEEP_ORPHANED_WORKSPACES=true`, as in Compose, so stop the API and copy the storage root before
+  anything else ([incident guide](incident-debugging.md#3-common-situations)). Then restore the latest backup to
   recover, or inspect the quarantined file.
 
 ## Roll back an upgrade
@@ -119,8 +121,8 @@ orjson and their advisories; it is not supported for production.
 
 ## pgvector document index: apply, verify, and roll back
 
-This section applies only when `DOCUMENT_INDEX_BACKEND=pgvector` ([ADR 0018](../adr/0018-pgvector-document-index.md)). The default SQLite install (tables and, since SEC-2 S4, the document index) has no
-migrations; its data is process-local workspace directories plus the audit log (see [local containers](local-containers.md)).
+This section applies only when `DOCUMENT_INDEX_BACKEND=pgvector` ([ADR 0018](../adr/0018-pgvector-document-index.md)). The default SQLite install needs none of these steps: its
+tables and document index are plain files, and metadata migrations run at startup (see above). Its data is the workspace directories, the metadata database when `DURABLE_METADATA=true`, and the audit log (see [local containers](local-containers.md)).
 
 ### Apply
 
@@ -163,7 +165,7 @@ python -m scripts.migrate_postgres --verify
    `python -m scripts.migrate_postgres --verify` with the **old** release: it must report current.
 3. If no dump exists, delete the index and rebuild: drop `document_chunks` and `schema_migrations`, run the old release's `scripts.migrate_postgres`, and have users
    re-upload documents. Chunks are derived; nothing else is lost.
-4. To go back to the default backend instead, set `DOCUMENT_INDEX_BACKEND=sqlite` (or unset it) and restart. Workspaces are process-local, so documents are re-indexed on upload.
+4. To go back to the default backend instead, set `DOCUMENT_INDEX_BACKEND=sqlite` (or unset it) and restart. New uploads then use SQLite. Existing indexes are not converted: a recovered collection still opens with the backend it was built with, so re-upload its documents to move them.
 
 There are no down-migrations by design: a schema newer than the code is refused rather than reversed, which makes the restore-or-rebuild path above the supported rollback.
 

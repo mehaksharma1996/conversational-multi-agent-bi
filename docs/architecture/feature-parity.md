@@ -50,10 +50,13 @@ removes the complete resource graph and workspace directory; explicit reset
 does the same immediately. Chat text is bounded by `MAX_CHAT_MESSAGES`, while
 only the newest `MAX_CHAT_DATAFRAMES_RETAINED` messages keep exportable frames.
 
-There is not yet a background API reaper or durable resource catalog. An API
-restart forgets its resource metadata and can leave its previously written
-`APP_DATA_DIR/api` files for manual removal. Durable storage, startup
-reconciliation, and asynchronous job recovery remain future work.
+At the time of this phase there was no background API reaper or durable resource
+catalog, and an API restart forgot its resource metadata.
+
+> **Update (2026-12-23):** with `DURABLE_METADATA=true`, which Compose sets, workspaces
+> recover after a restart ([ADR 0022](../adr/0022-durable-workspace-metadata.md)). Do not
+> delete files under `APP_DATA_DIR/api` by hand without following the
+> [incident guide](../operations/incident-debugging.md#3-common-situations).
 
 ## API surface
 

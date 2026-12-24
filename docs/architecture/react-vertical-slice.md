@@ -83,8 +83,9 @@ This document records the Phase 4 boundary. Phase 5 subsequently migrated the
 PDF, conversation, report, export, consent, reset, and retention workflows; see
 [React and FastAPI feature parity](feature-parity.md).
 
-- The FastAPI workspace repository remains process-local. Restarting the API
-  removes resources created through this surface.
+- The FastAPI workspace repository was process-local in this phase, so a restart
+  lost resources created through this surface. With `DURABLE_METADATA=true`, which
+  Compose now sets, they recover ([ADR 0022](../adr/0022-durable-workspace-metadata.md)).
 - Authentication remains local-development identity only at this API boundary.
 - Long-running job progress and cancellation are not yet required by the
   synchronous tabular and document paths.

@@ -86,7 +86,8 @@ Conversations, messages, and exports come back from the workspace's own `content
 verified. **Not recovered:** a SQL approval that was pending at the time (it is marked rejected and nothing
 runs) and jobs. Startup refuses to run on a database written by a newer build, and quarantines an
 unreadable database (`metadata.db.corrupt-<UTC stamp>`) without sweeping the directories it can no longer
-account for. Local development without Compose keeps the old process-local behaviour unless
+account for. That protection lasts for one start: the next start sweeps them, so stop the API and copy
+`/data/api` first ([incident guide](incident-debugging.md#3-common-situations)). Local development without Compose keeps the old process-local behaviour unless
 `DURABLE_METADATA=true` is set.
 
 Other knobs (limits, retention, retrieval distance) are environment variables listed in
@@ -116,7 +117,9 @@ docker compose down                # remove containers, keep volumes
 docker compose down -v             # remove containers AND all volumes: a full reset
 ```
 
-Reset only workspace files, keeping audit and the model cache:
+Reset only workspace files, keeping audit and the model cache. This permanently deletes every workspace,
+including those a restart would recover, so [back up](#backup-and-restore-workspace-state) first if anyone
+needs them:
 
 ```powershell
 docker compose stop api
@@ -316,7 +319,7 @@ emit the API's audit events. Its disposition is governed by [ADR 0009](../adr/00
 | UI shows "service not ready" (503) | The API cannot write to `/data` or `/audit`. Check disk space and volume health. |
 | PDF upload fails with an embedding/model error | The model could not download. Check network or proxy settings, or prefetch it (see "Offline use"). |
 | PDF report has no chart images | Chart export needs a headless Chrome that the image deliberately does not include; reports still contain all tables and text. |
-| A workspace is missing after restart | Check startup logs for checksum failures, expired retention, or metadata quarantine. With Compose, `DURABLE_METADATA=true`; ordinary workspace state should recover under ADR 0022. Pending approvals and jobs intentionally do not. |
+| A workspace is missing after restart | Check startup logs for checksum failures, expired retention, or metadata quarantine. With Compose, `DURABLE_METADATA=true`; ordinary workspace state should recover under ADR 0022. Pending approvals and jobs intentionally do not. Do not delete directories or restart again before reading the [incident guide](incident-debugging.md#3-common-situations). |
 | Permission errors on Linux bind mounts | The compose file uses named volumes on purpose; if you switch to bind mounts, `chown 10001:10001` the host directories. |
 | Very slow analysis or out-of-memory kills | Give Docker at least 4 GB; reduce `MAX_TABULAR_ROWS` and upload sizes. |
 

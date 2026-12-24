@@ -56,10 +56,10 @@ The FastAPI application owns one process-local `InMemorySaver`. Workspace deleti
 delete every registered checkpoint thread. Completed, rejected, and failed decisions also delete
 their thread immediately.
 
-This is deliberately not restart-durable. Restarting the API loses pending checkpoints, just as it
-loses the current process-local resource records. Durable checkpoint storage, migrations, recovery,
-and multi-process coordination belong to issue #12; this implementation must not be presented as a
-substitute for that persistence work.
+This is deliberately not restart-durable. Restarting the API loses pending checkpoints even when
+durable metadata ([ADR 0022](../adr/0022-durable-workspace-metadata.md)) recovers the workspace around
+them: the pending message is marked rejected and nothing runs. Multi-process coordination does not
+exist.
 
 ## Verification
 

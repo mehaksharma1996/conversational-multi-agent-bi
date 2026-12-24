@@ -39,7 +39,7 @@ the built images.
 |---|---|---|
 | One tenant reads or deletes another's workspace, dataset, index, or job | Every repository lookup is keyed by tenant; a foreign resource returns the same 404 as a missing one; an isolation evaluation (`scripts/api_isolation_eval.py`) and API tests run in CI; job ownership is tenant-scoped (#17) | Isolation depends on the identity provider issuing correct tenant claims |
 | Session theft or cross-site request forgery | Browser-session BFF with HttpOnly cookies, CSRF token, Origin checks, no CORS (ADR 0013); roles from verified OIDC claims | Live identity-provider verification is not exercised in CI; the stack stays loopback-only until it is |
-| Shared state between tenants (caches, vector index) | Embedding cache keyed by tenant, workspace, and model (#31a); per-workspace index directories | Process-local state is lost on restart; durable metadata (#12) will add its own isolation tests |
+| Shared state between tenants (caches, vector index) | Embedding cache keyed by tenant, workspace, and model (#31a); per-workspace index directories | Caches, rate-limit counters, and jobs are process-local. Durable metadata restores each row under its recorded tenant, and `tests/test_api_durable_metadata.py` checks that recovery never crosses tenants |
 
 ## 4. SSRF-capable connectors
 
@@ -91,7 +91,7 @@ and `tests/test_runtime_configuration.py` fails if chromadb or orjson is install
 |---|---|---|
 | Disk or backup exposure | Optional SQLCipher for tabular data, conversations and the default SQLite document index (required in confidential production); backups copy the encrypted index byte for byte; hardened non-root, read-only containers; loopback-only publishing | A legacy Chroma index from an earlier release, or one written under the `DOCUMENT_INDEX_BACKEND=chroma` rollback, is unencrypted ([ADR 0021](../adr/0021-vector-store-encryption-waiver.md), expires 2027-01-31) until it is replaced by a re-upload; use host disk encryption. Decrypted chunk text and vectors are held in process memory while an index is open (bounded vector cache), so memory dumps and swap are in scope of host controls |
 | Audit tampering | Append-only, hash-chained, per-tenant audit sinks verified by `scripts/verify_audit` | No off-host WORM storage; retention and rotation are tracked in [#18](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/18) |
-| Loss of state on restart | Startup sweep removes orphaned workspaces so nothing leaks | Metadata is process-local; durable recovery is [#12](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/12) |
+| Loss of state on restart | With `DURABLE_METADATA=true` (set by Compose), workspaces and their content recover after a restart ([ADR 0022](../adr/0022-durable-workspace-metadata.md)). An unreadable metadata database is quarantined, not deleted, and that start skips the orphan sweep | Without the flag (the default outside Compose), a restart loses every workspace. Pending SQL approvals and jobs never resume. After a quarantine, the next start with the sweep on deletes the workspace directories that were kept, so stop the API and copy the data first ([incident guide](../operations/incident-debugging.md#3-common-situations)) |
 
 ## 8. Multi-agent investigations
 
