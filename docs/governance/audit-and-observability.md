@@ -167,8 +167,7 @@ if the full history must be provable. Nothing is ever deleted by the application
 
 ## Known limitations
 
-- API resource metadata is process-local; restarting the API loses all workspaces, and previous workspace directories become orphaned.
-- The audit chain restarts correctly from the file, but the in-memory workspace records it describes do not survive.
+- The audit chain always continues from its file after a restart. The workspace records it describes survive only with `DURABLE_METADATA=true`, which Compose sets ([ADR 0022](../adr/0022-durable-workspace-metadata.md)). Before deleting workspace directories, read the [incident guide](../operations/incident-debugging.md#3-common-situations).
 - No bundled collector, dashboard, alerting, or Compose telemetry profile; optional OTLP trace export requires an operator-supplied collector (metrics and documented SLOs exist; see [slos.md](../operations/slos.md) for what remains).
 - Audit write failures are surfaced but do not fail the operation that already happened.
 - Streamlit does not emit audit or structured telemetry events.

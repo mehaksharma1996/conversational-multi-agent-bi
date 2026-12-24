@@ -13,8 +13,8 @@ records; no additional provider request was made for this documentation update.
 | Real-stack browser journeys with the **scripted** provider | Verified | `npm run test:e2e:real`, 37 Chromium journeys: 23 retail (including the mapper defaults), 7 consent, 5 UI-6b investigation journeys, and 2 UI-6c report journeys. A local command: CI runs the consent journeys |
 | Offline investigation demonstration (HIRE-1, #204) | Reproduced with **scripted** adapters only | `python -m tests.e2e.investigation_demo`, compared with `evals/investigation/v1/demo-expected.json`; see [the investigation guide](../investigation.md) |
 | Investigation workflow UI (UI-6b, #155) | Wiring verified with scripted adapters only | Creation, plan approval/rejection, a SQL wave, cancellation, restart interruption, and the production configuration's `metering_unbounded` fail-closed state. Production execution is **unavailable** until PROD-1 (#198); routing is off by default |
-| Controlled live Gemini hybrid case | Verified for one run | Four successful HTTP attempts; see the preserved report and evidence below |
-| Live Gemini answers to the full demo plan | **NOT RUN** | Only the controlled hybrid case was run; one result is not a rate |
+| Live Gemini answer to the fulfillment escalation count | One earlier run wrong (45), one later controlled run right (13) | Single runs, not rates. Neither report file is committed. See [both runs](#live-runs-of-the-fulfillment-escalation-count) |
+| Live Gemini answers to the full demo plan | **NOT RUN** | Only the runs described on this page are on record; none covers the full plan |
 | Container build, nginx, Compose smoke, Docker-only Playwright | Verified in Linux CI; not run on the assessment host | Merged-main run `38340160017` passed the `containers` job; this is not Docker Desktop evidence |
 | Scripted investigation and workspace restore in containers (DEP-1, #159) | Verified in Linux CI with **scripted** adapters only | Main run [50217758357](https://github.com/mehaksharma1996/conversational-multi-agent-bi/actions/runs/50217758357) at `723d1a0`: one approved and one rejected investigation with no model call; a restore refused beside a running API, then recovered a deleted workspace |
 | Image vulnerability scan and SBOM generation | Verified in Linux CI | The same `containers` job generated SBOMs and passed the configured Trivy gates |
@@ -26,9 +26,29 @@ records; no additional provider request was made for this documentation update.
 A scripted-provider run proves the application handles correct model behaviour. It is never evidence
 that a real model produces that behaviour.
 
-### Controlled hybrid evidence from 2026-10-12
+### Live runs of the fulfillment escalation count
 
-The preserved `live-demo-free-tier-controlled-hybrid-rerun-2026-10-12.json` report records one
+The question asks how many transactions meet the policy's fulfillment escalation rule. The correct
+answer on the committed sample data is 13. Two live Gemini runs have a recorded answer:
+
+| Run | Answer | Where it is recorded |
+|---|---|---|
+| Free-tier smoke run, on or before 2026-10-11 | **45 (wrong)** | Only in the message of commit `46e70a6` |
+| Controlled hybrid run, 2026-10-12 | **13 (correct)** | This page, added in commit `cb23fc6` |
+
+Neither report file is in the repository, because `evals/results/` is git-ignored, so a reader cannot
+check either result against its report. Each is a single run, not a rate. A third run of the same case
+([below](#structured-output-evidence-from-the-2026-10-12-one-case-run)) had a failed model call, and no
+answer is recorded for it here.
+
+**The run that answered 45.** According to the commit message, the model routed the question to `sql`
+and used a similarly named status column instead of the documented criteria. In response, commit
+`46e70a6` rewrote the route prompt, added one bounded reconsideration of a contradicted route, and
+added three routing evaluation cases. Those cases use a scripted model. Repeated live runs have not
+been made, so there is no evidence of how often a live model still answers this question wrongly.
+
+**The run that answered 13.** The local report
+`live-demo-free-tier-controlled-hybrid-rerun-2026-10-12.json` (not committed) records one
 successful run of the fulfillment escalation case with four model calls and four HTTP attempts. The
 initial and final route were both `hybrid`; the extracted source-attributed policy criterion was
 `fulfillment_days >= 10`; the generated SQL contained one business predicate and no unjustified
@@ -66,7 +86,7 @@ plus structured-output repair/failure counts. It never records prompts or respon
 
 ### Structured-output evidence from the 2026-10-12 one-case run
 
-The preserved `live-demo-free-tier-routing-v2-2026-10-12.json` report shows five calls, one failed
+The local `live-demo-free-tier-routing-v2-2026-10-12.json` report (not committed) shows five calls, one failed
 call, 2,586 prompt tokens, and 4,202 billed output tokens for the fulfillment case under a 2,048
 per-call output cap. The application performed one bounded structured-output repair. This proves a
 validation failure and high aggregate output use, but the old report did not retain per-call token

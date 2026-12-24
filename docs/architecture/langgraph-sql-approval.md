@@ -36,15 +36,16 @@ the corrected proposal interrupts again before it can execute.
 2. FastAPI generates the message ID and a private checkpoint thread ID from trusted tenant,
    workspace, and message identity. The thread ID is never returned to the browser.
 3. The hybrid graph retrieves evidence, extracts bounded criteria, generates SQL, applies the
-   normal read-query guard, and verifies that required policy predicates and every additional
-   business filter are justified.
+   normal read-query guard, and compares the `WHERE` clause with the policy predicates that survived
+   extraction. A missing or unjustified filter goes to the document fallback. If no predicate
+   survived, the status is `not_evaluated` and the flow continues to approval.
 4. LangGraph interrupts before execution. The API stores a `pending_approval` message containing
    the proposed SQL and content-free provenance.
 5. `POST /api/v1/messages/{message_id}/approval` accepts `approve` or `reject` and an optional SQL
    edit. Repository ownership is checked before the server looks up its checkpoint.
 6. Approval, including unchanged SQL, returns through `validate_sql`. Rejection ends without rows.
-   An unsafe edit is terminally rejected; a read-only edit with an unjustified predicate falls back
-   to documents without execution. In either case the checkpoint is removed.
+   An unsafe edit is terminally rejected. A read-only edit with an unjustified predicate falls back
+   to documents without execution, provided there were policy predicates to compare it with. In either case the checkpoint is removed.
 
 Pending and rejected messages cannot be exported. Approval audit events contain tenant and message
 identity, outcome, and only an `sql_edited` boolean; they never contain SQL, questions, criteria,
@@ -56,10 +57,10 @@ The FastAPI application owns one process-local `InMemorySaver`. Workspace deleti
 delete every registered checkpoint thread. Completed, rejected, and failed decisions also delete
 their thread immediately.
 
-This is deliberately not restart-durable. Restarting the API loses pending checkpoints, just as it
-loses the current process-local resource records. Durable checkpoint storage, migrations, recovery,
-and multi-process coordination belong to issue #12; this implementation must not be presented as a
-substitute for that persistence work.
+This is deliberately not restart-durable. Restarting the API loses pending checkpoints even when
+durable metadata ([ADR 0022](../adr/0022-durable-workspace-metadata.md)) recovers the workspace around
+them: the pending message is marked rejected and nothing runs. Multi-process coordination does not
+exist.
 
 ## Verification
 

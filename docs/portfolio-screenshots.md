@@ -79,7 +79,8 @@ workspace recovery, responsive layout, and accessibility behavior. Scripted-prov
 that the application responds correctly to known proposals and failures; evaluating a hosted model's
 quality requires separate, repeated live-provider evidence.
 
-The committed `npm run test:e2e:real` command reproduces the 20 scripted-provider journeys. Setting
+The committed `npm run test:e2e:real` command runs all 37 scripted-provider journeys, 23 of them in the
+retail suite. Setting
 `E2E_CAPTURE` regenerates the historical demo captures at their committed destinations; it does not
 reproduce these exact portfolio crops in an isolated output directory. The portfolio capture used
 ignored candidate directories and narrow temporary viewport/isolation adjustments that were reverted

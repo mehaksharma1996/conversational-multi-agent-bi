@@ -50,6 +50,10 @@ migrations, restart recovery, deletion, backup, and multi-process behavior are
 deferred to their roadmap phases. This limitation is explicit so the initial
 contract is not mistaken for completed operational persistence.
 
+> **Update (2026-12-23):** durable metadata, migrations, restart recovery, deletion, and backup were
+> delivered later ([ADR 0022](../adr/0022-durable-workspace-metadata.md)). Compose enables them with
+> `DURABLE_METADATA=true`. One API process is still the limit.
+
 ## OpenAPI
 
 Pydantic models are the source of truth. Regenerate the committed artifact with:

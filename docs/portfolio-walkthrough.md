@@ -60,13 +60,17 @@ guards run on the *output*, not on trust in the prompt.
 
 - **Safe is not correct.** A valid read-only query can answer the wrong question. The UI shows the SQL and rows
   so a person can check; the evaluation measures required columns and rows for fixed cases only.
+- **The policy check is partial.** It compares only the `WHERE` clause, and only when a policy condition
+  survives extraction. Otherwise the query runs with a "not evaluated" caveat
+  ([limits](architecture/policy-sql-predicate-verification.md#known-limitations)).
 - **The offline gate does not measure real-model quality.** It proves reactions, not accuracy. Real-model
   evaluation is #14 and needs credentials.
 - **Prompt injection is mitigated, not eliminated.** Document text is labelled untrusted and outputs are
   validated, but a model can still be misled into a wrong, cited answer.
 - **Redaction is regex-based** and does not cover names, addresses, free-text identifiers, or the typed question.
-- **The vector index is not encrypted** (ADR 0021, a time-bounded waiver); conversation content is encrypted only
-  when `APP_ENCRYPTION_KEY` is set.
+- **Encryption at rest is optional in local mode.** The default SQLite document index, tabular data, and
+  conversation content are encrypted only when `APP_ENCRYPTION_KEY` is set. A Chroma index left by an earlier
+  release stays unencrypted ([ADR 0021](adr/0021-vector-store-encryption-waiver.md), a time-bounded waiver).
 - **One node, one process.** There is no multi-process coordination, and non-loopback exposure stays prohibited
   until a live identity-provider check passes (#9).
 - **Audit is tamper-evidence, not immutability.** Anyone with filesystem access can rewrite a chain; archive

@@ -14,10 +14,11 @@ retrieval, conversational memory, and hybrid policy-to-data workflows. Streamlit
 [legacy developer interface](docs/operations/streamlit-developer-environment.md).
 
 Models interpret language; deterministic code owns access control, query safety, evidence checks,
-approval boundaries, and calculations.
+approval boundaries, and calculations. These checks have limits: a query can pass all of them and still
+answer the wrong question ([boundaries](#boundaries-stated-plainly)).
 
 <p align="center">
-  <img src="docs/assets/portfolio/06-approved-hybrid-result.png" alt="Hybrid policy answer showing the verified SQL and a deterministic result of 13 matching transactions" width="900">
+  <img src="docs/assets/portfolio/06-approved-hybrid-result.png" alt="Hybrid policy answer showing the generated SQL and a deterministic result of 13 matching transactions" width="900">
 </p>
 
 *Authentic capture from the automated browser journey. The journey uses a deterministic scripted
@@ -45,13 +46,17 @@ The workbench:
 
 1. retrieves the relevant PDF passage and produces a source-linked policy answer;
 2. extracts the attributable predicate `fulfillment_days >= 10`;
-3. drafts SQL, then checks its statement type, schema, functions, limits, and policy coverage;
+3. drafts SQL, checks that it is a single read-only statement, and compares its `WHERE` clause with
+   the extracted predicate;
 4. optionally pauses before execution so a person can approve, reject, or edit the query;
-5. revalidates any edit, runs against a read-only table copy, and calculates the result from rows;
+5. rechecks the approved or edited query, runs it read-only within table, column, and function
+   allowlists, and calculates the result from rows;
 6. returns **13 matching transactions** in the committed 2,400-row synthetic dataset.
 
 The sequence matters: policy evidence is retrieved before criteria are extracted, and validated SQL
-is approved before it can execute. A rejected or policy-inconsistent query does not run. The
+is approved before it can execute. A rejected query does not run, and neither does one whose `WHERE`
+clause does not match the extracted conditions. If no condition survives extraction, there is nothing to
+compare: the query still runs, and the answer says the policy check was not evaluated. The
 [eight-minute walkthrough](docs/operations/demo-walkthrough.md) reproduces the full scenario.
 
 ## How to inspect an answer
@@ -81,9 +86,11 @@ Scripted runs demonstrate these checks, not live-model accuracy; the
   five-second deadline decide what runs.
 - **Grounded document retrieval.** Dense search and BM25 are fused behind a relevance gate, with an
   optional local reranker. Citation numbers and quoted substrings are checked against retrieved text.
-- **Policy-to-SQL verification.** Source-attributed predicates are compared structurally with the
-  generated query; missing, conflicting, or unjustified business conditions cause refusal or a
-  document-only fallback.
+- **Policy-to-SQL predicate check.** On hybrid questions, conditions traced to a policy excerpt are
+  compared with the query's `WHERE` clause. A missing, conflicting, or unjustified condition causes a
+  document-only fallback. The check needs at least one extracted condition and covers only `WHERE`,
+  so it does not show that the whole query applies the policy
+  ([limits](docs/architecture/policy-sql-predicate-verification.md#known-limitations)).
 - **Human approval at the execution boundary.** Hybrid SQL can pause at a server-owned checkpoint.
   Edited SQL passes the complete safety and policy validation path again.
 - **Deterministic decision support.** Profiles, trends, anomaly candidates, classifier metrics,
@@ -105,11 +112,12 @@ Observability is allowlisted and the audit log is hash-chained. The API, orchest
 workspace stores run in one local process; hosted model providers are used only after consent.
 
 The distinctive path is hybrid policy-to-SQL: policy text is retrieved and cited first, criteria are
-extracted and checked against the excerpts, and the drafted SQL must pass the safety check and a
-structural policy check (plus optional human approval, after which both checks repeat) before it runs
-read-only.
+extracted and checked against the excerpts, and the drafted SQL must pass the safety check. Its `WHERE`
+clause is then compared with the extracted conditions. A mismatch stops the query; if no condition
+survived extraction, the query continues with a caveat. Both checks repeat after optional human
+approval, and the query runs read-only.
 
-![Hybrid policy-to-SQL workflow: the analyst question is routed, document evidence is retrieved and a cited answer is drafted and citation-checked, criteria are extracted and kept only if sourced, SQL is drafted, then the SQL safety check and policy-to-SQL check run in that order. Optional human approval leads to rejection or a repeat of both checks; verified SQL runs read-only and a deterministic result is returned; failures return a documents-only answer without a table query.](docs/architecture/hybrid-policy-to-sql-workflow.svg)
+![Hybrid policy-to-SQL workflow: the analyst question is routed, document evidence is retrieved and a cited answer is drafted and citation-checked, criteria are extracted and kept only if sourced, SQL is drafted, then the SQL safety check and policy-to-SQL check run in that order. Optional human approval leads to rejection or a repeat of both checks; SQL that is not refused runs read-only and a deterministic result is returned; a refused query returns a documents-only answer without a table query. Not shown: when no criteria survive extraction, the policy check is not evaluated and the SQL still runs with a caveat.](docs/architecture/hybrid-policy-to-sql-workflow.svg)
 
 The [system overview](docs/architecture/system-overview.md) has the full route lifecycle, storage
 paths, trust boundaries, and local container topology. The diagrams were generated with Archify; their specifications, with
@@ -165,10 +173,12 @@ count being rejected, and compares the result with a committed expected file. Th
 - **Authentication and durability** are covered by deterministic tests for JWT/OIDC flows, PKCE,
   sessions, CSRF/Origin checks, capabilities, tenant isolation, migrations, backup/restore, and
   single-process workspace recovery.
-- **Live-model evidence is deliberately narrow:** one preserved Gemini hybrid run
-  ([measured](docs/operations/release-readiness.md)) made four successful model calls, extracted
-  `fulfillment_days >= 10`, passed the structural policy check, and returned 13. It is one controlled
-  result on the hybrid question path, not a success rate, and not an investigation.
+- **Live-model evidence is a few single runs, and the two recorded answers differ.** Asked how many transactions meet
+  the fulfillment escalation rule, an early free-tier Gemini run answered **45 instead of 13** (recorded
+  in the message of commit `46e70a6`, which changed routing in response). A later controlled run
+  returned 13 on the hybrid path (recorded in commit `cb23fc6`). Neither report file is committed,
+  repeated live runs have not been made, and neither run is a success rate or an investigation. See
+  [both runs](docs/operations/release-readiness.md#live-runs-of-the-fulfillment-escalation-count).
 
 See [release readiness](docs/operations/release-readiness.md) for evidence classes and caveats, and
 the [portfolio walkthrough](docs/portfolio-walkthrough.md) for the deterministic/model boundary.
@@ -232,8 +242,9 @@ Choose **Load demo data and policy**, confirm the schema, and follow the scripte
 - This is a **local, single-node workbench**, not a public deployment. The bundled stack is
   loopback-only; live identity-provider integration, TLS, anti-abuse controls, hosted storage, and
   per-user cost controls have not been validated.
-- Safe SQL is not necessarily correct SQL. The UI exposes the query, rows, citations, and limits so
-  a person can review the evidence before acting.
+- Safe SQL is not necessarily correct SQL. The policy check does not cover selected expressions,
+  aggregation, `HAVING`, `LIMIT`, unions, or subqueries. The UI exposes the query, rows, citations,
+  and limits so a person can review the evidence before acting.
 - Prompt injection is mitigated by untrusted-context labelling and deterministic output checks, not
   eliminated. A valid citation proves a mapping to retrieved text, not that the source is true.
 - The default document index stores vectors in SQLite and searches them with NumPy. With

@@ -232,7 +232,9 @@ def test_a_corrupt_metadata_database_is_quarantined_and_orphans_are_kept() -> No
     assert deployment.started()["orphans_swept"] == 0
 
 
-def test_later_restarts_never_sweep_while_a_quarantined_database_exists() -> None:
+def test_later_restarts_never_sweep_while_a_quarantined_database_exists(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     deployment = Deployment("durable_corrupt_db_restarts")
     with TestClient(deployment.app()) as client:
         workspace = _create_workspace(client)
@@ -242,10 +244,13 @@ def test_later_restarts_never_sweep_while_a_quarantined_database_exists() -> Non
     deployment.metadata_db.write_bytes(b"not a database " * 100)
 
     # The first start sets the database aside; later starts find a readable, empty replacement.
+    assert "RETENTION IS PAUSED" not in caplog.text
     for start in range(3):
+        caplog.clear()
         with TestClient(deployment.app()):
             pass
         assert _upload_files(deployment) == kept, f"start {start + 1} deleted recoverable files"
+        assert caplog.text.count("RETENTION IS PAUSED") == 1, "every start warns the operator"
         assert deployment.started()["orphans_swept"] == 0
         assert deployment.started()["metadata_quarantined"] is True
 
@@ -259,9 +264,11 @@ def test_later_restarts_never_sweep_while_a_quarantined_database_exists() -> Non
     # Moving the set-aside database out is the operator's decision to stop keeping the directories.
     for path in deployment.metadata_db.parent.glob("metadata.db*.corrupt-*"):
         path.unlink()
+    caplog.clear()
     with TestClient(deployment.app()):
         pass
     assert _upload_files(deployment) == []
+    assert "RETENTION IS PAUSED" not in caplog.text
     assert deployment.started()["metadata_quarantined"] is False
 
 
