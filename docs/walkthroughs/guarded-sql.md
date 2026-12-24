@@ -75,8 +75,9 @@ typed system predicate. Anything else is refused as model-only. When there is no
   20 hybrid, 5 MCP tool-safety and 4 tenant-isolation cases among them. All pass with a *scripted*
   model, which includes adversarial drafts. The suite proves the guards' reactions. It is not
   evidence of a real model's accuracy.
-- **NOT MEASURED.** Real-model SQL accuracy at scale. One controlled live hybrid run is recorded in
-  [release readiness](../operations/release-readiness.md), and one run is not a rate.
+- **NOT MEASURED.** Real-model SQL accuracy at scale. Two single live runs of one question are described in
+  [release readiness](../operations/release-readiness.md#live-runs-of-the-fulfillment-escalation-count):
+  one answered wrongly and a later one correctly. That is not a rate.
 
 ## Trade-offs and known limitations
 
