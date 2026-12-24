@@ -28,6 +28,10 @@ The following are deliberate non-goals for the current product scope:
 
 The current implementation also keeps two existing boundaries narrow. There is a single model provider today; [issue #27](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/27) tracks changing that. SQL remains guarded within the SQLite boundary; [issue #28](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/28) tracks that surface. These are scoped implementation decisions, not endorsements of broader provider or database support.
 
+> **Note (2026-12-23):** the single-provider statement was true when this ADR was accepted. Since
+> [ADR 0017](0017-model-providers-and-fallback.md), an ordered chain of Gemini, Anthropic, and Ollama can be
+> configured on the server; Gemini alone is the default.
+
 ## Consequences
 
 The current scope avoids operating infrastructure and abstractions without evidence of need. The revisit triggers make these boundaries reviewable as workload, evaluation, and deployment evidence changes. Reopening a non-goal requires a concrete proposal and the relevant evidence, with a new ADR if an accepted architectural decision changes.

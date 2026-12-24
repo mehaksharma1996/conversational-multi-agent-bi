@@ -146,7 +146,8 @@ with an explicit notice.
 
 Limitations:
 
-- Tracing is literal substring matching for strings; numbers are not traced to evidence.
+- Tracing is literal matching. A number in a structured predicate must equal a number in the cited
+  excerpt. Numbers in the flat criteria (such as `thresholds`) are not traced to evidence.
 - The policy-to-SQL check compares only the `WHERE` clause, and only when at least one structured
   predicate survives extraction. Otherwise the status is `not_evaluated`: the SQL still runs and the
   answer carries a caveat. `structurally_verified` does not mean the result applies the policy
@@ -186,8 +187,8 @@ recipients are refused from the next check. It does not recall a request already
 recipient already received.
 
 Accepting needs the exact digest of the notice the server currently serves, which is an integrity check
-rather than proof that anyone read it. The only exception is the legacy `2026-09` version, which can
-never authorize OpenAI. Only `workspace:admin` can accept or withdraw, and the web client offers those
+rather than proof that anyone read it. The only exception is the legacy `2026-09` version, which without
+a digest authorizes Gemini only. Only `workspace:admin` can accept or withdraw, and the web client offers those
 controls only when the server says the caller holds that capability. While consent is loading or
 unreadable, the web client does not offer questions or new investigations in a workspace that may share
 data. A run may continue after a new acceptance only if it has not already observed the withdrawal or
@@ -287,8 +288,8 @@ to the user; do not enable `DEBUG_LOG_RAW_CONTENT` on shared machines.
 | Review | Confirmation steps, visible SQL/sources, anomaly/classifier review notices | Organizational reviewer sign-off |
 | SQL safety | Parser + allowlists + authorizer + read-only + caps | Semantic verification against a data dictionary |
 | Grounding | Citation/quote checks, refusal without evidence | Claim-level entailment checking |
-| Privacy | Consent, redaction, local-only mode, allowlist telemetry | Question redaction, vector-store encryption, DLP tooling |
-| Audit | Append-only hash-chained per-tenant events | Off-host WORM storage, rotation, access controls on the audit file |
-| Retention | Sliding expiry, explicit delete | Durable metadata, orphan sweep, verified deletion |
+| Privacy | Consent, redaction, local-only mode, allowlist telemetry, optional encryption at rest (`APP_ENCRYPTION_KEY`) | Question redaction, DLP tooling, disposal of legacy unencrypted Chroma indexes |
+| Audit | Append-only hash-chained per-tenant events, optional rotation | Off-host WORM storage, access controls on the audit file |
+| Retention | Sliding expiry, explicit delete, opt-in durable metadata and orphan sweep (both on in Compose) | Verified deletion |
 | Evaluation | Offline gated suite, classifier holdout metrics, opt-in live run | External validation, fairness studies, anomaly precision/recall studies |
-| Telemetry | Structured events, correlation IDs | Metrics/trace exporter, alerting, SLOs |
+| Telemetry | Structured events, correlation IDs, opt-in metrics endpoint and trace export, documented SLOs | Bundled collector, dashboards, alert delivery |

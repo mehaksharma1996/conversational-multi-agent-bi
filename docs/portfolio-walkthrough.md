@@ -68,8 +68,9 @@ guards run on the *output*, not on trust in the prompt.
 - **Prompt injection is mitigated, not eliminated.** Document text is labelled untrusted and outputs are
   validated, but a model can still be misled into a wrong, cited answer.
 - **Redaction is regex-based** and does not cover names, addresses, free-text identifiers, or the typed question.
-- **The vector index is not encrypted** (ADR 0021, a time-bounded waiver); conversation content is encrypted only
-  when `APP_ENCRYPTION_KEY` is set.
+- **Encryption at rest is optional in local mode.** The default SQLite document index, tabular data, and
+  conversation content are encrypted only when `APP_ENCRYPTION_KEY` is set. A Chroma index left by an earlier
+  release stays unencrypted ([ADR 0021](adr/0021-vector-store-encryption-waiver.md), a time-bounded waiver).
 - **One node, one process.** There is no multi-process coordination, and non-loopback exposure stays prohibited
   until a live identity-provider check passes (#9).
 - **Audit is tamper-evidence, not immutability.** Anyone with filesystem access can rewrite a chain; archive

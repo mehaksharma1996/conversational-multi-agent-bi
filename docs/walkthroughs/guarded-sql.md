@@ -83,7 +83,8 @@ typed system predicate. Anything else is refused as model-only. When there is no
 
 - `ALLOWED_FUNCTIONS` is a deliberate subset. Legitimate analytics that need other functions are
   refused, not silently degraded.
-- The 500-row cap truncates large answers. The UI shows the SQL so a person can tell.
+- The 500-row cap truncates large answers, and the answer does not say when that happened. Treat a result
+  of exactly 500 rows as possibly incomplete.
 - The authorizer allows any table when no allowlist is given. Every production caller passes one,
   but the default is open for internal tools, and a stricter default would be safer.
 - Predicate verification supports a small grammar: comparisons, `IS [NOT] NULL`, `AND`, `OR` and
