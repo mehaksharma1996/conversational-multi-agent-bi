@@ -51,16 +51,68 @@ for one question suggest repeated structured-output repairs or SQL retries; high
 | `retrieval_or_grounding` | No document chunk was relevant enough, so the model was not called | Check `retrieval_candidates` vs `retrieval_rejected_distance`; verify the right PDFs are indexed; consider `RETRIEVAL_MAX_DISTANCE` |
 | `provider_failure` / `provider_configuration` | Gemini call failed, or Gemini is unavailable (no key or `LOCAL_ONLY_MODE`) | Check key, quota, network, local-only setting |
 | `invalid_input` | Bad upload or request (also HTTP 4xx codes) | Check file type, size limits, sheet name |
-| `not_found` | Resource missing, expired, belongs to another tenant, or the API was restarted | See "restart" below |
+| `not_found` | Resource missing, expired, belongs to another tenant, or the API was restarted without durable metadata | See "Workspace was not found" below before deleting any files |
 | `conflict` | Consent not accepted, or schema not confirmed | Complete the missing step |
 | `dependency` | Embedding model could not load or run | First PDF upload may download the model; check disk and network |
 | `internal` | Unhandled error | Use the traceback in the process log |
 
 ## 3. Common situations
 
-**"Workspace was not found" after it worked.** Either the sliding retention window (`SESSION_RETENTION_HOURS`) expired, or the API was restarted: API metadata is
-process-local, so a restart drops every workspace. Look for a `workspace.expired` audit event for the resource; if there is none and the process restarted, that is the cause. Start a new workspace and re-upload.
-Directories under `data/api/` left from before a restart are orphaned and can be deleted manually.
+**"Workspace was not found" after it worked.** Do not delete anything under the storage root
+(`data/api/` natively, `/data/api` in the API container) until you know which configuration you have. With
+durable metadata on, those directories are the only copy of recoverable user data.
+
+1. **Look for an ordinary cause.** A `workspace.expired` audit event with reason `retention_expired`
+   means the sliding retention window (`SESSION_RETENTION_HOURS`) passed. `workspace.deleted` means
+   someone deleted it. In both cases the files are already gone: start a new workspace and re-upload.
+2. **Find out whether metadata is durable.** Read the latest `service.started` line in the process log
+   (`docker compose logs api` under Compose):
+
+   | Field | Meaning |
+   |---|---|
+   | `durable_metadata` | `true`: workspaces are meant to survive a restart. `false`: they are not |
+   | `metadata_quarantined` | `true`: a metadata database that could not be read was moved aside, on this start or an earlier one, and is still there |
+   | `workspaces_restored`, `workspaces_expired_on_start`, `uploads_dropped` | What this start recovered, expired, and dropped |
+   | `sweep_enabled`, `orphans_swept` | Whether startup deletes directories no record owns, and how many it deleted |
+
+   Compose sets `DURABLE_METADATA=true` and `SWEEP_ORPHANED_WORKSPACES=true`. Both are off by default
+   outside Compose. A `.metadata/` folder in the storage root means durable metadata was on at some point,
+   even if it is off now.
+3. **Follow the matching case.**
+
+   - **Durable, not quarantined.** A restart restores the workspace
+     ([ADR 0022](../adr/0022-durable-workspace-metadata.md)), so a restart alone does not explain the
+     error. The first request after a restart rebuilds the workspace and can be slow. Check that the caller
+     is the same tenant (another tenant's workspace also returns "not found") and that the API is using the
+     same data directory or volume. Delete nothing by hand. Startup sweeps true orphans when the sweep is on.
+   - **Durable, quarantined.** The unreadable database was kept as
+     `.metadata/metadata.db.corrupt-<UTC stamp>` and a new, empty one was created, so every existing
+     workspace directory now looks orphaned. While that file is there, every start keeps those directories,
+     reports `metadata_quarantined: true`, and logs a warning that begins "Workspace metadata could not be
+     read". Builds before 2026-12-24 kept them for one start only: on those, do not restart the API.
+
+     **Retention is paused for the kept directories.** They are not deleted when `SESSION_RETENTION_HOURS`
+     passes, so uploaded data can stay on disk longer than your policy allows. The sweep of all other
+     orphaned directories is paused too. Workspaces created since then still expire normally.
+
+     An operator must do the following:
+
+     1. Stop the API (`docker compose stop api`) and copy the whole storage root somewhere safe.
+     2. **To recover the data,** restore a verified backup with `--replace`, as described in
+        [backup and restore](local-containers.md#backup-and-restore-workspace-state). It moves the current
+        storage root aside, including the `.corrupt-` file. Delete that copy, and your own from step 1, once
+        you no longer need them: retention does not cover them.
+     3. **To give up the data,** move every `metadata.db*.corrupt-*` file out of `.metadata/`. With
+        `SWEEP_ORPHANED_WORKSPACES=true`, the next start **permanently deletes** the kept directories. With
+        the sweep off, delete them yourself.
+     4. Start the API and check that `metadata_quarantined` is `false`. Retention then applies again.
+   - **Not durable, and no `.metadata/` folder.** Workspace records live only in API memory, so a restart
+     loses every workspace. Start a new workspace and re-upload. Directories left from before the restart
+     cannot be recovered by the application. With the API stopped, you can delete them.
+   - **Not durable now, but `.metadata/` exists.** The setting was probably turned off after data was
+     stored. The data may still be recoverable: stop the API, copy the storage root, and start with
+     `DURABLE_METADATA=true`. Do not enable the sweep while durable metadata is off, because every existing
+     directory then counts as an orphan and is deleted at startup.
 
 **An answer carries a grounding warning or "uncited".** This is the detector working. Read the cited sources in the UI. The telemetry line shows `grounding_status`, `invalid_citation_count`,
 `unverified_quote_count`. Do not use the answer without checking the evidence.
@@ -68,7 +120,8 @@ Directories under `data/api/` left from before a restart are orphaned and can be
 **A hybrid answer says it fell back to the document answer.** The generated SQL was refused or failed.
 Check `policy_sql_status`: `mismatch` includes missing or unjustified predicates,
 `conflicting_evidence` means the extracted sources disagree, and `unverified` means the SQL used an
-unsupported expression shape. `criteria_provenance` says whether criteria were traced or excerpt
+unsupported expression shape. `not_evaluated` is not a refusal: no policy predicate survived extraction,
+the query ran without a policy comparison, and the answer says so. `criteria_provenance` says whether criteria were traced or excerpt
 fallback was used. The status and counts are safe to inspect; review SQL and excerpts only in the
 authenticated product UI.
 

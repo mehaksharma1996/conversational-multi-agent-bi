@@ -76,8 +76,11 @@ corrupted or tampered data volume into code execution.
 8. **Startup reconciliation** (`LocalResourceRepository.recover`):
    - open, quick-check, and migrate the database; an unreadable database is **quarantined**
      (`metadata.db.corrupt-<UTC stamp>`), never deleted, and a fresh one is created;
-   - while quarantined, the orphan sweep is **skipped**, because every workspace directory would look
-     orphaned and sweeping would destroy the data an operator may still restore;
+   - while the set-aside database is present, the orphan sweep is **skipped on every start** and a warning
+     is logged, because every workspace directory would look orphaned and sweeping would destroy the data an
+     operator may still restore (*changed 2026-12-24:* earlier builds skipped it on the first start only).
+     Retention does not apply to those directories until an operator acts. See the
+     [incident guide](../operations/incident-debugging.md#3-common-situations);
    - expired workspaces are deleted through the normal audited path (`workspace.expired`,
      `retention_expired`);
    - upload rows whose file is missing or the wrong size are dropped as partial state; a payload that fails

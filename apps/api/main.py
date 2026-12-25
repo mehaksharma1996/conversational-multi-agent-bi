@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
@@ -66,6 +67,8 @@ from src.documents.sqlite_index import configure_vector_cache
 from src.llm.base import LLMClient
 from src.llm.factory import build_llm_client
 from src.orchestration.investigation_telemetry import report_investigation_ended
+
+LOGGER = logging.getLogger(__name__)
 
 
 def create_app(
@@ -552,9 +555,17 @@ def _start(app: FastAPI) -> None:
             ) from exc
     swept_count = 0
     failures = 0
-    # If the metadata database was quarantined, every workspace directory looks orphaned. Keep them
-    # until an operator restores the database or backup; never sweep on top of a recovery failure.
-    if settings.sweep_orphaned_workspaces and not recovery.metadata_quarantined:
+    # If the metadata database was quarantined, now or on an earlier start, every workspace it
+    # described looks orphaned. Keep them until an operator moves the set-aside database away.
+    metadata_quarantined = recovery.metadata_quarantined or repository.has_quarantined_metadata()
+    if metadata_quarantined:
+        LOGGER.warning(
+            "Workspace metadata could not be read and was set aside. Existing workspace files are "
+            "kept and RETENTION IS PAUSED for them until an operator acts. Restore a backup, or "
+            "move the .metadata/metadata.db*.corrupt-* files away to discard them. See "
+            "docs/operations/incident-debugging.md."
+        )
+    if settings.sweep_orphaned_workspaces and not metadata_quarantined:
         result = repository.sweep_orphaned_storage()
         swept_count, failures = len(result.removed), result.failed
         for tenant_id, workspace_id in result.removed:
@@ -578,7 +589,7 @@ def _start(app: FastAPI) -> None:
         durable_metadata=recovery.enabled,
         metadata_schema_version=recovery.schema_version,
         metadata_migrations_applied=recovery.migrations_applied,
-        metadata_quarantined=recovery.metadata_quarantined,
+        metadata_quarantined=metadata_quarantined,
         workspaces_restored=recovery.workspaces_restored,
         workspaces_expired_on_start=recovery.workspaces_expired,
         uploads_restored=recovery.uploads_restored,

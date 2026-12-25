@@ -27,13 +27,17 @@ sequenceDiagram
         M-->>G: Source-attributed policy predicates
         G->>G: Trace field/operator/value/unit to one source
         M-->>G: Candidate read-only SQL
-        G->>G: Match predicate syntax, null behavior, and join
-        alt mismatch or conflicting evidence
+        G->>G: Compare WHERE predicates, null behavior, and join
+        alt mismatch, conflicting evidence, or unverified
             G-->>U: Document-only fallback with warning
         else structurally matched
             G->>S: Validated SQL (optional approval remains in place)
             S-->>I: Executed result rows
             I-->>U: Calculated facts plus policy/document provenance
+        else not evaluated (no predicate survived extraction)
+            G->>S: Validated SQL, no policy comparison (optional approval remains in place)
+            S-->>I: Executed result rows
+            I-->>U: Calculated facts plus a "not evaluated" caveat
         end
     end
 ```
@@ -76,16 +80,19 @@ value, unit, source number, and null behavior, plus an `all`/`any` join. Unallow
 invalid source numbers, untraceable values or operators, and oversized payloads are dropped before
 they reach the SQL prompt.
 
-After the ordinary read-only SQL guard succeeds, the policy verifier checks that each predicate has
-the same field, exclusive or inclusive operator, literal value, unit representation, null behavior,
-and join in SQL. It performs no implicit percentage conversion. A mismatch or contradiction falls
+After the ordinary read-only SQL guard succeeds, the policy verifier checks that each surviving
+predicate has the same field, exclusive or inclusive operator, literal value, null behavior, and join
+in the SQL `WHERE` clause. It performs no implicit percentage conversion. A mismatch or contradiction falls
 back to the grounded document answer before approval or execution. Corrected or approval-edited SQL
 passes through the same checks again.
 
-Legacy flat criteria remain supported, but receive `not_evaluated`; their literal-overlap provenance
-is not presented as semantic verification. A `structurally_verified` result proves only the bounded
+If no predicate survives, or only legacy flat criteria are available, the status is `not_evaluated`.
+Nothing is compared, the SQL still runs, and the answer carries a caveat. Literal-overlap provenance
+is not presented as semantic verification. A `structurally_verified` result shows only the bounded
 syntax correspondence above. It does not prove that extraction captured every policy rule, resolve
-policy ambiguity, or establish that the query answers the user's full intent.
+policy ambiguity, or establish that the query answers the user's full intent. Nothing outside the
+`WHERE` clause is compared
+([known limitations](policy-sql-predicate-verification.md#known-limitations)).
 
 ## Security and failure boundaries
 
@@ -95,7 +102,9 @@ policy ambiguity, or establish that the query answers the user's full intent.
 - Missing retrieval evidence refuses before generation.
 - Citation validation adds no model call or retry.
 - Policy verification is local and bounded to at most 20 extracted predicates.
-- Invalid or conflicting structured policy evidence cannot authorize SQL execution.
+- Structured policy evidence that conflicts with itself or with the SQL blocks execution. Evidence
+  dropped as invalid or untraceable does not: if none is left, the SQL runs with a `not_evaluated`
+  caveat.
 - Diagnostics and telemetry contain counts and enum statuses, not questions, SQL, rows, excerpts,
   quotes, prompts, or secrets.
 
