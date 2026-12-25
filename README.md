@@ -173,12 +173,11 @@ count being rejected, and compares the result with a committed expected file. Th
 - **Authentication and durability** are covered by deterministic tests for JWT/OIDC flows, PKCE,
   sessions, CSRF/Origin checks, capabilities, tenant isolation, migrations, backup/restore, and
   single-process workspace recovery.
-- **Live-model evidence is a few single runs, and the two recorded answers differ.** Asked how many transactions meet
-  the fulfillment escalation rule, an early free-tier Gemini run answered **45 instead of 13** (recorded
-  in the message of commit `46e70a6`, which changed routing in response). A later controlled run
-  returned 13 on the hybrid path (recorded in commit `cb23fc6`). Neither report file is committed,
-  repeated live runs have not been made, and neither run is a success rate or an investigation. See
-  [both runs](docs/operations/release-readiness.md#live-runs-of-the-fulfillment-escalation-count).
+- **Live-model evidence is five early runs, and their answers differ.** Asked how many transactions meet
+  the fulfillment escalation rule, Gemini 2.5 Flash gave the correct **13** three times, a wrong **45**
+  once, and no answer once, while the code was being changed. The run files are not committed, this is not
+  a success rate, and none of the runs was an investigation. See
+  [all five runs](docs/operations/release-readiness.md#live-runs-of-the-fulfillment-escalation-count).
 
 See [release readiness](docs/operations/release-readiness.md) for evidence classes and caveats, and
 the [portfolio walkthrough](docs/portfolio-walkthrough.md) for the deterministic/model boundary.
