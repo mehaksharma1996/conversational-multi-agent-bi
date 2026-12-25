@@ -27,6 +27,10 @@ Three facts prevent removal:
 3. Retention behavior exists but governance/configuration and verified cross-store cleanup remain
    partial under [#18](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/18).
 
+> **Note (2026-12-23):** these facts describe the time of the decision. The API has since gained OIDC sign-in
+> ([ADR 0013](0013-browser-authentication-transport.md)) and opt-in durable metadata, which Compose enables
+> ([ADR 0022](0022-durable-workspace-metadata.md)).
+
 ## Decision
 
 React/FastAPI is the primary local product. Retain `app.py` and `src/ui/` as a developer-only

@@ -11,14 +11,21 @@ them with `E2E_CAPTURE=1 npm run test:e2e:real` from `apps/web/`.
 
 ## Start the stack
 
-Without Docker (what the automated journeys use):
+Without Docker (what the automated journeys use). Run every command from the repository root; the API
+does not start from `apps/web`:
 
 ```powershell
-python -m venv .venv; .venv\Scripts\Activate.ps1; python -m pip install -r requirements.lock
-cd apps/web; npm ci
+# One-time setup
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+npm.cmd --prefix apps/web ci
+
+# Terminal 1: API with the scripted model
 $env:E2E_DATA_DIR = "work/e2e-data"
-python -m uvicorn --factory tests.e2e.retail_app:build_app --port 8000    # terminal 1 (scripted model)
-npm run dev                                                               # terminal 2 -> http://localhost:5173
+.\.venv\Scripts\python.exe -m uvicorn --factory tests.e2e.retail_app:build_app --port 8000
+
+# Terminal 2: web client -> http://localhost:5173
+npm.cmd --prefix apps/web run dev
 ```
 
 With Docker, see [local containers](local-containers.md). Nothing in the Docker path has been
@@ -79,5 +86,5 @@ the scripted results transfer.
 ```powershell
 cd apps/web
 npm run build
-npm run test:e2e:real      # 23 retail, 5 investigation, and 7 consent journeys; starts and stops its own API and web server
+npm run test:e2e:real      # 37 journeys: 23 retail, 7 consent, 5 investigation, 2 report; starts and stops its own API and web server
 ```

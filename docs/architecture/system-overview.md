@@ -109,20 +109,21 @@ sequenceDiagram
     O->>M: Extract structured criteria from evidence
     M-->>O: Typed policy predicates
     O->>G: Keep only source-attributable criteria
-    O->>M: Draft SQL using the verified criteria
+    O->>M: Draft SQL using the sourced criteria
     M-->>O: Candidate SQL
-    O->>G: Validate SELECT, schema, functions, predicates, and limits
+    O->>G: Check for one read-only SELECT, then compare WHERE with policy predicates
+    Note over O,G: Mismatch stops here with a documents-only answer.<br/>No surviving predicate: not evaluated, continues with a caveat.
     opt Human approval required
       O-->>W: Pending approval - table query not executed
       W-->>U: Show validated SQL
       U->>W: Approve, edit, or reject
       W->>A: Resume the server-owned checkpoint
       A->>O: Typed decision
-      O->>G: Revalidate any edited SQL
+      O->>G: Repeat both checks on the approved or edited SQL
     end
-    G->>D: Execute read-only query with row and time caps
+    G->>D: Execute read-only with allowlists, authorizer, row and time caps
     D-->>O: Result rows
-    O->>G: Verify policy predicate coverage and derive numeric insight
+    O->>G: Derive numeric insight from the returned rows
   else SQL route
     O->>M: Draft SQL from redacted schema and samples
     M-->>O: Candidate SQL
@@ -140,7 +141,9 @@ sequenceDiagram
 ```
 
 A rejected approval stops without querying the table. An edited query passes the complete validation
-and policy-predicate checks again. Query results are summarized by deterministic code and are not sent
+and policy-predicate checks again. The policy check compares only the `WHERE` clause, and only when at
+least one policy predicate survived extraction
+([limits](policy-sql-predicate-verification.md#known-limitations)). Query results are summarized by deterministic code and are not sent
 back to the model. The implementation and state transitions are detailed in
 [LangGraph SQL approval](langgraph-sql-approval.md).
 
@@ -182,12 +185,17 @@ flowchart LR
   excerpts -. "untrusted context" .-> proposals
   excerpts --> grounding
   proposals --> grounding
+  proposals --> sqlSafety
   excerpts --> predicate
-  proposals --> predicate
-  predicate --> sqlSafety --> tenantData
+  sqlSafety -. "hybrid route only" .-> predicate
+  predicate --> tenantData
+  sqlSafety --> tenantData
   grounding --> recording
   sqlSafety --> recording --> auditHistory
 ```
+
+On the hybrid route the SQL safety check runs first, then the policy predicate check, then execution.
+The authorizer and the caps apply during execution, on every route.
 
 Provider and OIDC credentials remain server-side. They must not be recorded in logs, metrics,
 traces, or audit events, and they must never be exposed to the browser.
@@ -207,5 +215,5 @@ and [policy-to-SQL verifier](policy-sql-predicate-verification.md).
 | Vector storage | Local exact SQLite index (ADR 0027; encrypted when `APP_ENCRYPTION_KEY` is set; legacy Chroma directories stay unencrypted under ADR 0021 until re-upload) or tested pgvector adapter | Select and validate encryption/managed storage for any hosted deployment |
 | Retrieval | Dense + BM25 fusion, relevance refusal, metadata filters, and an opt-in pinned local cross-encoder reranker | Query rewriting and quality measurement with a selected real reranker/model |
 | Observability | Allowlists, structured logs, opt-in Prometheus metrics, W3C request/job trace correlation, opt-in OTLP export, hash-chained audit | No bundled collector, scraper, dashboard, alert delivery, or end-to-end monitoring profile |
-| Evaluation | 85 deterministic offline cases, 20 scripted-provider browser journeys, and one preserved successful live Gemini hybrid run | Calibrated multi-run live-model and real-embedding/reranker quality evaluation |
+| Evaluation | 85 deterministic offline cases, 37 scripted-provider browser journeys, and five early live Gemini runs of one question, [with differing answers](../operations/release-readiness.md#live-runs-of-the-fulfillment-escalation-count) | Calibrated multi-run live-model and real-embedding/reranker quality evaluation |
 | Containers | Hardened images and Compose are built, scanned, smoke-tested, and browser-tested in Linux CI | No public deployment; Docker Desktop hosts and live-OIDC Compose integration are not CI claims |

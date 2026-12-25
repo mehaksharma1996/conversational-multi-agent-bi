@@ -86,12 +86,18 @@ locally; the static and in-process checks above cover everything that does not n
 
 ## Limitations
 
-- Workspace state is not durable across restarts (ADR 0010 waiver); exactly one API container is supported.
+- Workspace state was not durable across restarts in this phase (ADR 0010 waiver). Compose now sets
+  `DURABLE_METADATA=true`, and it recovers ([ADR 0022](../adr/0022-durable-workspace-metadata.md)). Exactly one API
+  container is supported.
 - No authentication; the web port is loopback-only by default.
 - No worker (ADR 0005 criteria unmet), telemetry profile (no exporter), image scanning, or SBOM.
 - PDF reports omit chart images because the image excludes a headless Chrome.
 - Base-image digests are pinned by hand; automated refresh (for example through Dependabot's Docker ecosystem) is not configured.
-- Vector storage remains unencrypted at rest.
+- Vector storage was unencrypted at rest in this phase.
+
+> **Update (2026-12-23):** this list describes Phase 7. Since then OIDC sign-in, image scanning, SBOMs, and
+> Dependabot updates for base images were added, and the default document index is encrypted when
+> `APP_ENCRYPTION_KEY` is set. See [release readiness](../operations/release-readiness.md) for the current state.
 
 ## Next phase
 

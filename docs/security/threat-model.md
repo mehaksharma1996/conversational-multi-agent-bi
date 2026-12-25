@@ -30,7 +30,7 @@ the built images.
 | Threat | Controls | Residual risk |
 |---|---|---|
 | Instructions hidden in PDFs steer a model | Excerpts are PII-redacted and framed as untrusted source; the model cannot call tools or mutate state; citations and quotes are validated; adversarial documents are in the evaluation suite | Mitigated, not eliminated; a real model can still be misled into a wrong but cited answer |
-| Crafted questions make the model emit unsafe SQL | Single `SELECT`/CTE, keyword and table/column/function allowlists, SQLite authorizer, read-only connection, row cap and deadline (see responsible-ai.md) | "Safe" SQL can still be semantically wrong |
+| Crafted questions make the model emit unsafe SQL | Single `SELECT`/CTE, keyword and table/column/function allowlists, SQLite authorizer, read-only connection, row cap and deadline (see responsible-ai.md) | "Safe" SQL can still be semantically wrong. The policy-to-SQL check compares only `WHERE` predicates and does not block when none survive extraction ([limits](../architecture/policy-sql-predicate-verification.md#known-limitations)). The row cap and deadline bound ordinary queries but are not reliable against hostile SQL |
 | Data or document content exfiltrated through the model | Result rows are not sent to the model; consent gate and `LOCAL_ONLY_MODE`; redaction of samples and excerpts | Redaction is regex-based and the typed question is sent unredacted |
 
 ## 3. Cross-tenant access
@@ -39,7 +39,7 @@ the built images.
 |---|---|---|
 | One tenant reads or deletes another's workspace, dataset, index, or job | Every repository lookup is keyed by tenant; a foreign resource returns the same 404 as a missing one; an isolation evaluation (`scripts/api_isolation_eval.py`) and API tests run in CI; job ownership is tenant-scoped (#17) | Isolation depends on the identity provider issuing correct tenant claims |
 | Session theft or cross-site request forgery | Browser-session BFF with HttpOnly cookies, CSRF token, Origin checks, no CORS (ADR 0013); roles from verified OIDC claims | Live identity-provider verification is not exercised in CI; the stack stays loopback-only until it is |
-| Shared state between tenants (caches, vector index) | Embedding cache keyed by tenant, workspace, and model (#31a); per-workspace index directories | Process-local state is lost on restart; durable metadata (#12) will add its own isolation tests |
+| Shared state between tenants (caches, vector index) | Embedding cache keyed by tenant, workspace, and model (#31a); per-workspace index directories | Caches, rate-limit counters, and jobs are process-local. Durable metadata restores each row under its recorded tenant, and `tests/test_api_durable_metadata.py` checks that recovery never crosses tenants |
 
 ## 4. SSRF-capable connectors
 
@@ -89,9 +89,9 @@ and `tests/test_runtime_configuration.py` fails if chromadb or orjson is install
 
 | Threat | Controls | Residual risk |
 |---|---|---|
-| Disk or backup exposure | Optional SQLCipher for tabular data, conversations and the default SQLite document index (required in confidential production); backups copy the encrypted index byte for byte; hardened non-root, read-only containers; loopback-only publishing | A legacy Chroma index from an earlier release, or one written under the `DOCUMENT_INDEX_BACKEND=chroma` rollback, is unencrypted ([ADR 0021](../adr/0021-vector-store-encryption-waiver.md), expires 2027-01-31) until it is replaced by a re-upload; use host disk encryption. Decrypted chunk text and vectors are held in process memory while an index is open (bounded vector cache), so memory dumps and swap are in scope of host controls |
+| Disk or backup exposure | Optional SQLCipher for tabular data, conversations and the default SQLite document index (required in confidential production); backups copy the encrypted index byte for byte; hardened non-root, read-only containers; loopback-only publishing | Without `APP_ENCRYPTION_KEY`, all of these stores are plaintext. A legacy Chroma index from an earlier release is always unencrypted ([ADR 0021](../adr/0021-vector-store-encryption-waiver.md), expires 2027-01-31) until it is replaced by a re-upload; use host disk encryption. Decrypted chunk text and vectors are held in process memory while an index is open (bounded vector cache), so memory dumps and swap are in scope of host controls |
 | Audit tampering | Append-only, hash-chained, per-tenant audit sinks verified by `scripts/verify_audit` | No off-host WORM storage; retention and rotation are tracked in [#18](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/18) |
-| Loss of state on restart | Startup sweep removes orphaned workspaces so nothing leaks | Metadata is process-local; durable recovery is [#12](https://github.com/mehaksharma1996/conversational-multi-agent-bi/issues/12) |
+| Loss of state on restart | With `DURABLE_METADATA=true` (set by Compose), workspaces and their content recover after a restart ([ADR 0022](../adr/0022-durable-workspace-metadata.md)). An unreadable metadata database is quarantined, not deleted, and that start skips the orphan sweep | Without the flag (the default outside Compose), a restart loses every workspace. Pending SQL approvals and jobs never resume. After a quarantine, the next start with the sweep on deletes the workspace directories that were kept, so stop the API and copy the data first ([incident guide](../operations/incident-debugging.md#3-common-situations)) |
 
 ## 8. Multi-agent investigations
 
@@ -115,7 +115,7 @@ admitted, so **no real model has run this path**.
 | The narrative rewrites the report | The model chooses typed claims and writes no sentences. `verify_report` recomputes each claim, and any rejection means the reviewed deterministic wording | A valid narrative can still choose an unhelpful order or emphasis |
 | A specialist uses a tool it does not own, or skips approval | Specialists hold `SpecialistGateway`, which has only five tool operations. Each call needs the task's assignee, a tool that fits the task's kind, the issued attempt token, and a single-use handle. Role and scope violations close the investigation | Enforced in this process only; it is not a sandbox against code running inside it |
 | Cross-tenant or unauthorized route access | Every route resolves records through the verified tenant, and a foreign ID is the same 404. Capabilities are checked per route. `tests/test_investigation_api_hardening.py` enumerates routes from the published contract, so a new route fails until classified | Depends on correct tenant claims, as in section 3 |
-| Consent withdrawn during a run | Consent is re-read at every model boundary. Approval and SQL decisions are refused and the run closes without sending anything. Reads and cancel stay available | A request already sent is not recalled. See the open findings below |
+| Consent withdrawn during a run | Consent is re-read at every model boundary. Approval and SQL decisions are refused and the run closes without sending anything. Reads and cancel stay available | A request already sent is not recalled. See the PROD-1 findings below |
 | Cost or abuse through repeated starts and decisions | `RATE_LIMIT_INVESTIGATIONS` and `RATE_LIMIT_INVESTIGATION_DECISIONS` return a bounded 429 after the tenant check; a single live investigation per conversation; per-run budget ledger | Process-local fixed windows. Reads and the bounded local export are not limited. Cancel is deliberately never limited, so a stop cannot be refused. A replayed create spends the limit, so a retry at the limit sees a 429, not the replay |
 | Replayed or stale decisions | `Idempotency-Key` is scoped by tenant, and a key reused for another request is refused. A plan decision binds the exact digest and authority epoch. A wave decision binds the wave, its digest, and every statement's fingerprint. A replay or mismatch is refused and starts nothing (`tests/test_investigation_api_hardening.py`). Handles are single-use, and approvals expire | Replay state for a live run is process-local; a restart fails an unfinished run closed rather than resuming it |
 | Stale or incomplete authority | Live authority and consent are re-read before each tool runs (`test_every_tool_that_runs_rechecks_live_authority_first`). Absent, revoked, or unverifiable authority refuses the call. The browser keeps the investigation consent gate closed until the server answers, except in local-only mode | A check and the call it guards are not atomic, so a revocation can land just after a check. A request already sent is not recalled |
@@ -167,12 +167,14 @@ plan that a person then approves. It is not a measurement, covers only the attac
 does not replace a live evaluation once a provider is admitted. Passing it must not be reported as
 real-model robustness.
 
-**Open findings from the PROD-1 review**, each pinned by a characterisation test in
+**Findings from the PROD-1 review**, each pinned by a test in
 `tests/test_investigation_api_hardening.py`:
 
-- Medium: a digest-free `2026-09` consent acceptance records every non-OpenAI recipient configured at
-  that moment, including one the client never displayed. OpenAI is never recorded this way.
-- Low: a cancel that lands after a job releases its claim but before it publishes a pause leaves the
+- Medium, **fixed** in PR #229 (commit `e079e13`): a digest-free `2026-09` consent acceptance recorded
+  every non-OpenAI recipient configured at that moment, including one the client never displayed. It now
+  records Gemini only. Consents stored before the fix are unchanged, and cannot be identified because
+  digests are not stored.
+- Low, **open**: a cancel that lands after a job releases its claim but before it publishes a pause leaves the
   stopped pause and its wave displayed until a second cancel. Deciding that wave is refused, and
   nothing is sent or run.
 

@@ -63,7 +63,8 @@ cloud-neutral; it adds no container, hosting, or vendor integration (Docker is t
 
 ## Limitations
 
-- API resource metadata is process-local; a restart loses workspaces and orphans their directories.
+- Without `DURABLE_METADATA=true`, API resource metadata is process-local and a restart loses workspaces. Compose sets the
+  flag, and workspaces then recover ([ADR 0022](../adr/0022-durable-workspace-metadata.md)), so do not delete their directories.
 - No production telemetry exporter, metrics, traces, SLOs, or dashboard; the default sink is structured logging.
 - Audit integrity is single-node tamper-evidence, not immutability; no rotation or retention policy.
 - Streamlit does not emit audit or structured telemetry events.
@@ -72,5 +73,5 @@ cloud-neutral; it adds no container, hosting, or vendor integration (Docker is t
 
 ## Next phase
 
-Delivered in [local container release](local-container-release.md) (Phase 7). Durable metadata and a telemetry profile
-for Compose remain open follow-ups.
+Delivered in [local container release](local-container-release.md) (Phase 7). Durable metadata followed in
+[ADR 0022](../adr/0022-durable-workspace-metadata.md). A telemetry profile for Compose remains an open follow-up.

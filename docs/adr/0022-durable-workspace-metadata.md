@@ -77,7 +77,10 @@ corrupted or tampered data volume into code execution.
    - open, quick-check, and migrate the database; an unreadable database is **quarantined**
      (`metadata.db.corrupt-<UTC stamp>`), never deleted, and a fresh one is created;
    - while quarantined, the orphan sweep is **skipped**, because every workspace directory would look
-     orphaned and sweeping would destroy the data an operator may still restore;
+     orphaned and sweeping would destroy the data an operator may still restore
+     (*note, 2026-12-23:* only that start skips it. The next start opens the new, empty database normally
+     and sweeps the directories if the sweep is on, so an operator must act before restarting. See the
+     [incident guide](../operations/incident-debugging.md#3-common-situations));
    - expired workspaces are deleted through the normal audited path (`workspace.expired`,
      `retention_expired`);
    - upload rows whose file is missing or the wrong size are dropped as partial state; a payload that fails
